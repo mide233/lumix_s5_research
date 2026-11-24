@@ -74,9 +74,40 @@
 | 0x68c72aa | AES 完整初始化（IV 装配） |
 | 0x68c347c | 更新控制消费者 |
 
-### Ghidra 漏识别区（待办）
+### 主函数反编译全解（program_seed/0686749e_entry_686749e.c，417 行全文已读）
 
-0x6867400..0x6867b4e 主循环体大段无函数定义（0686740e/06867b4e 之外）→ **CreateFunc.java seed 0x686749e（Thumb）**让 Ghidra 导出主函数完整反编译；确认 48 表项循环结构/版本门/0x06318000+0x1A 签名开关读取点。
+> seed 已完成（CreateFunc 686749e:t → FarmSeed 项目全量重导出 24163 文件）。以下为完整控制流。
+
+**阶段 1（容器打开 + AES/ECDSA 装配）**
+- `uStack_108 = (*pcRam06867748 != 0)`——**0x6867748 = 签名跳过开关字节（V29 版全局地址）**，传入 06867cc4（签名验证）与后续 068c351c（EXTF/RLXU 应用），贯穿全流程。
+- 来源分流：`param_1[7]==0` → flash 基址 0xfc00000 + iRam0686774c；否则 `param_1[8]`（USB/SD 路径）；`*param_1!=0` → FUN_0685c660 USB 更新分支；FUN_066c1ae8(基址,1)=开容器。
+- AES/ECDSA 对象链（与 §asm 现场一一对应）：068c697c(new)→068c69ce(init)→068c69b6/068c698c(set-IV)→068c6a16 → **068c69ec(obj, slot88=0x08AB4E88, 0x10)=set-key** → **068c72de(obj, 0x06f53764)=ECDSA 公钥** → 068c72aa(obj,cfg)=完整配置（USB 更新 cfg 含 0x6867758+计数 100+0x32）。
+- func_06867cc4(iStack_138, param_1, uStack_108)=**签名验证（带跳过开关）**；成功 → 06867d8c 进度日志。
+
+**阶段 2（48 表项第一遍：分类扫描 + 五项集齐门）**
+- func_068c72f6(obj)=表项总数；FUN_068c7306(obj,i,&desc)=取 24B 描述符；FUN_066bdd24 按名分流 loader1/loader2/loader3/program/storage 到 5 个栈槽。
+- flags 位：`*(desc+0x20)<<0xe<0`=加密位（bit17）；`<<0xf<0`=bit16。
+- **五项集齐门（code_r0x0686778e）**：loader1+loader2+loader3+program+storage 五槽**全非零才进第二遍**——loader 家族完整性门，缺一即中止。
+- storage 基址：缺省 0x92<<0x11=**0x1240000**；表内有 storage → 用其 flash 地址字段>>0x11。
+
+**阶段 3（第二遍：逐项应用）**
+- loader1/2/3 → 特殊路径（code_r0x06867938）；**EXTF/RLXU**（池串 0x6867b8c/b98）→ func_068c351c(基址,开关,flags&0xf)；**INT**（0x6867ba4）→ FUN_066c22b4(基址, uRam06867c10, 0x20000)。
+- **eep_fix**（flags==4 特判）：FUN_066c22b4(+0x1c020, iRam06867c14, 0x10)+FUN_066c22b4(+0x1c040, +0x20, 6)+func_06867e0a(0xbf)+func_06867e0a(0xff)——EEPROM 参数修复。
+- eep_act_a/b → 068c37ce；**flags=2 数据模板六项**（history/lens_hist/fileinfo/ninsho_db/wifi_info/menu_save）→ 068c37dc/3802/3826/384a/386e/3892（带尺寸+flags&0xf）。
+
+**阶段 4（flash 编程三步）**
+- func_06867da4(obj,总数)=全表结果检查。
+- ① loader1+2+3 flash 地址串联（iStack_94+7c+64）→ **func_06860a52 + FUN_06860964(1) 写第一片**。
+- ② program+storage → **func_0680970a(0, uVar5-4) + func_0680972e 写第二片**。
+- ③ 第三遍循环：其余表项 → **func_06809758((偏移>>9, 尺寸>>9, 基址))** 按 512B 扇区连写。
+
+**收尾**：进度 100%+FUN_066c23e8(1000) 延时+06867d6e；flags&0xf!=4 → func_0642c112()；param_1[3]!=0 → 0683918e/0685fcca/06878f74 特殊模式链；错误码 DAT_06867b88/-0x58。
+
+### 对主线的意义
+
+- **0x6867748 = V29 版签名跳过开关**（装机版对应 0x8631801A 槽区语义不同，见跨 build 铁律）；O3 路线（主动调用免验签更新器）在 V29 代码侧的开关地址以此为准。
+- **五项集齐门 + 三步 flash 编程** = 伪造容器的最小充分结构：loader1/2/3/program/storage 五项齐全 + 其余 43 项任意子集即可走完整更新器路径。
+- eep_fix/EXTF/RLXU 特判 = 容器内非标准分区的应用钩子。
 
 ## 4. 音效链（SOUND_TABLE.md 官方版交叉验证）
 
