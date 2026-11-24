@@ -143,7 +143,7 @@
   - **hm_d_nw**：头 magic `CDNN`(0x43444e4e)+0x1f80；类别串 **`__background__ person person_face animal animal_face bird_face`** + `PVANET-lite inc3a/pool1 inc3a/conv1 uconv312 slice313…`（层名）→ **AI 目标检测网络权重，6 类**（人/人脸/动物/动物脸/鸟脸）——S5 的被写体识别 AI 模型实物。
   - **hm_d_nw_sng**：头 CDNN+尺寸字段不同（0xf0000200 vs 0xc0010600）；类别只有 `__background__ person person_face` → **_sng=单人/单类精简版网络**（推测：省电模式用）。
 - **hr**：c_prog 熵 3.10 nz32.17%、c_ddr 熵 5.72 nz69.27%；命名全称待定（推测与 hudet 配对：hm=host/master? hr=?）。
-- hm_c_ddr 3MB 熵 6.65 nz81.40%（Thumb 代码特征）。
+- hm_c_ddr 3MB 熵 6.65 nz81.40%；**字节级复核（src/coproc）判定为结构化私有流、非裸 Thumb（编码未解）**——push/pop 计数失衡、BL 目标无聚集，与 dram_sleep 对照实验 0 个完整函数可复现（旧“Thumb 代码”判勘误）。
 
 ### 3.6 EEPROM（5 组）
 

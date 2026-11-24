@@ -1,0 +1,883 @@
+==============================================================================================================
+
+## 区间 file 0x130000..0x140000  VA 0x063b0000..0x063c0000  函数41  串引用15
+   [x1] SUPERGUN_COM_POWER_ON_INIT
+   [x1] SUPERGUN_COM_INIT
+   [x1] SDD_Attach>
+   [x1] SDD_Attach DevNo=%d
+   [x1] <SDD_Attach w_ret = %ld
+   [x1] SDD_Close>
+   [x1] <SDD_Close w_ret = %ld
+   [x1] SDD_Detach>
+   [x1] SDD_Detach DevNo=%d
+   [x1] <SDD_Detach w_ret = %ld
+   [x1] SDD_Init>
+   [x1] SDD_Init DevNo=%d
+   [x1] <SDD_Init
+   [x1] SDD_Ioctl> uh_Cmd = %x uw_Arg=%ld pv_Arg=%lX
+
+## 区间 file 0x140000..0x150000  VA 0x063c0000..0x063d0000  函数131  串引用149
+   模块分: SD存储:137 更新器:4
+   [x9] <Sdd_IocSetCardFunc w_ret = %ld
+   [x7] <Sdd_IocCardInit w_ret = %ld
+   [x5] <Sdd_IocErase w_ret = %ld
+   [x5] <Sdd_IocRead w_ret=%ld
+   [x5] <Sdd_IocWrite w_ret=%ld
+   [x5] <Sdd_IocVideoSpeedClassRecording w_ret = %ld
+   [x4] <Sdds_Init w_Result=%ld
+   [x4] <Sdd_IocSpeedClassRecording w_ret = %ld
+   [x4] <Sdd_IocSendCommand w_ret = %ld
+   [x4] <Sdd_IocSetUhs2Cfg w_ret = %ld
+   [x4] <Sdd_IocDormantState w_ret = %ld
+   [x3] <Sdd_IocGetCardType w_ret = %ld
+   [x3] <Sdd_IocGetStatus w_ret=%ld
+   [x3] <Sdd_IocSetClockDiv w_ret = %ld
+
+## 区间 file 0x150000..0x160000  VA 0x063d0000..0x063e0000  函数48  串引用0
+
+## 区间 file 0x160000..0x170000  VA 0x063e0000..0x063f0000  函数157  串引用5
+   [x2] .       
+   [x2] ..      
+   [x1] zhch!iO
+
+## 区间 file 0x170000..0x180000  VA 0x063f0000..0x06400000  函数131  串引用2
+   [x1] DRHT`N
+   [x1] ETYBhN
+
+## 区间 file 0x180000..0x190000  VA 0x06400000..0x06410000  函数212  串引用11
+   模块分: SD存储:3
+   [x2] NO NAME    
+   [x1] UEUQhN
+   [x1] UEUQpc
+   [x1] BFIFhF
+   [x1] ;F2F)F
+   [x1] ;F2F)F
+   [x1]         
+   [x1] FAT32   
+   [x1] FAT16   
+   [x1] FAT12   
+
+## 区间 file 0x190000..0x1a0000  VA 0x06410000..0x06420000  函数216  串引用3
+   [x1] , (p0x@
+   [x1] .          
+   [x1] ..         
+
+## 区间 file 0x1a0000..0x1b0000  VA 0x06420000..0x06430000  函数242  串引用7
+   模块分: SD存储:4
+   [x1] 0hKFRF!F
+   [x1] FAT12   
+   [x1] FAT16   
+   [x1] FAT32   
+   [x1] ucAFBF@F
+   [x1] EXFAT   
+   [x1] iF `RF
+
+## 区间 file 0x1b0000..0x1c0000  VA 0x06430000..0x06440000  函数230  串引用1
+   [x1] COLBhN
+
+## 区间 file 0x1c0000..0x1d0000  VA 0x06440000..0x06450000  函数316  串引用32
+   [x2] xcall: usedbits not equal to fixedbits
+   [x1] "FQF0F
+   [x1] auxdat_e: error while packing frame
+   [x1] dfpe: memory reuse map exceeds buffer allocation
+   [x1] dfpe: trying to reuse exponents in block 0
+   [x1] gbita_e: incorrect last snr offset
+   [x1] mcall: usedbits not equal to mantbits
+   [x1] Error out_stat error in test code.
+   [x1] Illegal requested function test
+   [x1] Test packet crc failed
+   [x1] Illegal test number for test mode.
+   [x1] Unknown write variable in test mode.
+   [x1] Unknown read variable in test mode.
+   [x1] xbitcnt: Data rate too low to pass all of fixed bit data
+
+## 区间 file 0x1d0000..0x1e0000  VA 0x06450000..0x06460000  函数826  串引用2
+   模块分: UI菜单:1 工程菜单:1
+   [x1] evm_menu_info.c
+   [x1] %s::%s(%d) : invalid value(%d).
+
+## 区间 file 0x1e0000..0x1f0000  VA 0x06460000..0x06470000  函数734  串引用50
+   模块分: 电池电源:2 ThreadX:1
+   [x2] wait AVIO_VFMT_FLG_FREQ_CHANGE_AFTER
+   [x2] clr  AVIO_VFMT_FLG_COMPLETE
+   [x2] f_change_notice_callback[AVIO_OUTPUT_TV]: 0x%08x id:0x%08x
+   [x1] ETYBhN
+   [x1] avio_video_power(ext:%d)
+   [x1] avio_video_amp_power(videoOut: %d)
+   [x1] avio_force_video_output(on:%d)
+   [x1] wait AVIO_VFMT_FLG_LCD_VD_READY
+   [x1] clr  AVIO_VFMT_FLG_LCD_VD_READY
+   [x1] wait AVIO_VFMT_FLG_SDI_VD_READY
+   [x1] clr  AVIO_VFMT_FLG_SDI_VD_READY
+   [x1] wait AVIO_VFMT_FLG_LCD_PARAM_SET_READY
+   [x1] clr  AVIO_VFMT_FLG_LCD_PARAM_SET_READY
+   [x1] wait AVIO_VFMT_FLG_SDI_PARAM_SET_READY
+
+## 区间 file 0x1f0000..0x200000  VA 0x06470000..0x06480000  函数336  串引用110
+   模块分: 音效:39 录像:9 工程菜单:6 电池电源:4 镜头:3 图像CCD:3
+   [x4] 192.168.0.1
+   [x2] AVIO_AUDIO_SetHFRMovieControl(enable:%d)
+   [x2] 255.255.255.0
+   [x2] audio_state_change_play_mode %d to %d
+   [x2] AVIO_LCD_PowerDown()
+   [x1] qhIhMh
+   [x1] AUDIO_soundplay_task receive(command:%d id:%d vol:%d)
+   [x1] AUDIO_PlaySound(id:%d vol:%d)
+   [x1] avio_audio_check_hdmi_out(isPlayMode:%d) result:%d 
+   [x1] vAUDIO_MicChange(use_ext_mic:%d)
+   [x1] AUDIO_MicSocket_Set(type:%d)
+   [x1] AVIO_AUDIO_SetWindCutMode(use_ext_mic:%d windcut:%d)
+   [x1] AVIO_AUDIO_SetLensNoiseCancelEnable(enable:%d)
+   [x1] AVIO_AUDIO_SetExtMicNoiseCancelEnable(enable:%d)
+
+## 区间 file 0x200000..0x210000  VA 0x06480000..0x06490000  函数405  串引用52
+   模块分: EEPROM参数:8 工程菜单:7 电池电源:6 录像:4 ThreadX:1 图像CCD:1
+   [x2] avio_evf_driver_hardreset(reset:%d)
+   [x1] avio_lcd_setstate(f_blstate:%d->state:%d)
+   [x1] AVIO_LCD_SetBacklightDown(%d)
+   [x1] avio_lcd_set_backlight_in(type %d)
+   [x1] avio_evf_set_backlight(type %d)
+   [x1] avio_lcd_bl_enable(on:%d)
+   [x1] avio_lcd_pwm_gpio_set_func(0x%x)
+   [x1] avio_lcd_driver_hardreset(reset:%d)
+   [x1] avio_evf_tx_driver_hardreset(reset:%d)
+   [x1] avio_lcd_driver_powerctl_on_direct1(power_on:%d)
+   [x1] avio_lcd_driver_powerctl_on_direct2(power_on:%d)
+   [x1] avio_lcd_driver_powerctl_on_direct3(power_on:%d)
+   [x1] avio_lcd_driver_bl_refctl(on:%d)
+   [x1] avio_evf_driver_powerctl_on_direct2(power_on:%d)
+
+## 区间 file 0x210000..0x220000  VA 0x06490000..0x064a0000  函数421  串引用24
+   模块分: 录像:6 图像CCD:3 音效:2 SD存储:2
+   [x2] avio_audio_set_miclevel(gain:0x%02x mlim:0x%02x)
+   [x2] avio_audio_rec_set_aad(aad_on:%d lbf_on:%d)
+   [x1] CECSYS_CecNotify() cb std op.[%d]
+   [x1] cecsys_SndKeyPressCommand key:%02x
+   [x1] avio_plane_notice_lcdevf(lcdevf:%d) osd:%d, gfx:%d
+   [x1] avio_plane_osd_init()
+   [x1] avio_plane_colp_init()
+   [x1] AVIO_SetOsdGfxYGain(output:%d, gain:%d)
+   [x1] ERR=%d,CH=%u
+   [x1] arm_i2c.c
+   [x1] AVIO_AUDIO_SetMicLevel(type:%d,level;%d)
+   [x1] avio_audio_rec_init()
+   [x1] avio_audio_rec_start()
+   [x1] avio_audio_rec_stop()
+
+## 区间 file 0x220000..0x230000  VA 0x064a0000..0x064b0000  函数486  串引用74
+   模块分: SD存储:29 音效:10 录像:1
+   [x1] audio_hpamp_drc_set(samplefreq:%d) start 
+   [x1] audio_hpamp_drc_set() end 
+   [x1] audio_hpamp_hp_play_start() start
+   [x1] audio_hpamp_hp_play_start() end
+   [x1] audio_hpamp_sp_play_start() start
+   [x1] audio_hpamp_sp_play_start() end
+   [x1] audio_hpamp_hpsp_play_stop() f_sp_on:%d start 
+   [x1] audio_hpamp_hpsp_play_stop() end 
+   [x1] audio_hpamp_on()
+   [x1] audio_hpamp_off_sync()
+   [x1] audio_hpamp_set_samplefreq_sync(SampleFreq:%d bit:%d) start
+   [x1] audio_hpamp_set_samplefreq_sync() end
+   [x1] audio_hpamp_control_sync(hp_on:%d sp_on:%d) start
+   [x1] audio_hpamp_control_sync(hp_on:%d sp_on:%d) end
+
+## 区间 file 0x230000..0x240000  VA 0x064b0000..0x064c0000  函数356  串引用139
+   模块分: SD存储:117 音效:6 日志断言:6 录像:2
+   [x2]  uw_REndTimeOut=%ld
+   [x2]  uw_SendSec=%ld
+   [x2]  uw_BlockSize=%ld
+   [x2] Sdds_SendCommand:ResEnd=%lX
+   [x2] Sdds_SwitchVoltage:Busy TimeOut!
+   [x2] Sdds_SDInit:Sdds_SetBusWidth
+   [x2] Sdds_SDInit:Sdds_SetCardFunction
+   [x2] Sdds_UHS2PHYInitialization w_ResTmp = %d uw_Event=%x!
+   [x2] Sdds_UHS2GoDormantIssue w_ResTmp = %d uw_Event=%x!
+   [x1] AVIO_AUDIO_mon_out_thr_start(SampleFreq:%d BitDepth:%d)
+   [x1] AVIO_AUDIO_mon_out_thr_stop()
+   [x1] AVIO_AUDIO_mon_out_stop()
+   [x1] AVIO_AUDIO_mon_out_rec_start()
+   [x1] AVIO_AUDIO_mon_out_rec_stop() type:%d
+
+## 区间 file 0x240000..0x250000  VA 0x064c0000..0x064d0000  函数280  串引用35
+   模块分: EEPROM参数:4 图像CCD:4 音效:2 镜头:2 图形GL:1 电池电源:1
+   [x1] Digital Media Professionals Inc.
+   [x1]  OpenGL
+   [x1]  OpenVG
+   [x1]  OpenGL_ES
+   [x1] %s%s%s
+   [x1] Not support. avio_audio_dd_check_dfm0_7_use(dfm_num:%d) 
+   [x1] Not support. dfm_num:%d 
+   [x1] AVIO_AUDIO_DD_SetFilterForWindcanceler()
+   [x1] AVIO_AUDIO_DD_SetFilterForPowerZoom_MOVE(on:%d freq:%d)
+   [x1] avio_audio_dd_set_dfm10(fil_type:%d fil_on:%d) 
+   [x1] avio_audio_dd_set_dfm11(fil_type:%d fil_on:%d) 
+   [x1] avio_audio_dd_set_dfm12(fil_type:%d fil_on:%d) 
+   [x1] avio_audio_dd_set_dfm13(fil_type:%d fil_on:%d) 
+   [x1] avio_audio_dd_set_dfmc1(fil_type:%d fil_on:%d) 
+
+## 区间 file 0x250000..0x260000  VA 0x064d0000..0x064e0000  函数345  串引用5
+   [x2] /dev/fb1
+   [x2] /dev/fb0
+   [x1] ##### command buffer overflow! #####
+
+## 区间 file 0x260000..0x270000  VA 0x064e0000..0x064f0000  函数179  串引用4
+   [x2] ER tkmalloc  SIZE:%d
+   [x1] PeakSize
+   [x1] ER tkmalloc GetOtherSize  SIZE:%d
+
+## 区间 file 0x270000..0x280000  VA 0x064f0000..0x06500000  函数279  串引用10
+   [x1] "F)F8F
+   [x1] 2FIF`F
+   [x1] SIGRTMEM: Out of heap memory
+   [x1] : Heap memory corrupted
+   [x1] Invalid Operation
+   [x1] Divide By Zero
+   [x1] Overflow
+   [x1] Underflow
+   [x1] Inexact Result
+   [x1] SIGFPE: Arithmetic exception: 
+
+## 区间 file 0x280000..0x290000  VA 0x06500000..0x06510000  函数368  串引用4
+   [x1] SIGABRT: Abnormal termination
+   [x1] 0")F`a
+   [x1] LCDVD End NG
+   [x1] uiSYSM
+
+## 区间 file 0x290000..0x2a0000  VA 0x06510000..0x06520000  函数260  串引用26
+   模块分: 电池电源:5 音效:3 按键:1
+   [x2] XLR_Audio_ChangeState() call off_callback (reserved)
+   [x2] XLR_Audio_ChangeState call off_callback
+   [x1] xlr_notify_apl_callback(on_callback:%d)
+   [x1] XLR_Task() call on_callback[i:%d]
+   [x1] xlr_force_power_off_in() call off_callback
+   [x1] xlr_force_power_off_in no callback exist, so reserve
+   [x1] XLR_force_power_off()
+   [x1] xlr rcv command chsum:%x rcvbuf[CKSUM_BUF_NUM - 1]:%x  
+   [x1] XLR_RCV_KEY_CHECK rcvbuf[0]:%d rcvbuf[1]:%d
+   [x1] XLR_power_on_notify()
+   [x1] XLR_power_off_notify()
+   [x1] XLR_audio_stop()
+   [x1] XLR_isControl() f_mode_latest:%d 
+   [x1] XLR_Task() XLR_POWER_ON 
+
+## 区间 file 0x2a0000..0x2b0000  VA 0x06520000..0x06530000  函数321  串引用12
+   [x1] IIHHz1
+   [x1] !#%')+-/1
+   [x1]   ip->ulMultiAsyProcId:
+   [x1]   ip->ulMultiAsyMode:
+   [x1]   ip->bWbBracketMode:
+   [x1]   ip->bWbColTempBracketMode:
+   [x1]   ip->bMonRawBurst:
+   [x1]   ip->bHrsCompositeRaw:
+   [x1]   ip->sHrsRawMeta.psBuffer:
+   [x1]   ip->sHrsRawMeta.ulAdrLsi:
+   [x1]   ip->sHrsRawMeta.ulSizeByte:
+   [x1] sfw_front_module_still.c
+
+## 区间 file 0x2b0000..0x2c0000  VA 0x06530000..0x06540000  函数250  串引用2
+   模块分: 音效:2
+   [x1] AVIO_AUDIO_SetFilter(index:%x cond:%x)
+   [x1] AVIO_AUDIO_SetFilter do nothing
+
+## 区间 file 0x2c0000..0x2d0000  VA 0x06540000..0x06550000  函数184  串引用0
+
+## 区间 file 0x2d0000..0x2e0000  VA 0x06550000..0x06560000  函数132  串引用4
+   [x2] peri_timer.c
+   [x1] Open CH = %d
+   [x1] Close CH = %d
+
+## 区间 file 0x2e0000..0x2f0000  VA 0x06560000..0x06570000  函数259  串引用5
+   模块分: 图像CCD:1
+   [x1]  L!M@<
+   [x1] IB!a1i
+   [x1] %c:\FR_%s_%02d.CSV
+   [x1] Freq,Gain,Phase,AMP=%d
+   [x1] %f,%f,%f
+
+## 区间 file 0x2f0000..0x300000  VA 0x06570000..0x06580000  函数260  串引用6
+   模块分: 文件系统:2 USB:2 日志断言:1
+   [x1] *** assertion failed: 
+   [x1] , file 
+   [x1] , line 
+   [x1] USBMNT
+   [x1] %c:\%08d.jpg
+   [x1] USBMNT
+
+## 区间 file 0x300000..0x310000  VA 0x06580000..0x06590000  函数245  串引用5
+   [x3] %7d,%7d
+   [x1] %c:\fRes_NG.txt
+   [x1] avio_audio_src_conv_24Bto16B(src:0x%x src_size:%d dst:0x%x 
+
+## 区间 file 0x310000..0x320000  VA 0x06590000..0x065a0000  函数302  串引用11
+   [x1] avio_lcd_setrev_monm(%d)
+   [x1] AVIO_LCD_SetRev(panel_rev:%d, pic_rev:%d)
+   [x1] AVIO_PLANE_SetPeaking(output:%d, thresh:%d, color:%d)
+   [x1] AVSYNC_audio_monitor_testplay_set(%d)
+   [x1] AVSYNC_audio_monitor_testplay_end
+   [x1] AVSYNC_audio_monitor_start(type:%d SampleFreq:%d BitDepth:%d)
+   [x1] AVSYNC_IsNeedMonitorRestart() monitor_type:%d 
+   [x1] AVSYNC_audio_monitor_end()
+   [x1] AVSYNC_HdmiStart() monitor_type:%d
+   [x1] AVSYNC_HdmiEnd() monitor_type:%d
+   [x1] ((((((((Pd
+
+## 区间 file 0x320000..0x330000  VA 0x065a0000..0x065b0000  函数93  串引用0
+
+## 区间 file 0x330000..0x340000  VA 0x065b0000..0x065c0000  函数210  串引用423
+   模块分: 图像CCD:68 音效:15 EEPROM参数:4 录像:1 UI菜单:1
+   [x2] vAUDIO_EEMonitorStop()
+   [x2] vAUDIO_TestPlayStartHz(hz_type:%d)
+   [x2]   ipu_in->OutSmallImage_alignment_byte:
+   [x2]   ipu_in->Full_InImage_lineoffset_byte:
+   [x2]   ipu_in->bm_BM_SUB2_SEARCH_RANGE:
+   [x2]   ipu_in->bm_BM_SUB2_SEARCH_PT_NUM:
+   [x1] use_AADLoop:%d lbf_on:%d isVenusLoop:%d isCodecLoop:%d
+   [x1] sequence check -- vAUDIO_TestMicStart_in
+   [x1] vAUDIO_TestPlayStop_in() state :%d
+   [x1] avio_audio_test_play_start sound_buf:0x%08x, size:%d
+   [x1] avio_audio_test_play_start(data_size:%d) 
+   [x1] avio_audio_cancel_testplay()
+   [x1] vAUDIO_EEMonitor(mode: %d)
+   [x1] vAUDIO_TestMicStop()
+
+## 区间 file 0x340000..0x350000  VA 0x065c0000..0x065d0000  函数323  串引用52
+   模块分: XML:6 镜头:6 网络WIFI:1 图像CCD:1
+   [x1] [IPU WBM (Output)]
+   [x1] [IPU WBM (Input)]
+   [x1]   ipu_in->InAdr_img:
+   [x1] <AcquisitionMetadata
+   [x1]  xmlns="urn:schemas-Professional-Plug-in:P2:CameraMetadata:
+   [x1] </AcquisitionMetadata>
+   [x1] AcquisitionMetadata
+   [x1] LensUnitMetadata
+   [x1] CameraUnitMetadata
+   [x1] AdditionalMetadata
+   [x1] <?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+   [x1] <P2Main
+   [x1] <ClipMain
+   [x1]  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+
+## 区间 file 0x350000..0x360000  VA 0x065d0000..0x065e0000  函数445  串引用3
+   [x1] CF*F0F
+   [x1] SELF CHECK RESULT
+   [x1] MODEL : 
+
+## 区间 file 0x360000..0x370000  VA 0x065e0000..0x065f0000  函数191  串引用0
+
+## 区间 file 0x370000..0x380000  VA 0x065f0000..0x06600000  函数199  串引用0
+
+## 区间 file 0x380000..0x390000  VA 0x06600000..0x06610000  函数315  串引用0
+
+## 区间 file 0x390000..0x3a0000  VA 0x06610000..0x06620000  函数109  串引用0
+
+## 区间 file 0x3a0000..0x3b0000  VA 0x06620000..0x06630000  函数442  串引用41
+   模块分: 录像:4 日志断言:2
+   [x2] V-LogL
+   [x2] FILM-REC
+   [x2] VIDEO-REC
+   [x2] FILMLIKE_1
+   [x2] FILMLIKE_2
+   [x2] FILMLIKE_3
+   [x2] CINELIKE_D
+   [x2] CINELIKE_V
+   [x2] V-LOOK_V406060
+   [x2] V-LOOK_V452080
+   [x2] STANDARD
+   [x2] NATURAL
+   [x2] MONOCHROME
+   [x2] L.MONOCHROME
+
+## 区间 file 0x3b0000..0x3c0000  VA 0x06630000..0x06640000  函数203  串引用3
+   模块分: UI菜单:2
+   [x2] UIEventOtherMenu.c
+   [x1] %s::%s(%d) : invalid value : 0x%X
+
+## 区间 file 0x3c0000..0x3d0000  VA 0x06640000..0x06650000  函数275  串引用0
+
+## 区间 file 0x3d0000..0x3e0000  VA 0x06650000..0x06660000  函数358  串引用39
+   模块分: USB:1
+   [x2] Uhs2Dev.CfgReg.uw_PhyCapaReg[0]=0x%08x
+   [x1] ALFM&F,
+   [x1] ER %X %04X %04X %04X %04X %04X %X %X %X
+   [x1] uh_Status=%d
+   [x1] ub_Preflg=%d
+   [x1] ub_CardType=%d
+   [x1] uw_CardSize=%d
+   [x1] uw_NormalSize=%d
+   [x1] uw_SectorSize=%d
+   [x1] uw_UsbRwSector=%d
+   [x1] uw_Wp=%d
+   [x1] uw_EraseByteMin=%d
+   [x1] Result=%d
+   [x1] uh_Rca=%d
+
+## 区间 file 0x3e0000..0x3f0000  VA 0x06660000..0x06670000  函数438  串引用3
+   [x1] "%(+.147:>ADGJMORVY\_behkorux{~
+   [x1] SEPENV.DAT
+   [x1] %c:\%s
+
+## 区间 file 0x3f0000..0x400000  VA 0x06670000..0x06680000  函数394  串引用189
+   模块分: 网络WIFI:182 图像CCD:25 更新器:4 文件系统:4 镜头:3 UI菜单:3
+   [x2] app_m_net_ap_search
+   [x2] app_m_net_ap_get_search_list
+   [x2] app_m_net_netapl_resume
+   [x2] app_m_net_netapl_history_get
+   [x1] jF1F F
+   [x1] app_m_net_init
+   [x1] app_m_net_is_init
+   [x1] app_m_net_end
+   [x1] app_m_net_netmw_end
+   [x1] app_m_net_wifi_end
+   [x1] app_m_net_is_canceled
+   [x1] app_m_net_is_ended
+   [x1] app_net_netapl_init
+   [x1] app_m_net_wireless_play_is_started
+
+## 区间 file 0x400000..0x410000  VA 0x06680000..0x06690000  函数574  串引用15
+   模块分: 网络WIFI:13 UI菜单:2
+   [x1] app_m_net_netapl_favorite_get_count
+   [x1] app_m_net_netapl_favorite_get
+   [x1] app_m_net_netapl_favorite_regist_history
+   [x1] app_m_net_netapl_favorite_regist_current_connection
+   [x1] app_m_net_netapl_favorite_erase
+   [x1] app_m_net_netapl_favorite_set_name
+   [x1] app_m_net_netapl_favorite_change_order
+   [x1] app_m_net_netapl_get_latest_connection_info
+   [x1] app_m_net_netapl_regist_latest_connection
+   [x1] app_m_net_netapl_change_setting
+   [x1] app_m_net_wifi_get_gps_assist_data
+   [x1] app_m_net_netapl_notify_wlv_camcmd_result
+   [x1] app_m_net_wifi_restore_led_ctrl
+   [x1] MenuDispSet.c
+
+## 区间 file 0x410000..0x420000  VA 0x06690000..0x066a0000  函数574  串引用1
+   [x1] %s::%s(%d) : pointer NULL!
+
+## 区间 file 0x420000..0x430000  VA 0x066a0000..0x066b0000  函数561  串引用0
+
+## 区间 file 0x430000..0x440000  VA 0x066b0000..0x066c0000  函数685  串引用0
+
+## 区间 file 0x440000..0x450000  VA 0x066c0000..0x066d0000  函数310  串引用333
+   模块分: 网络WIFI:263 文件系统:10 图像CCD:10 更新器:3 USB:2 录像:2
+   [x7] Radr0x%p,Src0x%lx
+   [x2] NETMW_get_scan_ap_all()-->
+   [x2] <--NETMW_get_wps_pincode() %d
+   [x2] NETMW_access_var()-->
+   [x2] NETMW_get_mac_address()-->
+   [x2] <--NETMW_change_av_outer_info() %d
+   [x2] [err]NETMW_request_cancel() gSeqMethodId_api = 0x%x
+   [x2] NETMW_request_upload()-->
+   [x2] NETMW_renew_picmate_certification()-->
+   [x2] <--NETMW_get_terms_ver() terms_ver=%s
+   [x2] NETMW_check_picmate_password()-->
+   [x2] NETMW_get_buffer_upload()-->
+   [x2] NETMW_set_target_device()--> 
+   [x2] NETMW_ETH_is_poe_plus() bret=%d 
+
+## 区间 file 0x450000..0x460000  VA 0x066d0000..0x066e0000  函数210  串引用295
+   模块分: 录像:115 图像CCD:19 文件系统:15 镜头:14 UI菜单:4 EEPROM参数:4
+   [x2]   rec_cmn_prm->sFileInfo.ucTitleSelect:
+   [x2]   rec_cmn_prm->sFileInfo.ucTravelDay:
+   [x2]   rec_cmn_prm->sTimeGMT.unDCF_rtcyear:
+   [x2]   rec_cmn_prm->eCnrModeSystem:
+   [x2]   filter_prm->sGrainInfo.bRawInJpeg:
+   [x2]   raw_prm->sRawInfo.ulSizeH:
+   [x2]   raw_prm->sRawInfo.unNorishiroB:
+   [x2] 1001/24000
+   [x2] 1/48000
+   [x2] 1001/60000
+   [x2] 1001/30000
+   [x2] 1001/48000
+   [x2] 1001/120000
+   [x2] Manual
+
+## 区间 file 0x460000..0x470000  VA 0x066e0000..0x066f0000  函数141  串引用48
+   模块分: 镜头:7
+   [x2] CrossEffectFilter
+   [x2] Undefined
+   [x2] Unknown
+   [x2] Unknown
+   [x1]  h+!+"
+   [x1] <CCFilter>
+   [x1] </CCFilter>
+   [x1] CCFilter
+   [x1] <CaptureFrameRate>
+   [x1] </CaptureFrameRate>
+   [x1] CaptureFrameRate
+   [x1] <ClipMetadata>
+   [x1] </ClipMetadata>
+   [x1] ClipMetadata
+
+## 区间 file 0x470000..0x480000  VA 0x066f0000..0x06700000  函数272  串引用28
+   模块分: 图像CCD:11 工程菜单:3 EEPROM参数:3
+   [x1] <OpticalExtenderMagnification>
+   [x1] </OpticalExtenderMagnification>
+   [x1] OpticalExtenderMagnification
+   [x1] <Relation>
+   [x1] </Relation>
+   [x1] Relation
+   [x1] OffsetInShot
+   [x1] GlobalShotID
+   [x1] Connection
+   [x1] <CameraMasterGainAdjustment>
+   [x1] </CameraMasterGainAdjustment>
+   [x1] CameraMasterGainAdjustment
+   [x1] <RGain>
+   [x1] </RGain>
+
+## 区间 file 0x480000..0x490000  VA 0x06700000..0x06710000  函数317  串引用155
+   模块分: 网络WIFI:11 图像CCD:9 镜头:3 EEPROM参数:1
+   [x2] Netmw_bt_get_adv_mode(%d)
+   [x2] Netmw_bt_del_device_list--->
+   [x2] <---Netmw_bt_del_device_list 
+   [x2] =============================================================
+   [x2] connect_mode:%d 
+   [x2] ssid:%s 
+   [x2] Netmw_bt_write_picm_id--->
+   [x2] Normal
+   [x1] ccd_mon.c
+   [x1] SSID is not written. 
+   [x1] Netmw_init_bt 
+   [x1] Netmw_term_bt(sleep:%d) 
+   [x1] Netmw_bt_init--->
+   [x1] @@@ MAC:%02X:%02X:%02X:%02X:%02X:%02X:
+
+## 区间 file 0x490000..0x4a0000  VA 0x06710000..0x06720000  函数311  串引用67
+   模块分: 图像CCD:9
+   [x2] Preset_Setup
+   [x2] Automatic_Setup
+   [x2] Hold_Setup
+   [x2] One Push_Setup
+   [x2] Undefined
+   [x2] SHOOTING
+   [x2] RENDERING
+   [x1] ZF1F F
+   [x1] bl0F!i
+   [x1] <CameraMasterBlackLevel>
+   [x1] </CameraMasterBlackLevel>
+   [x1] CameraMasterBlackLevel
+   [x1] <WhiteBalanceColorTemperature>
+   [x1] </WhiteBalanceColorTemperature>
+
+## 区间 file 0x4a0000..0x4b0000  VA 0x06720000..0x06730000  函数556  串引用240
+   模块分: 更新器:2 录像:2 图像CCD:1 EEPROM参数:1
+   [x2] DV25_411
+   [x2] DV50_422
+   [x2] AVC-Intra2K_444
+   [x2] %f,%d,%d,%d,%d,%d,%d
+   [x2] 192000
+   [x2] NonDrop
+   [x2] %c:\PRM_%s.CSV
+   [x1] <CameraKnee>
+   [x1] </CameraKnee>
+   [x1] CameraKnee
+   [x1] CameraKneeMode
+   [x1] CameraKneePoint
+   [x1] CameraKneeSlope
+   [x1] <Gamma>
+
+## 区间 file 0x4b0000..0x4c0000  VA 0x06730000..0x06740000  函数431  串引用128
+   模块分: 更新器:7 电池电源:3
+   [x2] CDL&LUT
+   [x2] Undefined
+   [x2] </EndTimecode>
+   [x2] 2:3:3:2
+   [x2] 2:2:2:4
+   [x2] <StartDate>
+   [x1] <DestructiveItem>
+   [x1] </DestructiveItem>
+   [x1] DestructiveItem
+   [x1] <OpticalImageStabilization>
+   [x1] </OpticalImageStabilization>
+   [x1] OpticalImageStabilization
+   [x1] <Proxy>
+   [x1] </Proxy>
+
+## 区间 file 0x4c0000..0x4d0000  VA 0x06740000..0x06750000  函数384  串引用102
+   [x3] \PRIVATE\PANA_GRP\PAVC\LUMIX\PROC_MNG\GOT_RSLT.DAT
+   [x2] \PRIVATE\PANA_GRP\PAVC\LUMIX\PROC_MNG
+   [x2] </ProxyFormat>
+   [x2] A_KNEE
+   [x2] M_KNEE
+   [x2] Undefined
+   [x2] CAPTURED
+   [x2] CREATED
+   [x2] DIVERSED
+   [x1] \PRIVATE\PANA_GRP\PAVC\LUMIX\PROC_MNG\GOT00???.DAT
+   [x1] \PRIVATE\PANA_GRP\PAVC\LUMIX
+   [x1] \PRIVATE\PANA_GRP\PAVC\LUMIX\PROC_MNG\GOT00
+   [x1] %s%03d.DAT
+   [x1] (hAh(F
+
+## 区间 file 0x4d0000..0x4e0000  VA 0x06750000..0x06760000  函数511  串引用137
+   模块分: 录像:8 UI菜单:4 图像CCD:2 koutei:1
+   [x2] BT.709
+   [x2] V-Gamut
+   [x2] BT.2020
+   [x2] Undefined
+   [x2] CaptureGamma
+   [x2] Undefined
+   [x2] BT.709
+   [x2] V-Gamut
+   [x2] Undefined
+   [x2] BT.709
+   [x2] DCI-P3
+   [x2] Undefined
+   [x2] 192000
+   [x2] 29.97/2
+
+## 区间 file 0x4e0000..0x4f0000  VA 0x06760000..0x06770000  函数327  串引用37
+   [x2] SIF_NTSC
+   [x2] SIF_PAL
+   [x2] %c:\%02d_%.5s.txt
+   [x1] <ProxyResolution>
+   [x1] </ProxyResolution>
+   [x1] ProxyResolution
+   [x1] %c:\LINADJ.csv
+   [x1]  hAh F
+   [x1] fPosUMH,fPosUMV,fPosMDegT,fSetUMYaw,fSetUMPit
+   [x1] %f,%f,%f,%f,%f
+   [x1] %c:\APU_DATA.csv
+   [x1] col,row,type,
+   [x1] a1_TriX,a1_TriY,a1_a/c,a1_b/c,a1_d/c,
+   [x1] a2_TriX,a2_TriY,a2_a/c,a2_b/c,a2_d/c,
+
+## 区间 file 0x4f0000..0x500000  VA 0x06770000..0x06780000  函数276  串引用2
+   模块分: koutei:1
+   [x1] cFJFqFPF
+   [x1] A:\koutei.dyc
+
+## 区间 file 0x500000..0x510000  VA 0x06780000..0x06790000  函数257  串引用34
+   模块分: 图像CCD:2 镜头:1 UI菜单:1
+   [x2] ccd_rec.c
+   [x2] div_blk_h: 
+   [x2] div_blk_v: 
+   [x2] line_offset (byte): 
+   [x2] size_h: 
+   [x2] size_v: 
+   [x2] dump_address (cpu): 
+   [x1] DSCPDISVOISGPRSTAEBMAEHLFCCVDFDDWBCZGAMC|`
+   [x1] line_offset (byte) for nakamura's tool (RawData Load): 
+   [x1] div_blk_h (valid): 
+   [x1] div_blk_v (valid): 
+   [x1] line_offset (byte) for nakamura's tool (YData Load): 
+   [x1] 8x8 blocks line_offset (byte): 
+   [x1] line_offset for processing tool: 
+
+## 区间 file 0x510000..0x520000  VA 0x06790000..0x067a0000  函数224  串引用296
+   模块分: 图像CCD:42 EEPROM参数:3 UI菜单:1
+   [x3]   ipu_in->ucBm_BM_SUB3_SEARCH_PT_NUM:
+   [x2]   ipu_res->unOutputRawHeight:
+   [x2]   ipu_res->unOutputRawMarginRight:
+   [x2]   ipu_res->unOutputSmallRawLineoffset:
+   [x2]   ipu_in->unInputRawLineoffset:
+   [x2]   ipu_in->unLmdet_diff_gain_Y:
+   [x2]   ipu_in->unLmdet_diff_clip_G:
+   [x2]   ipu_in->unLmdet_diff_clip_Y:
+   [x1] <H2F)F
+   [x1] vvv sFirstRecRawPrm vvv
+   [x1] vvv sHrsRecRawPrm vvv
+   [x1] vvv sHrsSmallRecRawPrm vvv
+   [x1]   ip->sHrsRawMeta.psBuffer:
+   [x1]   ip->sHrsRawMeta.ulAdrLsi:
+
+## 区间 file 0x520000..0x530000  VA 0x067a0000..0x067b0000  函数142  串引用342
+   模块分: 图像CCD:216 录像:125 日志断言:107 EEPROM参数:11 koutei:8 镜头:4
+   [x2]   calc_in->output_data.mid_yc.format.yc_compress:
+   [x2]   ccd_mon_out->sMonAdjView.sSize.ulIMAGE_x:
+   [x2]   ccd_mon_out->sMonAdjView.sSize.ulIMAGE_y:
+   [x2]   ccd_mon_out->sMon8x8YcInfo.ulWriteAddrC_lsi:
+   [x2]   ccd_mon_out->sMonBmInfo.unVRate:
+   [x2]   ccd_mon_out->sMonAfInfo.sData.ulDZMIn_Lineoffset:
+   [x2]   ccd_mon_out->ulPpuOutAreaRatio1024:
+   [x2]   ccd_mon_out->unRawZomV_16:
+   [x2]   ccd_rec_out->sRecAdjView.sSize.ulIMAGE_x:
+   [x2]   ccd_rec_out->sRecRawInfo.ulSizeH:
+   [x2]   ccd_rec_out->sRecBmInfo.unVRate:
+   [x2]   ccd_rec_out->sRecBmInfo.bIsCacheArea:
+   [x2]   ccd_rec_out->unRecMabikiV:
+   [x1] A:\TV_PIC2\%08d.DYC
+
+## 区间 file 0x530000..0x540000  VA 0x067b0000..0x067c0000  函数288  串引用48
+   模块分: 网络WIFI:32 文件系统:7 录像:2 更新器:1
+   [x2] app_m_net_bt_stop_send_diff
+   [x2] app_m_net_bt_remote_start_for_auto_upload_result
+   [x2] %15s %d
+   [x1] app_m_net_bt_init
+   [x1] app_m_net_bt_init_cancel
+   [x1] app_m_net_bt_term
+   [x1] app_m_net_bt_start
+   [x1] app_m_net_bt_stop
+   [x1] app_m_net_bt_change_advertise
+   [x1] app_m_net_bt_get_cb_ext_param
+   [x1] app_m_net_bt_device_fetch
+   [x1] app_m_net_bt_get_device_name
+   [x1] app_m_net_bt_device_delete
+   [x1] app_m_net_bt_remote_start_result
+
+## 区间 file 0x540000..0x550000  VA 0x067c0000..0x067d0000  函数262  串引用0
+
+## 区间 file 0x550000..0x560000  VA 0x067d0000..0x067e0000  函数199  串引用39
+   模块分: 网络WIFI:32 录像:4 更新器:1
+   [x2] app_net_bt_netapl_remote_start_for_auto_upload_result
+   [x1] CF)FPF
+   [x1] app_net_bt_netapl_callback
+   [x1] app_net_bt_netapl_stop_send_diff
+   [x1] app_net_bt_netapl_req_gps_info
+   [x1] app_net_bt_netapl_open_complete
+   [x1] app_net_bt_netapl_close_complete
+   [x1] app_net_bt_netapl_set_request_id
+   [x1] app_net_bt_netapl_init
+   [x1] app_net_bt_netapl_init_cancel
+   [x1] app_net_bt_netapl_term
+   [x1] app_net_bt_netapl_start
+   [x1] app_net_bt_netapl_stop
+   [x1] app_net_bt_netapl_change_advertise
+
+## 区间 file 0x560000..0x570000  VA 0x067e0000..0x067f0000  函数340  串引用57
+   模块分: 网络WIFI:53 更新器:3 电池电源:2 工程菜单:1
+   [x2] app_net_netapl_open
+   [x2] app_net_netapl_favorite_get
+   [x2] app_net_netapl_latest_connect
+   [x1] kaosvc_main.c
+   [x1] %s::%s(%d) : invalid(0x%X).
+   [x1] evm_aspect.c
+   [x1] app_net_netapl_init
+   [x1] app_net_netapl_term
+   [x1] app_net_netapl_open_compelte
+   [x1] app_net_netapl_close
+   [x1] app_net_netapl_close_compelte
+   [x1] app_net_netapl_pause
+   [x1] app_net_netapl_resume
+   [x1] app_net_netapl_wlv_play_end
+
+## 区间 file 0x570000..0x580000  VA 0x067f0000..0x06800000  函数341  串引用136
+   模块分: 网络WIFI:127 图像CCD:15 录像:7 文件系统:5 ThreadX:2 更新器:2
+   [x2] app_net_if_edit_image
+   [x2] app_net_if_liveview_notify_result
+   [x2] MARKFILE
+   [x1] EVM tget_mpf=%08X, tid=%02X
+   [x1] app_net_cb_avd:status
+   [x1] app_net_cb_avd:app_net_msg_id
+   [x1] app_net_cb_cnm:status
+   [x1] app_net_cb_cnm:app_net_msg_id
+   [x1] app_net_cb_got:status
+   [x1] app_net_cb_got:app_net_msg_id
+   [x1] app_net_cb_wat:status
+   [x1] app_net_cb_wat:app_net_msg_id
+   [x1] app_net_if_init
+   [x1] app_net_if_term
+
+## 区间 file 0x580000..0x590000  VA 0x06800000..0x06810000  函数185  串引用10
+   [x6] \PRIVATE\PANA_GRP\PAVC\LUMIX\PROC_MNG\WAT_RSLT.DAT
+   [x2] \PRIVATE\PANA_GRP\PAVC\LUMIX\PROC_MNG
+   [x1] \PRIVATE\PANA_GRP\PAVC\LUMIX
+   [x1] JFAF F
+
+## 区间 file 0x590000..0x5a0000  VA 0x06810000..0x06820000  函数251  串引用13
+   [x1] *F1F F
+   [x1] size_h: 
+   [x1] size_v: 
+   [x1] yc_format: 420
+   [x1] yc_format: 422
+   [x1] bit_size: 
+   [x1] nocmp/cmp: ERROR
+   [x1] nocmp/cmp: NOCMP
+   [x1] nocmp/cmp: CMP
+   [x1] dump_address_Y (cpu): 
+   [x1] dump_address_C (cpu): 
+   [x1] dump_address_YEx (cpu): 
+   [x1] dump_address_CEx (cpu): 
+
+## 区间 file 0x5a0000..0x5b0000  VA 0x06820000..0x06830000  函数291  串引用10
+   模块分: 工程菜单:3
+   [x3] evm_sysconf.c
+   [x3] %s::%s(%d) : pointer NULL!
+   [x2] MY PHOTO STYLE 
+   [x1] #F*F1F@F
+   [x1] Custom Mode C
+
+## 区间 file 0x5b0000..0x5c0000  VA 0x06830000..0x06840000  函数198  串引用0
+
+## 区间 file 0x5c0000..0x5d0000  VA 0x06840000..0x06850000  函数202  串引用2
+   [x1] \AD_LUMIX\CAMSET
+   [x1] %s\%s.DAT
+
+## 区间 file 0x5d0000..0x5e0000  VA 0x06850000..0x06860000  函数148  串引用0
+
+## 区间 file 0x5e0000..0x5f0000  VA 0x06860000..0x06870000  函数168  串引用24
+   模块分: 更新器:8 EEPROM参数:6 UI菜单:2 USB:1 电池电源:1 镜头:1
+   [x2] loader1
+   [x2] loader3
+   [x1] EXT_XLRUNIT
+   [x1] USBCHARGE
+   [x1] loader2
+   [x1] program
+   [x1] storage
+   [x1] eep_ow_a
+   [x1] eep_ow_b
+   [x1] eep_adj
+   [x1] eep_fix
+   [x1] eep_act_a
+   [x1] eep_act_b
+   [x1] history
+
+## 区间 file 0x5f0000..0x600000  VA 0x06870000..0x06880000  函数125  串引用0
+
+## 区间 file 0x600000..0x610000  VA 0x06880000..0x06890000  函数148  串引用3
+   模块分: UI菜单:1
+   [x1] UIEventAspect.c
+   [x1] %s::%s(%d) : default(%d).
+   [x1] 2F9F(F
+
+## 区间 file 0x610000..0x620000  VA 0x06890000..0x068a0000  函数77  串引用1
+   模块分: 网络WIFI:1
+   [x1] https://club.Panasonic.jp/r/?v=1&h=
+
+## 区间 file 0x620000..0x630000  VA 0x068a0000..0x068b0000  函数149  串引用9
+   模块分: 网络WIFI:1
+   [x1] https://panasonic.jp/support/dsc/oi/index.html?model=
+   [x1] &dest=
+   [x1] \PRIVATE\PANA_GRP\PAVC\LUMIX\ACTV\SERIAL.LST
+   [x1] \PRIVATE
+   [x1] \PRIVATE\PANA_GRP
+   [x1] \PRIVATE\PANA_GRP\PAVC\
+   [x1] \PRIVATE\PANA_GRP\PAVC\LUMIX
+   [x1] \PRIVATE\PANA_GRP\PAVC\LUMIX\ACTV
+   [x1] \PRIVATE\PANA_GRP\PAVC\LUMIX\ACTV\ACTIVE.LST
+
+## 区间 file 0x630000..0x640000  VA 0x068b0000..0x068c0000  函数179  串引用1
+   [x1] Ra7JY11VV117J\aY1111111\a
+
+## 区间 file 0x640000..0x650000  VA 0x068c0000..0x068d0000  函数208  串引用6
+   模块分: UI菜单:1 镜头:1
+   [x3] TAKO!YAKI
+   [x1] UIQMenu.c
+   [x1] invalid value(%d)
+   [x1] LENS-UPDATE-FILE-EOH:
+
+## 区间 file 0x650000..0x660000  VA 0x068d0000..0x068e0000  函数146  串引用19
+   模块分: UI菜单:5 SD存储:2
+   [x5] UITabMenuCommon.c
+   [x3] %s::%s(%d) : pointer NULL!
+   [x2] %s::%s(%d) : error!
+   [x2] %s::%s(%d) : invalid arg %d
+   [x1] %s::%s(%d) : arg is invalid!
+   [x1] %s::%s(%d) : invalid value
+   [x1] %s::%s(%d) : error.
+   [x1] pointer NULL!
+   [x1] INFINITY
+   [x1] Sdd_IocFlushBuf>
+   [x1] <Sdd_IocFlushBuf
+
+## 区间 file 0x660000..0x670000  VA 0x068e0000..0x068f0000  函数123  串引用7
+   [x2] Exception: %s.
+   [x1] SIGRTRED: Redirect: can't open: 
+   [x1] 0123456789ABCDEF
+   [x1] unknown exception
+   [x1] unexpected exception
+   [x1] bad_alloc: out of memory
+
+## 区间 file 0x670000..0x680000  VA 0x068f0000..0x06900000  函数122  串引用0
+
+## 区间 file 0xe00000..0xe10000  VA 0x07080000..0x07090000  函数2  串引用0

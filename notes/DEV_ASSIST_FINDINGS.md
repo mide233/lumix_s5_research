@@ -102,7 +102,7 @@
 - 版本串：`Linux 3.18.18 (img.yamashita.seiya@imglinux125) (gcc 4.8.5 Buildroot 2017.02) #1 SMP Thu Jun 12 14:54:26 JST 2025`。
 - kallsyms 复现配方：addresses@0x369680（**num_syms=28401** @0x385250）、names blob@0x385260（324626B）、markers@0x3D4680、token_table@0x3D4840、**token_base 为 u16 数组**@0x3D4BD0。
 - 类型分布：T 9212 / t 8097 / r 5974 / R 4987 / W 131（无 d/b ⇒ CONFIG_KALLSYMS_ALL 未开）。
-- 关键符号：**sys_call_table=0xc000db64**、vector_swi=0xc000daa0、do_fork=0xc0018cf8、commit_creds=0xc0030f80、prepare_kernel_cred=0xc0031304、call_usermodehelper=0xc0029468、kallsyms_lookup_name=0xc006c2a4、do_execve=0xc00b845c、sys_execve=0xc00b8ac4、printk=0xc0343ebc、panic=0xc0343744、**request_firmware_direct=0xc01af630（厂商回流移植，非主线 3.18）**、_etext=0xc044cde4。
+- 关键符号：**sys_call_table=0xc000db64**、vector_swi=0xc000daa0、do_fork=0xc0018cf8、commit_creds=0xc0030f80、prepare_kernel_cred=0xc0031304、call_usermodehelper=0xc0029294、kallsyms_lookup_name=0xc006c2a4、do_execve=0xc00b845c、sys_execve=0xc00b8ac4、printk=0xc0343ebc、panic=0xc0343744、**request_firmware_direct=0xc01af5f0（厂商回流移植，非主线 3.18）**、_etext=0xc044cde4。
 - 平台符号（mach=`pvc`）：pvc_init_early/pvc_map_io/pvc_smp_boot_secondary/pvc_board_dt_compat；gic_handle_irq=0xc00084c4。**无 i2c/spi core 符号**（与 dtb 负空间互证：I2C/SPI 全在 ThreadX 核）。
 - 内核配置面（按符号计数）：CIFS 365（SMB 网络直连）、cfg80211 378+ieee80211 758+ath 159（Atheros WiFi）、mmc 364、input 228、squashfs 56、watchdog 14、rtc 26、gpio 44。rootfs=squashfs4.0+lzo。
 - request_firmware 用途实例交叉：rootfs2 `btdevstart` 加载 `mt6630_patch_e3_0_hdr.bin -p /lib/firmware -d /dev/stpwmt`（WiFi/BT combo 固件）。

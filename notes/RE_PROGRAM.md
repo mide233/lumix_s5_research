@@ -11,26 +11,28 @@
 
 - **`ldr literal` 引用在反编译里呈现为 `DAT_<字面量池地址>`，值不内联**——直接 grep 目标值（如 `0x6318000`）零命中 ≠ 零引用。
 - 正确流程：① Python 扫 program.bin 找目标值的字面量池位置（file off + 0x06280000 = 池 VA）→ ② grep `DAT_<池VA>` 找引用函数。
-- **movw/movt 拼接型引用是反例**：值不出现在池里，但会以立即数出现在反编译文本中（如 koutei 缓冲 `0xf00140` 直接出现在 `FUN_06771864.c:192`）。两种模式都要查。
+- **真正的主力引用形态是 16 位 ADR（±1KB 池邻串）**：全 program 实测字符串引用 4,203 处中 ADR 占 4,071（97%），u32 字面量池扫描仅得 1,040 处（漏 3/4）；**MOVW+MOVT 配对实测为 0**——`movw r7,#0x140` 是 320/240 画幅数值常量而非地址拼接（旧判修正）。导航“谁引用 X”应从 ADR 半字扫描起步，池扫描与直查立即数各作补充。
 - 反编译文件名 = `<8位入口VA>_FUN_*.c`；`_index.csv` = name,address,body_file 共 24,163 行。
 
 ## 2. 字面量池命中总表（Python u32 全扫）
 
 | 目标值 | 池 VA | 引用函数 | 身份 |
 |---|---|---|---|
-| 0x06318000 更新控制 | 0x644925c | FUN_0644912e | 更新器周边初始化族 |
+| 0x06318000 更新控制 | 0x644925c | 0x06448ea6（0x06448caa 状态机族内） | 真消费者；FUN_0644912e 只消费池 0x6449270=0x08ab1410 |
 | 0x06318000 | 0x681eb7c | FUN_0681e6ba | 消费者 |
-| 0x06318000 | 0x681efb0 | FUN_0681ef40 | 消费者 |
+| 0x06318000 | 0x681efb0 | 0x681ee9c | 真消费者；FUN_0681ef40 实消费 0x08aa700c+8 |
 | **0x06318000** | **0x6867740** | **FUN_0686740e** | **USBCHARGE 表项判定（更新器）** |
-| 0x06318000 | 0x68c38d0 | FUN_068c347c | 消费者 |
-| 0x06318000 | 0x68c71cc | FUN_068c69ec | **set-key（更新器 ctx 初始化）** |
-| 0x06318000 | 0x68c75bc | thunk@068c73cc | 消费者 |
+| 0x06318000 | 0x68c38d0 | 六个模板函数 068c37dc..068c3892 | 真消费者；FUN_068c347c 是哈希对象输出装配器（不读控制块） |
+| 0x06318000 | 0x68c71cc | 0x68c7048（大 worker 验签开关读取） | 真消费者；0x68c6dfc 命中为 push.w 中间半字假阳性 |
+| 0x06318000 | 0x68c75bc | 0x68c750e（0x68c74fe 门函数） | 真消费者；thunk@068c73cc 只是 veneer b.w 0x78948da |
 | **0x08AB4E88 slot88 key** | **0x6867750** | 更新器主循环 0x686749e | **容器 AES key 槽** |
 | 0x08AB4E00 UART 表 | 0x644dcb4 | FUN_0644dc94 | UART 驱动指针表+状态机（非 ThreadX 区） |
 | 0x06E35100 音效表 | 0x6479eec | FUN_06479e5e | 音效表读取函数 |
-| 0x00F00140 koutei buf | （池零命中） | FUN_06771864:192 | movw/movt 型，koutei 解析器 |
+| 0x00F00140 koutei buf | （池零命中） | FUN_06771864:192 | ADR/立即数型，koutei 解析器 |
 | 0x06F10040 按键表 | （池零命中） | 表驱动/movw 型 | 待追 |
 | 0x070D57AD 模板区头 | 0x06caecfc | （无引用） | **高熵数据流偶现误判，已排除——见 §7** |
+
+> 注：上表 5 处归属已按 src/updater 的 pc 相对回扫实证修正（2026-11），证据见 `src/updater/update_control.c` 文件头。
 
 ## 3. 🔥 V29 官方更新器主循环破案（0x686749E）
 
@@ -58,7 +60,7 @@
 
 ### 池区 0x6867724..0x6867790（更新器数据段）
 
-- 字符串族：`EXTF / RLXU / INT / USBCHARGE / loader1 / loader2 / loader3 / program / storage`（48 表项名比较族）。
+- 字符串族：`eep_ow_a / eep_ow_b / eep_adj / USBCHARGE / loader1 / loader2 / loader3 / program / storage`（48 表项名比较族；旧读 EXTF/RLXU/INT 系误读，见 §3 勘误）。
 - 指针族：**0x06318000 更新控制**、0x062a9000、0x08aa700c、0x703e0000、**0x08ab4e88 slot88**、**0x06f53764 ECDSA 公钥**、0x06867477。
 
 ### 辅助函数族
@@ -79,7 +81,7 @@
 > seed 已完成（CreateFunc 686749e:t → FarmSeed 项目全量重导出 24163 文件）。以下为完整控制流。
 
 **阶段 1（容器打开 + AES/ECDSA 装配）**
-- `uStack_108 = (*pcRam06867748 != 0)`——**0x6867748 = 签名跳过开关字节（V29 版全局地址）**，传入 06867cc4（签名验证）与后续 068c351c（EXTF/RLXU 应用），贯穿全流程。
+- `uStack_108 = (*pcRam06867748 != 0)`——0x6867748 池字指向 RAM **0x08AA700C**（"严格/USB"标志，由控制块 +0x1E 泵入），**不是验签开关**；验签跳过开关真身见本节末尾「勘误」。
 - 来源分流：`param_1[7]==0` → flash 基址 0xfc00000 + iRam0686774c；否则 `param_1[8]`（USB/SD 路径）；`*param_1!=0` → FUN_0685c660 USB 更新分支；FUN_066c1ae8(基址,1)=开容器。
 - AES/ECDSA 对象链（与 §asm 现场一一对应）：068c697c(new)→068c69ce(init)→068c69b6/068c698c(set-IV)→068c6a16 → **068c69ec(obj, slot88=0x08AB4E88, 0x10)=set-key** → **068c72de(obj, 0x06f53764)=ECDSA 公钥** → 068c72aa(obj,cfg)=完整配置（USB 更新 cfg 含 0x6867758+计数 100+0x32）。
 - func_06867cc4(iStack_138, param_1, uStack_108)=**签名验证（带跳过开关）**；成功 → 06867d8c 进度日志。
@@ -91,7 +93,7 @@
 - storage 基址：缺省 0x92<<0x11=**0x1240000**；表内有 storage → 用其 flash 地址字段>>0x11。
 
 **阶段 3（第二遍：逐项应用）**
-- loader1/2/3 → 特殊路径（code_r0x06867938）；**EXTF/RLXU**（池串 0x6867b8c/b98）→ func_068c351c(基址,开关,flags&0xf)；**INT**（0x6867ba4）→ FUN_066c22b4(基址, uRam06867c10, 0x20000)。
+- loader1/2/3 → 特殊路径（code_r0x06867938）；**eep_ow_a/eep_ow_b/eep_adj**（池串 0x6867b8c/b98/ba4，旧读 EXTF/RLXU/INT 系误读）→ func_068c351c(基址,开关,flags&0xf)=**EEPROM 实时影子刷新**——写 flash 前一律用机身影子（0x062A0000/0x062E0000/0x06320000/0x06300000/0x0631C020 "DC-S5"）覆盖容器镜像。
 - **eep_fix**（flags==4 特判）：FUN_066c22b4(+0x1c020, iRam06867c14, 0x10)+FUN_066c22b4(+0x1c040, +0x20, 6)+func_06867e0a(0xbf)+func_06867e0a(0xff)——EEPROM 参数修复。
 - eep_act_a/b → 068c37ce；**flags=2 数据模板六项**（history/lens_hist/fileinfo/ninsho_db/wifi_info/menu_save）→ 068c37dc/3802/3826/384a/386e/3892（带尺寸+flags&0xf）。
 
@@ -105,9 +107,16 @@
 
 ### 对主线的意义
 
-- **0x6867748 = V29 版签名跳过开关**（装机版对应 0x8631801A 槽区语义不同，见跨 build 铁律）；O3 路线（主动调用免验签更新器）在 V29 代码侧的开关地址以此为准。
+- **验签跳过开关真身 = u16@0x06318000+0x1A**（读点 0x68c7048；==1 时同时跳 ECDSA 与全部分区 SHA）；0x6867748 池字实为 0x08AA700C"严格/USB"标志（泵入 +0x1E）。O3 路线（主动调用免验签更新器）以此开关为准（V29 VA；装机 RAM 视角 +0x80000000）。
 - **五项集齐门 + 三步 flash 编程** = 伪造容器的最小充分结构：loader1/2/3/program/storage 五项齐全 + 其余 43 项任意子集即可走完整更新器路径。
-- eep_fix/EXTF/RLXU 特判 = 容器内非标准分区的应用钩子。
+- eep_fix/eep_ow_a/eep_ow_b/eep_adj 特判 = 容器内非标准分区的应用钩子（EEPROM 影子改写族）。
+
+### 勘误（src/updater 全量重建后，2026-11）
+
+- **验签开关**：真身 = `u16@0x06318000+0x1A`（==1 同时跳 ECDSA 与全部分区 SHA）；旧判 `0x6867748` 实为 RAM `0x08AA700C` 的"严格/USB"标志指针，仅泵入控制块 +0x1E。
+- **池区字符串**：`0x6867b8c/b98/ba4` = `eep_ow_a / eep_ow_b / eep_adj`（全 bin 无 EXTF/RLXU）；068c351c = EEPROM 实时影子刷新。
+- **五项集齐门**：仅在 hdr+0x20 bit17 置位、或 storage 基址非缺省且 bit16 置位时生效；storage 缺省基址 0x92 时免门直通（V29 官方容器实际走免门路径）。storage 条目必须 size==0。
+- **验签链几何**：签名=文件 0x220、被签区 0x2A0..0x142C（长 0x4C+92N）、条目=payload+0xEC+92i、IV=entry+0x3C、SHA=entry+0x1C、头自校验 SHA-256(payload) vs hdr+0x40。
 
 ## 4. 音效链（SOUND_TABLE.md 官方版交叉验证）
 

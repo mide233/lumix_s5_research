@@ -13,7 +13,7 @@
 flash(NAND):
   loader1@0x0        (4KB, 四冗余备份区)
   真loader2@0x5800   (官方 38912B=0x9800)
-  image3@0x15800    (建 MMU 页表 0x86270000 + 装 program 0x86280000 的 boot 程序)
+  image3@0x15800    (条件装载块；MMU 页表 0x86270000 实由 loader3 建立——勘误见 §7)
   program@0x80000
 RAM:
   loader3@0x80000000 (49152B, 装机 RAM dump == 官方 V29 解密版 IDENTICAL)
@@ -39,10 +39,10 @@ RAM:
 3. 重开 I-cache + invalidate（mcr c7,c5）。
 4. **拷内嵌参数块 file 0x6b0..0x844（0x194B）→ 0x70029d00..0x70029e94**（mailbox 消息体区）。
 5. SP = 0x7002bff0（片上 SRAM 顶部）。
-6. **blx 0x31a（Thumb 函数）参数 (r0=8, r1=0x1800, r2=0x70028000)** = 加载 blob 到片上 SRAM 0x70028000。
+6. **blx 0x31a（Thumb 函数）参数 (r0=8, r1=0x1800, r2=0x70028000)** = 从 NAND 页 8 读 3 页 6KB（= loader2 头，与官方 loader2.bin 逐字节一致）到片上 SRAM 0x70028000。
 7. 注册 0x70028000 → 0x70029ce4/e8/ec 三个 mailbox 指针（入口指针发布）。
 8. 写 1 → 0x70001000（GIC distributor）、0x01000000 → 0x70001f00。
-9. **ldr pc 跳 0x70028000**（core0 进入刚加载的 blob）。
+9. **ldr pc 跳 0x70029D00**（SRAM trampoline；0x70028000 是 loader2 头数据区——旧记 0x70028000 勘误）。
 
 ### 从核路径 @0x16C
 per-core GICC@0x70002000+core*0x8000（CTL=1、PMR=0xf0）→ 轮询 0x7c160148==0xf（等 core0 GO）→ dsb+wfi 挂起。
@@ -64,7 +64,7 @@ per-core GICC@0x70002000+core*0x8000（CTL=1、PMR=0xf0）→ 轮询 0x7c160148=
 
 **页参数证据**：caller r1（字节数）`asr #11` = 页数 → **2048B 逻辑页**（与装机 NAND 实测 2176B 物理页=2048+OOB 一致）；r1=0x1800 → 3 页 6KB；r0=8 → `lsls #2`=32 列/命令参数，`add.w r0,r0,r1,asr#11` 复合进地址链。
 
-**caller (8, 0x1800, 0x70028000) 破案**：从 NAND **页 8（flash 0x4000）读 3 页 6KB** → 0x70028000 片上 SRAM。0x70028000 blob = flash 0x4000..0x5800（页 8-10）内容，**不是真 loader2**（页 11 起）；身份待 NAND dump 对照（疑早期 SRAM 级/协处理器启动微码）。
+**caller (8, 0x1800, 0x70028000) 破案**：从 NAND **页 8（flash 0x4000）读 3 页 6KB** → 0x70028000 片上 SRAM。**该 6KB 就是 loader2 头，与官方 loader2.bin 逐字节一致**；镜像整体横跨 flash 0x4000..0xD7FF，image3 实际在逻辑地址 0xD800（旧“疑早期 SRAM 级/协处理器启动微码”判勘误）。loader1 发布/跳转的是 SRAM trampoline **0x70029D00**，不是 0x70028000。
 
 **loader1 定性**：boot ROM 后第一级 —— 多核 bring-up + 共享 SRAM mailbox 初始化 + 从存储加载下一级 blob + 发布入口指针 + 跳转。
 
@@ -115,11 +115,17 @@ per-core GICC@0x70002000+core*0x8000（CTL=1、PMR=0xf0）→ 轮询 0x7c160148=
 ## 6. 待办（Ghidra 农场产物落地后）
 
 1. 0x31a / 0x762（loader1/2 的 Thumb 存储原语）反编译 → 装载协议定论。
-2. 0x70028000 blob 身份（对照真 loader2@0x5800 内容）。
-3. loader3 → zboot → image3 的跳转链与 MMU 建表流程反编译。
+2. ~~0x70028000 blob 身份~~ **已破案**：= loader2 头 6KB（与官方 loader2.bin 逐字节一致）；见 §7。
+3. ~~loader3 → zboot → image3 的跳转链与 MMU 建表~~ **已破案**：MMU 页表 0x86270000 由 loader3 建立，loader3 直接交棒 program.bin @0x06280004（src/boot/loader3.c）。
 4. key 模板（program file 0xE55840）搬运者数据流追踪（program 项目定向反编译）。
 
 ## 7. Ghidra 运行环境
 
 - Ghidra 12.2 的 `Ghidra/application.properties` 明确设置 `application.java.min=25`、`application.java.compiler=25`；JDK 17 和 21 均不满足要求。此前按“JDK 21+”配置导致启动被拒，现按实际配置使用 JDK 25。
 - `ghidra_farm.sh` 优先尊重外部 `JAVA_HOME`；未设置时默认选 `/work/tools_re/jdk25/jdk-25*`。安装包/JDK/项目和反编译输出均为可重建产物，不入库。
+
+## 7. 勘误（src/boot 全量重建后，2026-11）
+
+1. **loader1 发布/跳转的是 SRAM trampoline 0x70029D00**，不是 0x70028000（0x70028000 存放 loader2 头数据）。
+2. **flash 页 8..10（0x70028000 "blob"）= loader2 头 6KB**，与官方 loader2.bin 逐字节一致；loader 镜像整体横跨 flash 0x4000..0xD7FF，image3 实际在逻辑 0xD800。
+3. **MMU 页表 0x86270000 由 loader3 建立**（非 image3），loader3 直接交棒 program.bin @0x06280004。

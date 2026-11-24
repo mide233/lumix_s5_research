@@ -41,8 +41,9 @@
 | `notes/DEV_ASSIST_FINDINGS.md` | **开发辅助信息挖掘汇总**（dtb 硬件地图/RTOS 按键·音效·路径清单/Linux psm 生态/vmlinux kallsyms/工具链/最短路径排序） |
 | `notes/RE_BOOTCHAIN.md` | boot 链逆向（loader1/2/3 多核 bring-up、NAND 读原语 0x31a/0x762 破案、zboot、Ghidra 运行环境） |
 | `notes/RE_PSM_CGI.md` | **psm CGI 协议全链**（cam.fcgi→psm 488B 消息协议/访问控制/mode·type·value 三级解析器边界审计/类型处理器抽查/0x4ef50 判负翻案/238 类型遥控 API 重定性） |
-| `notes/RE_PROGRAM.md` | **主固件 program 逆向**（字面量池消费链方法论/更新器主函数 0686749e 四阶段全解：签名开关 0x6867748+五项集齐门+三步 flash 编程/音效链 FUN_06479E5E/koutei 解析器 FUN_06771864/按键事件表 129 项/key 模板搬运者负结果） |
+| `notes/RE_PROGRAM.md` | **主固件 program 逆向**（字面量池消费链方法论/更新器主函数 0686749e 四阶段全解：验签开关真身 0x06318000+0x1A+五项集齐门+三步 flash 编程/音效链 FUN_06479E5E/koutei 解析器 FUN_06771864/按键事件表 129 项/key 模板搬运者负结果） |
 | `notes/RE_VMLINUX.md` | **Linux 内核逆向**（kallsyms 关键符号/pvc 板级三破案：map_desc 3 项静态映射+从核释放向量页 fe000000/smp 与 RTOS bring-up 对照） |
+| `src/README.md` | **重建源码树导航（14 模块）**：等效源码+中文注释+地址保真（boot/updater/sound/storage/koutei/input/psm/upnp/transfer/sysutil/platform/coproc/system/map） |
 | `notes/INDEX.md` | 本索引 |
 
 ### 外部参考仓库
@@ -162,6 +163,6 @@ SHA compress            0x068C32FA
 
 1. **SD 侧载闭环轮**（等用户 FAT32 卡）：fat_load v6 + LUMIX.BIN（RUNBOOK v2.1 仪式）。
 2. **psm 遥控 API 实测**（需用户 NORMAL+网络）：0x4ef50 已判负（RE_PSM_CGI.md），psm 重定性为 238 类型遥控 API——先只读 getstate 探测，验证协议模型。
-3. 解密产物深挖：RE 主干已全部收官——更新器主函数四阶段全解（RE_PROGRAM.md §3）、按键事件表 129 项（§5）、key 模板搬运者静态负结果（§7）、vmlinux pvc 板级破案（RE_VMLINUX.md）、协处理器 ISA 终案（hm_c_ddr 等 5 目标 Thumb 局部反编译、ipu/hm·hr_prog 系=表固件、hm_d_ddr=数据流判负）。剩余 RE 待办 = psm 类型处理器全量 grep/POST multipart/装机对拍、postboot 压缩算法、协处理器深挖（多 seed 展开性价比低）。
+3. 解密产物深挖：RE 主干已全部收官——更新器主函数四阶段全解（RE_PROGRAM.md §3）、按键事件表 129 项（§5）、key 模板搬运者静态负结果（§7）、vmlinux pvc 板级破案（RE_VMLINUX.md）、协处理器容器家族判定（结构化私有流、非裸 Thumb、编码未解；5 seed 已导出；hm_d_nw=CDNN 权重最现实自定义入口）。重建源码树 /work/src 已 10/10 模块全部完成（见 src/README.md）。剩余 RE 待办 = psm 类型处理器全量 grep/POST multipart/装机对拍、postboot 压缩算法、协处理器编码破解。
 4. `koutei.dyc`/LUT 攻击面按需推进（零 flash 备选）。
 5. 把 `tools/` 按风险分级并补 README。

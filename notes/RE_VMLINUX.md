@@ -14,9 +14,11 @@
 | sys_call_table | 0xc000db64 | 系统调用表（利用链/功能扩展锚点） |
 | vector_swi | 0xc000daa0 | SWI 入口 |
 | commit_creds / prepare_kernel_cred | 0xc0030f80 / 0xc0031304 | 提权对 |
-| call_usermodehelper | 0xc0029468 | 内核态起用户进程 |
-| request_firmware_direct | 0xc01af630 | **厂商回流符号：协处理器/固件装载入口**（待列全调用者清单） |
+| call_usermodehelper | 0xc0029294 | 内核态起用户进程 |
+| request_firmware_direct | 0xc01af5f0 | **厂商回流符号：协处理器/固件装载入口**（待列全调用者清单） |
 | mach 描述族 | pvc_*（§2） | 板级码 |
+
+> 地址勘误（2026-11，ELF symtab 实证）：call_usermodehelper=0xc0029294、request_firmware_direct=0xc01af5f0；旧记 0xc0029468/0xc01af630 为误。
 
 ## 2. pvc 板级码（mach=pvc，本轮破案）
 
@@ -46,7 +48,7 @@
 
 ## 4. 待办
 
-1. request_firmware_direct 调用者全量 grep（0xc01af630 xref）→ Linux 侧固件装载清单（mt6630_patch 等 btdevstart 实例已见 rootfs2）。
+1. request_firmware_direct 调用者全量 grep（0xc01af5f0 xref）→ Linux 侧固件装载清单（mt6630_patch 等 btdevstart 实例已见 rootfs2）。
 2. sys_call_table 内容 dump（提权链视角评估，非攻击——功能扩展视角）。
 3. vmlinux 17,026 函数反编译产物的模块级普查（CIFS 365/ath 159/mmc 364 符号群按需）。
 4. zimage unused_data 180425B 尾段身份（piggy 后填充？）。
