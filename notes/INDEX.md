@@ -39,6 +39,8 @@
 | `notes/KEY_AND_UPDATE_ASSESSMENT.md` | 固件容器/key/更新器离线评估（subagent 交付） |
 | `notes/DECRYPTED_PRODUCTS_ANALYSIS.md` | **47 项解密产物逐项分析 + 展开层**（四验+交叉对拍/类型判定/program diff/CDNN AI 网络/rootfs 文件树/vmlinux/28 音效 PCM） |
 | `notes/DEV_ASSIST_FINDINGS.md` | **开发辅助信息挖掘汇总**（dtb 硬件地图/RTOS 按键·音效·路径清单/Linux psm 生态/vmlinux kallsyms/工具链/最短路径排序） |
+| `notes/RE_BOOTCHAIN.md` | boot 链逆向（loader1/2/3 多核 bring-up、NAND 读原语 0x31a/0x762 破案、zboot、Ghidra 运行环境） |
+| `notes/RE_PSM_CGI.md` | **psm CGI 协议全链**（cam.fcgi→psm 488B 消息协议/访问控制/mode·type·value 三级解析器边界审计/类型处理器抽查/0x4ef50 判负翻案/238 类型遥控 API 重定性） |
 | `notes/INDEX.md` | 本索引 |
 
 ### 外部参考仓库
@@ -157,7 +159,7 @@ SHA compress            0x068C32FA
 ## 9. 下一步
 
 1. **SD 侧载闭环轮**（等用户 FAT32 卡）：fat_load v6 + LUMIX.BIN（RUNBOOK v2.1 仪式）。
-2. **psm 只读联网探测**（需用户）+ 补全 PSM_CGI_OFFLINE_MAP.md / tools/psm_cgi_probe.py。
-3. 解密产物深挖：**开发辅助信息已汇总（DEV_ASSIST_FINDINGS.md）**——官方 psm/cam.fcgi 已在手，对拍装机 RAM 版、离线判定 V29 是否已修溢出仍待做；postboot 压缩体/LV 装载器、osddata 条目表为下一层格式目标。
+2. **psm 遥控 API 实测**（需用户 NORMAL+网络）：0x4ef50 已判负（RE_PSM_CGI.md），psm 重定性为 238 类型遥控 API——先只读 getstate 探测，验证协议模型。
+3. 解密产物深挖：开发辅助信息已汇总（DEV_ASSIST_FINDINGS.md）；psm CGI 协议全链已逆向（RE_PSM_CGI.md）——剩余 RE 待办 = psm 类型处理器全量 grep/POST multipart/装机对拍、program key 模板搬运者（ghidra_projects 定向 -process）、zboot 0 函数修复（需手动定义入口）、vmlinux mach=pvc 板级。
 4. `koutei.dyc`/LUT 攻击面按需推进（零 flash 备选）。
 5. 把 `tools/` 按风险分级并补 README。

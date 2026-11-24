@@ -94,17 +94,11 @@ S5 psm 的 ELF 布局：
   - `cam.fcgi` 把请求转发到 Unix socket `/tmp/unix_sockstream_psm_cgi`；
   - psm 处理 `getinfo` / `getsetting` / `setsetting` 等命令。
 
-### 1.5 当前卡点
+### 1.5 路线判定（2026-11-24 官方 V29 反编译终判：0x4ef50 不可远程达，路线 1 重定性）
 
-- 漏洞函数已确认，但 **从 HTTP 参数到 `0x4ef50` 的精确调用链还没打通**。
-- psm 的 command 分发是数字/表驱动的；`getsetting`/`setsetting` 字符串只在 `0x30038` 的字符串表中出现，不是直接 `strcmp`。
-- 需要知道：
-  - 哪个 `mode` / `type` 会调用菜单 body builder；
-  - `%s` 参数里哪个可由 `setsetting` 的 value 控制；
-  - 溢出后能覆盖哪些 BSS 全局/函数指针；
-  - root 下的 ROP/命令执行路径。
-- 这些验证要么需要 **正常模式 + Wi-Fi/LAN 实测**，要么需要更长的纯静态分发表分析。  
-  **结论：psm 路线标记为 P1，关键验证需要用户协助。**
+- **官方 V29 psm 全反编译（Ghidra，1059 函数）后判定闭环**：`0x4ef50` = 菜单 XML item **内部生成器**（`<item id="menu_item_id_%s" enable="%s" value="%s"/>`），第一层确有无界 sprintf/strcat 到 .bss 静态缓冲（`0x09d024`/`0x09d824`），**但输入三重受控**：id=硬编码菜单字符串常量、选项表=.data 常量、value=FUN_00030348 有界查表（越界返回空串）→ **HTTP 参数不可达**。
+- **真实 HTTP 攻击面已全链审计**（cam.fcgi→PsmEvt_Request→GetMode/GetType/GetValue 全解析器+类型处理器抽查，详见 `notes/RE_PSM_CGI.md`）：QUERY≤192B、mode 表 28 项 24B 有界、类型表 236 项 31B 有界、值读取器 128B 先写后查有界、处理器模式统一为数值转换（时钟类还带 `buf[0x7f]=0` 强制终止）→ **官方 V29 psm CGI 可见路径边界良好，无可用溢出**。
+- **路线 1 重定性**：psm 不再是"溢出提权入口"，而是 **238 类型全量遥控 API（功能增强调用面）**——自定义 HTTP 客户端可 getstate/setstate 全谱控制相机；侧载二进制可复用同款 socket 协议接入 lighttpd 暴露面。剩余溢出候选（风险低）：未抽查的 ~200 类型处理器、POST multipart 解析器、装机 psm 对拍（output/s5_rootfs2_ram.bin）。
 
 ---
 
@@ -120,7 +114,7 @@ S5 psm 的 ELF 布局：
 
 | ID | 路线 | 状态 | 已有证据 | 主要缺口 | 用户协助 | 风险 | 预期产出 |
 |---|---|---|---|---|---|---|---|
-| 1 | psm 菜单溢出 → root | P1 | 真实 S5 psm、root 启动链、`0x4ef50` 溢出、cam.fcgi socket | HTTP 参数到漏洞函数的映射、BSS 覆盖目标、ROP | 正常模式 + Wi-Fi/LAN，允许发只读/定向请求 | psm crash/重启，通常可恢复 | root shell 或任意命令执行；进而 `/dev/mem`/MTD/SD 侧载 |
+| 1 | ~~psm 菜单溢出 → root~~ **重定性：psm 遥控 API（无溢出）** | **已判负（官方 V29 反编译）** | 0x4ef50=内部 XML 生成器输入三重受控不可远程达；CGI 全链边界审计 PASS（RE_PSM_CGI.md） | — | 无需（可见链无溢出） | — | 238 类型全量遥控 API：getstate/setstate 全谱控制+POST 上传；侧载二进制复用 socket 协议的接入面 |
 | 2 | 官方更新包 + `program` flags=2 + 签名开关 | P2 | UPD 格式、flags 语义、签名开关、program RAM 明文 | 官方 program 精确明文/可重建 program、更新路径、版本门、其他分区加密 | SD 更新尝试 | 高：可能刷坏，单机 | 一次写入常驻 SD loader；最小 flash 修改 |
 | 3 | CVE-2016-10229（dhcpcd MSG_PEEK） | P2 | 内核 3.18.18 未修补、dhcpcd MSG_PEEK 预条件 | 可靠触发、UAF 利用、提权链 | 正常模式 station Wi-Fi，发坏校验 UDP | 内核 crash/重启 | root；Linux 侧 SD 执行 |
 | 4 | SD 长文件名溢出 | P3 | 旧仓库记录 360×240 字符 → boot loop | 可控覆盖、代码执行链 | 插卡重启 | 可能 boot loop，拔卡恢复 | 可能 RTOS 内存破坏；目前只是 DoS |
@@ -138,26 +132,20 @@ S5 psm 的 ELF 布局：
 
 ## 3. 每条路线的取证细节
 
-### 3.1 P1：psm 菜单溢出
+### 3.1 路线 1（已判负并重定性）：psm CGI 全链审计结论
 
-**已取证**
+**终判依据（官方 V29 psm/cam_fcgi Ghidra 反编译，2026-11-24，全链文档 `notes/RE_PSM_CGI.md`）**
 
-- 真实 S5 psm 二进制、ELF 布局、`0x4ef50` 反汇编。
-- root 启动链：`netstart` → `net` → `psm`。
-- HTTP 链：`/cam.cgi` → `cam.fcgi` → `/tmp/unix_sockstream_psm_cgi`。
-- 固定 BSS 缓冲 `0x09d024` / `0x09d824`，`sprintf` + `strcat` 无界。
+- 0x4ef50 系菜单 XML 内部生成器：id/选项表/value 三重受控（硬编码字符串+.data 常量+有界查表空串回退），HTTP 不可达；无界 sprintf/strcat 仅对内部状态工作。
+- cam_fcgi 转发层边界 PASS：QUERY≤192B 源限、boundary≤71B、POST chunk 大小由 psm 控制。
+- psm 解析器链边界 PASS：mode 24B / type 31B / value 128B 先写后查（唯一边角=值恰好 128B 时不补 NUL，但时钟类处理器有 `buf[0x7f]=0` 强制终止设计）。
+- 类型处理器抽查 3/236 全安全：值→数值转换（0x7fffffff 失败哨兵）→定长 488B 消息→FUN_00044808 提交；无 sprintf/strcat 二次拼接。
 
-**待取证**
+**重定性后的价值**
 
-1. `mode=getinfo&type=...` 的哪个 type 进入 `0x4ef50`。
-2. `setsetting` 能否把超长 value 存入菜单项，并在 `getsetting`/`getinfo` 时回显。
-3. 溢出长度、覆盖偏移、BSS 中可劫持的函数指针/返回地址。
-4. root 下可用的 ROP gadget、libc 基址（无 ASLR？需要确认 psm 是否 PIE；ELF 是 EXEC，非 PIE，基址固定）。
-5. 触发后如何执行任意命令或写 `/dev/mem`/MTD。
-
-**用户协助**
-
-- 相机正常模式，连接 Wi-Fi/LAN。
+1. psm=238 类型遥控 API（`analysis/psm_type_table.json` 全集），自定义客户端全谱 getstate/setstate。
+2. 侧载用户二进制可复用 `/tmp/unix_sockstream_psm_cgi` 同款协议接入 lighttpd。
+3. 剩余低风险候选：~200 未抽查处理器全量 grep、POST multipart 解析器、装机 psm（output/s5_rootfs2_ram.bin）字节对拍。
 - 提供 IP，允许发送：
   - 只读：`GET /cam.cgi?mode=getinfo&type=capability`
   - 逐步：`mode=getinfo&type=allmenu`、`mode=getsetting&type=...`
