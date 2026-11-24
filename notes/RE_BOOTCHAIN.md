@@ -2,7 +2,7 @@
 
 > 任务背景：全量逆向/反编译所有松下固件二进制（P0-P5 路线见仓库文档体系）。
 > 本文 = P2 boot 链阶段成果。素材：`output/decrypted/`（官方 V29 明文）+ `output/rea/disasm/*.lst`（capstone sweep）。
-> 反汇编线性扫读产物已就位；Ghidra headless 农场（Ghidra 12.2 + JDK21）在跑，深度反编译产物落地后补 §6。
+> 反汇编线性扫读产物已就位；Ghidra headless 农场使用 Ghidra 12.2（`application.java.min=25`，需 JDK 25），深度反编译产物落地后补 §6。
 > 基址约定：loader1/2 文件偏移=VA；loader3 VA=0x80000000+off；zboot VA=0x80120000+off；program VA=0x06280000+off。
 
 ---
@@ -50,19 +50,46 @@ per-core GICC@0x70002000+core*0x8000（CTL=1、PMR=0xf0）→ 轮询 0x7c160148=
 ### 字面量池 @0x258-0x29C
 0x70029ce4/e8/ec、0x7c160148、0x70029d00、0x6b0、0x7002bff0、0x70028000、0x70001000、0x70001f00、0x70002000、0x70002004。
 
-### 待定项（Ghidra 反编译后闭环）
-- **0x31a Thumb 函数**（@0x318 bx lr 前函数尾 + 0x31a push.w 起）= 存储读原语（SPI/NAND?）。参数 (8, 0x1800, 0x70028000) 语义未定：r1=0x1800=6144B 与真 loader2@flash 0x5800（dump 20480B）不匹配，可能 r0=8=命令码/页号或 blob 为另一阶段。
-- 0x70028000 blob 身份（真 loader2? 另一 SRAM 阶段? 协处理器固件?）待定。
+### 0x31a Thumb 函数 = 裸机 NAND 读原语（2026-11-24 capstone 全解码破案）
+
+**寄存器图**（base = [literal@0x69C]，MMIO）：
+- base+0x6c：能力寄存器（bit6 标志）；base 低 nibble==1/2 → 通道判定（`cmp r3,#1/#2`）
+- base+0x40：命令区（bit4=片选/使能 `orr #0x10`；bit0 启动 `orr #1`）
+- base+4：命令/触发（写 0x100/0x102/0x700，轮询归零=完成）
+- base+2：控制（0x200/0x208）；base+0x14：地址寄存器（`orr.w r6, ip, r0, lsr #2` 命令|参数>>2 复合）
+- base+0x18：**命令码 0x30**（NAND read）
+- base+0x22：R/B# 就绪位（lsls #0x1e bpl 轮询 + **eor #1 toggle 检测**）
+- base+0x10/0x12/0x16/0x58：参数寄存器（0xff、0x30、0xfe00、0x78e|=r4）
+- base+6：就绪位（lsls #0x1f beq 自循环）
+
+**页参数证据**：caller r1（字节数）`asr #11` = 页数 → **2048B 逻辑页**（与装机 NAND 实测 2176B 物理页=2048+OOB 一致）；r1=0x1800 → 3 页 6KB；r0=8 → `lsls #2`=32 列/命令参数，`add.w r0,r0,r1,asr#11` 复合进地址链。
+
+**caller (8, 0x1800, 0x70028000) 破案**：从 NAND **页 8（flash 0x4000）读 3 页 6KB** → 0x70028000 片上 SRAM。0x70028000 blob = flash 0x4000..0x5800（页 8-10）内容，**不是真 loader2**（页 11 起）；身份待 NAND dump 对照（疑早期 SRAM 级/协处理器启动微码）。
 
 **loader1 定性**：boot ROM 后第一级 —— 多核 bring-up + 共享 SRAM mailbox 初始化 + 从存储加载下一级 blob + 发布入口指针 + 跳转。
 
-## 3. loader2 初步（38912B=0x9800）
+## 3. loader2 工作原理（2026-11-24 capstone 破案）
 
-- 向量表同族：vec[0]→0x4C reset；异常统一入口 +0x248。
-- @0x1A4 `mov r1,#0x8000`、@0x1AC **blx 0x762（Thumb 函数）** —— 与 loader1 的 blx 0x31a 同款"ARM 主体调 Thumb 存储原语"模式。
-- @0x2E0 movt r0,#0x7f08、@0x2E8 movt r1,#0x7001 → **UART（0x7f08xxxx）与 GIC（0x7001xxxx）地址装配**。
-- linear sweep 有乱码段（字面量池被当代码解）；124 个 bl/blx 调用。
-- 深挖待 Ghidra（P2 农场产物）。
+**ARM caller @0x1A0-0x1B4 契约**：
+
+```asm
+0x1a0  mov r0, #0xb          ; NAND 页号 11 = flash 0x5800/0x800
+0x1a4  mov r1, #0x8000       ; 32KB 字节数（16 页）
+0x1a8  ldr r2, [pc,#0x114]   ; → [0x2C4] = 0x7B100000（DRAM 目标）
+0x1ac  blx 0x762             ; Thumb NAND 读原语
+0x1b4  ldr pc,[pc,#0x108]    ; → [0x2C4] = 0x7B100000 同址跳入刚加载的 blob
+```
+
+- **(0xb, 0x8000, 0x7B100000) = 从 NAND 页 11（= loader2 自身所在 flash 0x5800）读 32KB（覆盖 0x5800..0xD800）到 0x7B100000 再跳入** → loader2 的下一级 blob 紧跟 loader2 之后；装机 dump loader2@0x5800 仅 20480B 是截断，链实际使用 32KB 窗。
+- **[0x2C4]=0x7B100000 既作 r2 目标又作 ldr pc 跳转目标（同址复用）**。
+
+**字面量池**：@0x2B0：0x70029800×4（mailbox 区）；@0x2C0：0x00000dd4、0x7B100000、0x02020202、0x70001f10（GIC）；@0x2D0：0x7c0151f4/0x7c015200/0x7c0151f0（**存储控制器 MMIO 候选窗**，与 0x762 原语的 base+0x6c 寻址族待对拍）。
+
+**0x762 Thumb 函数（与 loader1 0x31a 同族 NAND 读原语）**：push.w 全寄存器+sub sp,#0x18；literal 取 MMIO base（实例值 0x70021000 @0x0ae8）后 adds #0x6c；寄存器偏移 +0/+2/+4/+6/+0xc/+0xe/+0x10/+0x14/+0x1c/+0x22/+0x40/+0x42/+0x58；控制值 0x200/0x700/0x100/0x102/0x208/0x78e；[base+0x40] bit5 就绪轮询；**0x90a..0x990 块传输循环**：[base+0x1c] 读半字→r7 post-inc 2，cmp #0xc9，按 0x200（512B 块）递增；pop.w 尾 @0x0ae0。
+- **capstone 坑：从 0x762 精确起始反汇编会空输出（对齐/入口问题），须从 0x700 起始**。
+- 外设归属（NAND 控制器 exact MMIO 窗）、方向、完整参数契约待 Ghidra 反编译定论。
+
+**其他初步**：@0x2E0 movt r0,#0x7f08、@0x2E8 movt r1,#0x7001 → UART（0x7f08xxxx）与 GIC（0x7001xxxx）地址装配；124 个 bl/blx 调用；@0x30c..0x336 独立小函数（构造命令半字，查表 [table+r0*4] 后写寄存器偏移 0/4/0x10）。
 
 ## 4. loader3 / zboot / dram_sleep 初步
 
@@ -91,3 +118,8 @@ per-core GICC@0x70002000+core*0x8000（CTL=1、PMR=0xf0）→ 轮询 0x7c160148=
 2. 0x70028000 blob 身份（对照真 loader2@0x5800 内容）。
 3. loader3 → zboot → image3 的跳转链与 MMU 建表流程反编译。
 4. key 模板（program file 0xE55840）搬运者数据流追踪（program 项目定向反编译）。
+
+## 7. Ghidra 运行环境
+
+- Ghidra 12.2 的 `Ghidra/application.properties` 明确设置 `application.java.min=25`、`application.java.compiler=25`；JDK 17 和 21 均不满足要求。此前按“JDK 21+”配置导致启动被拒，现按实际配置使用 JDK 25。
+- `ghidra_farm.sh` 优先尊重外部 `JAVA_HOME`；未设置时默认选 `/work/tools_re/jdk25/jdk-25*`。安装包/JDK/项目和反编译输出均为可重建产物，不入库。

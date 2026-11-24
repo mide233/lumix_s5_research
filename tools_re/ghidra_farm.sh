@@ -1,7 +1,7 @@
 #!/bin/bash
 # Ghidra headless farm for S5 full RE (P0-P5). Sequential; validation-gated.
 set -u
-export JAVA_HOME="${JAVA_HOME:-$(ls -d /work/tools_re/jdk21_std/jdk-21* | head -1)}"
+export JAVA_HOME="${JAVA_HOME:-$(ls -d /work/tools_re/jdk25/jdk-25* | head -1)}"
 export PATH="$JAVA_HOME/bin:$PATH"
 AH=/work/tools_re/ghidra_install/ghidra_12.2_PUBLIC/support/analyzeHeadless
 PROJDIR=/work/tools_re/ghidra_projects

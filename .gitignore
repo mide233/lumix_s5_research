@@ -56,6 +56,7 @@ tools_re/ghidra_install/
 tools_re/jdk/
 tools_re/jdk21/
 tools_re/jdk21_std/
+tools_re/jdk25/
 tools_re/*.tar.gz
 tools_re/ghidra_projects/
 tools_re/gh_release.json
