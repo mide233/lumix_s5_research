@@ -95,7 +95,7 @@
 - timer：`timer@7f02a000`（arm,sp804）
 - UART：`uart@7f050000 / 7f051000 / 7f052000 / 7f053000`（arm,pl011，其中 7f050000 标 disabled）→ 与 ThreadX 全局区指针表 0x7F058x00 相互印证（服务模式输出走 7f051000）
 
-**zimage**：Linux ARM zImage（LE），strings 含 `Uncompressing Linux...` / `done, booting the kernel.` / stack-protector 串；**内核版本串在 gzip 压缩层内**，待解压提取（开放项 §6）。
+**zimage**：Linux ARM zImage（LE），strings 含 `Uncompressing Linux...` / `done, booting the kernel.` / stack-protector 串；**已解压**（gzip @0x406f → vmlinux 4851232B；版本串 **Linux 3.18.18 (gcc 4.8.5 Buildroot 2017.02) #1 SMP Thu Jun 12 14:54**，构建者 img.yamashita.seiya@imglinux125），产物见 §7.2。
 
 ### 3.2 program + 装机 diff 结构
 
@@ -129,7 +129,7 @@
 - **rootfs1**：squashfs 4.0 LE，lzo 压缩，fs size 2539859B，**555 inodes**，block 131072，18 fragments，4 ids，**created 2025-06-12 05:56:40 UTC**。
 - **rootfs2**：squashfs 9826740B，**437 inodes**，50 fragments，2 ids，created 2025-06-12 05:56:42 UTC；strings `/lib/ld-linux.so.3`。
 - ★ **V29 build 日期实锤 2025-06-12**（两个 rootfs 时间戳相差 2 秒，同一构建流水线连续产出）。
-- **下一步金矿（未做）**：`unsquashfs -d` 提取文件树 → 与装机 rootfs dump 对拍、**psm/cam.fcgi 直接取官方版**（此前只有 RAM 提取版本）——psm 漏洞线的完整交叉验证入口。
+- **已提取完成（见 §7.1）**：`unsquashfs -d` 文件树落地 `output/decrypted_extracted/rootfs1/2/`；**官方版 psm（rootfs2 实体 475844B，经 /mnt/rfs2 挂载）与 cam.fcgi（rootfs1 实体 10616B）已到手**，与装机 RAM 版对拍、验证 V29 是否已修 psm 菜单溢出的入口就绪。
 
 ### 3.5 协处理器固件（ipu/rc/nr/hm/hr，10 项 + 2 网络权重）
 
@@ -175,7 +175,7 @@
 ## 4. 对主线的意义
 
 1. **伪造容器原料齐**：41 分区官方明文 + 5 轮 AES 配方 → 可产出任意内容的合法密文（O3 路线/实验包用）。
-2. **psm 交叉验证入口打开**：rootfs1/2 官方 squashfs → unsquashfs 提取即得**官方版 psm/cam.fcgi**，与装机 RAM 版对拍、并验证 V29 是否已修 psm 菜单溢出（结合 §3.1 的 1.2MB 改动区判据）。
+2. **psm 交叉验证入口就绪**：官方版 **psm = rootfs2/usr/pvc/bin/psm（475844B 实体）**、**cam.fcgi = rootfs1/etc/www/cam.fcgi（10616B 实体）**已提取（§7.1）→ 与装机 RAM 版对拍、验证 V29 是否已修 psm 菜单溢出（结合 §3.2 的 1.2MB 改动区判据：溢出点 @0x4ef50 是否落在改动区内即可离线判定）。
 3. **V29 真实改动区已锁定**：program 头部 ~1.2MB；0x200000+ 资源不变 → 未来任何"松下改了什么"研究只需聚焦该区。
 4. **下游应用素材**：music=自定义音效直接原料（LUMIX_SFX.BIN 已构建待侧载）；dtb=GIC/UART 地址权威来源（服务模式 0x7f051000 输出印证）；CDNN 网络权重=AI 功能研究的起点。
 5. **新平台事实**：SoC=`panasonic,pvc03v`（4×A7+GIC-400）、内部代号 MC891、构建日期 2025-06-12。
@@ -188,9 +188,46 @@
 
 ## 6. 开放问题（按价值排序）
 
-1. **unsquashfs 提取 rootfs1/2 文件树**（psm/cam.fcgi 官方版 + 装机对拍）——psm 线最高价值离线项。
-2. zimage 内核版本串（gzip 解压后查 `Linux version`）。
-3. postboot LOAD 头 f1/f2/f5 精确语义（反汇编 postboot1/3 验证段/入口关系）。
-4. hm/hr 全称、ipu/rc/nr 与具体硬件 IP 的对应（dtb 节点交叉）。
-5. 装机 dtb 与 V29 dtb 的 2KB+ 差异内容（近亲版本差异点）。
-6. osddata 头部 u32 结构与 0x7fe7084 等字段含义（OSD 资源索引格式）。
+> 原 #1（rootfs 文件树提取）与 #2（zimage 内核版本串）已于 2026-11-24 完成并闭环，产物与结论见 §7。
+
+1. postboot LOAD 头 f1/f2/f5 精确语义（反汇编 postboot1/3 验证段/入口关系）。
+2. hm/hr 全称、ipu/rc/nr 与具体硬件 IP 的对应（dtb 节点交叉）。
+3. 装机 dtb 与 V29 dtb 的 2KB+ 差异内容（近亲版本差异点）。
+4. osddata 头部 u32 结构与 0x7fe7084 等字段含义（OSD 资源索引格式）。
+
+---
+
+## 7. 展开层：`output/decrypted_extracted/`（2026-11-24）
+
+> 解密产物中可展开的格式已全部平展为文件树（104MB，未入库；`decrypted/` 仍为权威原始层）。目录总览与复现配方见树内 `README.md`。
+
+### 7.1 rootfs1/rootfs2 → squashfs 文件树
+
+- **rootfs1：171 文件 / 67 目录**（标准 Linux root：bin dev etc lib…）；**rootfs2：384 文件 / 53 目录**（bin lib libexec media sbin usr）。工具：`unsquashfs` 4.6.1（/usr/bin，原生 lzo 支持）。
+- ★ **双 rootfs 架构实锤**：rootfs1 `etc/init.d/netstart` 第 4 行 `mount -t squashfs -n -r /dev/mtdblock1 /mnt/rfs2` → rootfs2（mtdblock1）开机**只读挂载于 `/mnt/rfs2`**；rootfs1/usr/pvc/bin 27 项 = **1 实体 + 26 符号链接**（→ /mnt/rfs2/…），rootfs2/usr/pvc/bin 为 26 个实体——rootfs1=root+壳，rootfs2=装载实体。
+- ★ **官方版 psm 实体 = `rootfs2/usr/pvc/bin/psm`（475844B）**（rootfs1 侧为符号链接）；**官方版 cam.fcgi = `rootfs1/etc/www/cam.fcgi`（实体 10616B）**——此前只有 RAM 提取版，psm 溢出线（@0x4ef50）从此可离线对拍 V29 是否已修。
+- pvc/bin 27 项守护清单：bt bt_drv dlna get_noise hci_cmd hostapd hostapd_cli ipdiagDup link linuxutil lvdp mtkbt myMsleep mySleep myTouch net nwa nws picm psm ptpip usleep wifitest wmt_launcher_sdio wmt_tool wpa_cli wpa_supplicant。
+- 坑：unsquashfs 偶发失败时勿 `>/dev/null 2>&1` 静默吞错（rootfs2 首跑静默失败，重跑成功）。
+
+### 7.2 zimage → vmlinux
+
+- gzip magic `1f8b08` @ **0x406f**，`zlib.decompressobj(16+MAX_WBITS)` 解出 **vmlinux 4,851,232B** → `kernel/vmlinux_from_zimage.bin`（unused_data 180425B 为 piggy 后段，正常）。
+- ★ **内核版本串（Linux 侧实锤）**：`Linux 3.18.18 (img.yamashita.seiya@imglinux125) (gcc 4.8.5 Buildroot 2017.02) #1 SMP Thu Jun 12 14:54`（UTC，构建者 yamashita seiya）——与 rootfs 时间戳同日 2025-06-12，同一构建流水线。
+
+### 7.3 program → 28 项音效 PCM
+
+- 依据 SOUND_TABLE.md §2 实测 28 项表（program @0x86E35100，每项 32B）：**偏移 = 采样虚拟地址 − 0x06280000，长度 = 表项 +0x14**（16-bit PCM 字节数）。
+- 全部切出 → `audio/sfx/sfx_id00..27.pcm`；**id01 = sfx_id01_focus.pcm（实测 = 半按快门对焦音）**；id20 已证伪非快门音；id8==id24 同地址复用。
+- 用途：`LUMIX_SFX.BIN`（自定义对焦/快门音，46148B）的编辑基准——替换对应 PCM 后重打包即得新音效包。
+
+### 7.4 raw/ 归组树
+
+- 44 个裸二进制按 11 组归档：av_osd / boot（loader1/2/3 zboot dtb dram_sleep）/ coproc_hm / coproc_hr / coproc_ipu / coproc_nr / coproc_rc / eeprom / main（program）/ postboot（1..5，2/4 空 slot）/ userdata_template（= 47 项减 rootfs1/2/zimage）。
+
+### 7.5 尚未展开的格式（后续离线项）
+
+- music：无采样索引（头 0x80 填充 + 平滑波形，直接可听/可替换，见 §3.8）。
+- osddata / osdover：头部 u32 结构未解（§6.4）。
+- koutei_kao：DYC3 头字段语义（§6 无对应项，随 LUT 攻击面一并看）。
+- usbcharge：`USBCHARGE` magic 后参数表。
+- 协处理器容器头（`00c0a092` 系）与 postboot LOAD 头字段（§6.1）。

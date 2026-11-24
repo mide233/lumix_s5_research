@@ -37,7 +37,7 @@
 | `notes/CANDIDATE_PATHS_CHECKLIST.md` | SD 侧载候选路线、证据、缺口、用户协助验证顺序 |
 | `notes/VERIFIED_FACTS.md` | **真机已验证事实总账**（MMU/镜像/ABI/构建坑/作废声明），冲突时以此为准 |
 | `notes/KEY_AND_UPDATE_ASSESSMENT.md` | 固件容器/key/更新器离线评估（subagent 交付） |
-| `notes/DECRYPTED_PRODUCTS_ANALYSIS.md` | **47 项解密产物逐项分析**（四验+交叉对拍/类型判定/program diff 结构/CDNN AI 网络等） |
+| `notes/DECRYPTED_PRODUCTS_ANALYSIS.md` | **47 项解密产物逐项分析 + 展开层**（四验+交叉对拍/类型判定/program diff/CDNN AI 网络/rootfs 文件树/vmlinux/28 音效 PCM） |
 | `notes/INDEX.md` | 本索引 |
 
 ### 外部参考仓库
@@ -48,7 +48,7 @@
 | `notes/repos/doomgeneric/` | DOOM 移植参考 |
 | `notes/repos/lumix-firmware-research/` | GM1/GM5/GX9 服务协议与更新策略参考 |
 
-> 旧的 `S5-reverse-engineering` 仓库已按用户要求删除；只保留了已验证的 music 明文/keystream。
+> 旧的 `S5-reverse-engineering` 仓库已按用户要求删除；只保留了已验证的 music 明文。
 
 ---
 
@@ -68,6 +68,7 @@
 | `output/s5_scratch_8m.bin` | 0x8F000000 / 8 MiB | scratch |
 | `analysis/k32/music_v29_plain.bin` | 0x360000 | 官方 music 明文（5 轮破案探针） |
 | **`output/decrypted/`（48 项全分区明文+manifest.json）** | 全容器 | **2026-11-24 key 破案产出，47/47 SHA 复验**（配方 DECRYPTION_WORKLOG §5.1；逐项分析见 DECRYPTED_PRODUCTS_ANALYSIS.md） |
+| **`output/decrypted_extracted/`（104MB，未入库）** | 展开层 | rootfs1=171/rootfs2=384 文件（**官方 psm 475844B/rootfs2、cam.fcgi/rootfs1**）、kernel/vmlinux（Linux 3.18.18）、audio/sfx 28 项 PCM（含对焦音）；目录指路见树内 README |
 
 ---
 
@@ -156,6 +157,6 @@ SHA compress            0x068C32FA
 
 1. **SD 侧载闭环轮**（等用户 FAT32 卡）：fat_load v6 + LUMIX.BIN（RUNBOOK v2.1 仪式）。
 2. **psm 只读联网探测**（需用户）+ 补全 PSM_CGI_OFFLINE_MAP.md / tools/psm_cgi_probe.py。
-3. 解密产物深挖：官方 V29 vs 装机版 diff（program/rootfs/loader2）、psm/cam.fcgi 交叉验证。
+3. 解密产物深挖：官方 psm/cam.fcgi 已提取到手（decrypted_extracted）→ 对拍装机 RAM 版、离线判定 V29 是否已修溢出；loader2/装机 dtb 差异按需。
 4. `koutei.dyc`/LUT 攻击面按需推进（零 flash 备选）。
 5. 把 `tools/` 按风险分级并补 README。
