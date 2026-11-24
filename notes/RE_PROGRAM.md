@@ -30,7 +30,7 @@
 | 0x06E35100 音效表 | 0x6479eec | FUN_06479e5e | 音效表读取函数 |
 | 0x00F00140 koutei buf | （池零命中） | FUN_06771864:192 | movw/movt 型，koutei 解析器 |
 | 0x06F10040 按键表 | （池零命中） | 表驱动/movw 型 | 待追 |
-| 0x070D57AD 模板区头 | 0x06caecfc | （Ghidra 未识别区） | **key 模板搬运者候选，待 seed** |
+| 0x070D57AD 模板区头 | 0x06caecfc | （无引用） | **高熵数据流偶现误判，已排除——见 §7** |
 
 ## 3. 🔥 V29 官方更新器主循环破案（0x686749E）
 
@@ -84,21 +84,61 @@
 - FUN_06479F66 = 播放控制（错误码 ffee/ef/d6/d7/e7）；下游 FUN_065084ba(id) + FUN_0644dcb8(id, mask&7)。
 - 与 SOUND_TABLE.md（装机实测表）**完美吻合**：表结构/步进/28 项/16-bit PCM 全一致——官方 V29 与装机音效链同源。
 
-## 5. koutei.dyc 解析器（入口定位）
+## 5. 🔥 keyevent_tbl 按键事件表（129 项全 dump + 零静态引用终判）
+
+- **表本体 = VA 0x06F10040..0x06F10448（file 0xc90040..0xc90448）**：8B/项 `{u32 name_ptr; u32 event_code}`，共 **129 项**；名字指针指向 0x0708xxxx 字符串簇（FORMAT_SD_CARD@0x07084d5e 等）。
+- **破案方法**：字面量/movw/movt 对表基址全负（movw #0x4e6a 仅 2 处数值巧合、movt #0x0708 全文件零）→ **把按键名字符串 VA 当指针值全文件反搜**，53 名全部命中 file 0xc90xxx。旧"字符串簇旁零指针表"误判系搜索窗口错（真表在 0x06F1xxxx）。
+- **消费者静态引用终判负**：表基址/表尾/0x06F10000 页基址/表内指针在全文件中的全部命中均为 misaligned 高熵数据流偶现（pre/post 无池特征）→ **keyevent_tbl 在 program.bin 内零静态引用**，引用方式为寄存器/参数传递（初始化代码运行时构造基址）或作为外部协议名字字典（psm/遥控协议匹配型）。
+
+### 物理按键位图段
+| 键 | 码 | | 键 | 码 |
+|---|---|---|---|---|
+| DOWN | 0x1 | | SHUTTER_HALF | **0x200** |
+| LEFT | 0x2 | | MOVIE | 0x400 |
+| POWER_OFF | 0x4 | | **SHUTTER_FULL** | **0x800** |
+| KEY_UP | 0x8（初判 4 待核） | | EXPOSE | 0x1000 |
+| RIGHT | 0x10 | | AF_AE_LOCK | 0x2000 |
+| CENTER | 0x20 | | Q_MENU | **0x4000** |
+| PLAY | 0x40 | | LCD_EVF | 0x8000 |
+| DISPLAY | 0x80 | | FILM | 0x10000 |
+| DELETE | 0x100 | | LPSW | 0x20000 |
+| IA | 0x80000 | | AF_MF | 0x40000 |
+| FUNCTION_1..5 | 0x100000..0x800000（5=0x80000000） | | ISO | 0x1000000 |
+| WB | 0x2000000 | | KURU_PON | 0x4000000 |
+| CONTROL_DIAL_L/R | 0x8000000/0x10000000 | | ZOOM_WIDE/TELE | 0x20000000/0x40000000 |
+| WAIT | 0x20000000 | | CAPTURE_SCREEN | 0 |
+
+### 转盘/拨杆段
+FRONT/REAR_DIAL、GRIP_FRONT/REAR_DIAL、FUNCTION_LEVER、RING_DIAL×2、STROBO_POP_UP、ND_FILTER、JOYSTICK 8 向+CENTER、GRIP_JOYSTICK 8 向。
+
+### 模式/驱动转盘档位
+- MODE_DIAL：IA=0xb、P=0x10、A=0x11、S=0x12、M=0xd、MOVIE=0x17、CUSTOM_1/2/3=0x18/0x1a/0x1e、PANORAMA=0x13、SCENE=9、CREATIVE_CONTROL=2。
+- DRIVE_DIAL：SINGLE=0、BURST=5、4K_PHOTO=6、POST_FOCUS=3、SELF=4、INTERVAL=1、BURST2=0。
+
+### 功能命令段（隐藏工程功能名字实锤）
+NEXT/PREV_LANGUAGE、SET_OSDDSPMODE/PC/MSG(_ONE_SHOT)/MD、CLEAR_OSDMSG、LED_POWER/SELF/WIFI/SD_CARD1/2、**COLOR_BAR、TEST_TONE、FORMAT_SD_CARD**、SYSTEM_FREQUENCY、ASPECT、PICTURE_SIZE/QUALITY、MOVIE_FORMAT、NOTIFY_OVERHEAT=7、FRONT_FN_LEVER、KEY_VIEW_MODE、STATUS_LCD_BACKLIGHT_SWITCH、FUNCTION_SW、OPEN、TRIGGER、REPEAT、ONE_SHOT、KEY_RESET/SET/TRIELMAR/4K_PHOTO/MODE/OIS。
+
+### 主线价值
+- **按键模拟直接资产**：侧载二进制可用这些码做 DOOM 输入/遥控 UI；隐藏工程功能（COLOR_BAR/TEST_TONE 等）入口名字+码在手。
+- 与 DEV_ASSIST_FINDINGS 旧 96 名称表交叉吻合（SHUTTER_HALF=0x200/FULL=0x800/Q_MENU=0x4000）。
+
+## 6. koutei.dyc 解析器（入口定位）
 
 - **FUN_06771864 = koutei 解析器入口**（`local_fc = 0xf00140` @ .c:192）——scratch 解析缓冲 VA 0x00F00140 的消费者，与 DECRYPTED_PRODUCTS_ANALYSIS §3.8 koutei_kao（DYC0 头 +0x0C=0x00F00140）闭环。
 - 待深挖：解析器完整流程（TV_PIC/LCD_PIC DYC 格式字段消费）。
 
-## 6. key 模板搬运者（待办，下一优先级）
+## 7. key 模板搬运者（负结果 + 修正）
 
-- 模板区头 0x070D57AD 的池引用 @0x06caecfc 落在 Ghidra 未识别区 → capstone 扫 0x06cae000..0x06caf000 找 ldr 目标==0x06caecfc 的函数，或 CreateFunc seed。
-- 模板区（file 0xE55700..0xE55900）含 slot88/slot98 key + 64 字符 token + ThreadX 版本串；两 build 字节级一致；**搬运到 RAM 0x88AB4E00 区的写入者仍未定位**。
+- ~~模板区头 0x070D57AD 的池引用 @0x06caecfc~~——**判定为高熵数据流偶现，非字面量引用**（0x06caecfc 周边 ±36B 全是 0xc6c98000/0x59ecfe7 类随机 u32，且 Thumb ldr literal 线扫 0x06cae000..0x06caf000 零命中指向它）。
+- **终判：program 内对 key 模板区（0x070D5780..0x070D59FF）的字面量级引用为零**（全文件 u32 窗口扫描唯一命中已排除）。
+- 搬运者候选收窄：① postboot 压缩体内（P5，受阻压缩算法）；② 表驱动/寄存器计算间接引用；③ 运行时派生（非直接拷贝）；④ 模板区为死数据、RAM 槽另有写入机制。
+- 模板区本身（file 0xE55700..0xE55900）两 build 字节级一致的事实不变（DECRYPTION_WORKLOG §5.1）。
 
-## 7. 待办清单
+## 8. 待办清单
 
 1. CreateFunc seed 0x686749e → 更新器主函数完整反编译（48 表项循环/版本门/签名开关）。
-2. 0x06caecfc 引用者追踪 → key 模板搬运者定论。
-3. 按键表 0x06F10040 消费链（movw/movt 型引用 grep）。
+2. ~~0x06caecfc 引用者追踪~~ **已完成（负结果）**：高熵数据流偶现误判已排除；program 内 key 模板区字面量级引用为零（§6 终判）。搬运者候选收窄为 postboot 压缩体/表驱动/运行时派生/死数据四种假设（§7）。
+3. ~~按键表 0x06F10040 消费链~~ **已完成**：本体 129 项全 dump（§5）；零静态引用终判（引用=寄存器传递或外部协议字典）；待 0x686749e seed 反编译后从运行时数据流再追。
 4. 0x06318000 更新控制其余消费者（FUN_0681e6ba/0681ef40/068c347c）逐个定性。
 5. EVM 工程菜单/工厂模式入口（DEV_ASSIST_FINDINGS §2 线索）。
 
