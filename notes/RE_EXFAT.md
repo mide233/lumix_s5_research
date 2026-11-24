@@ -3,7 +3,7 @@
 > 目标：SD 卡侧载用户二进制只支持 **exFAT**（不再要求 FAT32）。
 > 结论：相机 RTOS 固件**原生带 exFAT 驱动**（program 0x0642xxxx 区），exFAT-only
 > 在固件层完全成立；侧载 payload 改用 `exfat_load.c`（1.5 KiB，ABI/内存/标记契约
-> 与 fat_load 完全一致），并已用 Unicorn 跑真实 ARM 代码通过 6 个离线用例。
+> 与 fat_load 完全一致），并已用 Unicorn 跑真实 ARM 代码通过 7 个离线用例。
 > 日期：2026-11-24。相机未参与（全离线）。
 
 ---
@@ -152,7 +152,8 @@
   3. 文件不存在 → 0xE004；
   4. 文件 200000 B 超 OUT_MAX → 0xE005；
   5. FSName 错误 → 0xE002；
-  6. `exfat_load_sfx.bin` + `LUMIX_SFX.BIN` → 成功。
+  6. 4096 B 逻辑扇区（bps_shift=12）+ 128 KiB 簇 → 成功；
+  7. `exfat_load_sfx.bin` + `LUMIX_SFX.BIN` → 成功。
 - 覆盖点：128 KiB 簇、目录项跨扇区、跨簇状态机、FAT 链与连续簇、
   两个编译期目标名。
 

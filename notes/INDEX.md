@@ -43,7 +43,7 @@
 | `notes/RE_PSM_CGI.md` | **psm CGI 协议全链**（cam.fcgi→psm 488B 消息协议/访问控制/mode·type·value 三级解析器边界审计/类型处理器抽查/0x4ef50 判负翻案/238 类型遥控 API 重定性） |
 | `notes/RE_PROGRAM.md` | **主固件 program 逆向**（字面量池消费链方法论/更新器主函数 0686749e 四阶段全解：验签开关真身 0x06318000+0x1A+五项集齐门+三步 flash 编程/音效链 FUN_06479E5E/koutei 解析器 FUN_06771864/按键事件表 129 项/key 模板搬运者负结果） |
 | `notes/RE_VMLINUX.md` | **Linux 内核逆向**（kallsyms 关键符号/pvc 板级三破案：map_desc 3 项静态映射+从核释放向量页 fe000000/smp 与 RTOS bring-up 对照） |
-| `notes/RE_EXFAT.md` | **SD 侧载 exFAT 方案**（固件 0x0642xxxx 原生 exFAT 驱动：VBR 校验/主备引导挂载/字段解析；exfat_load.c 1.5 KiB：MBR+superfloppy/128 KiB 簇/无簇缓冲目录扫描/FAT 链+NoFatChain；Unicorn 6 用例全 PASS；runbook v3.0） |
+| `notes/RE_EXFAT.md` | **SD 侧载 exFAT 方案**（固件 0x0642xxxx 原生 exFAT 驱动：VBR 校验/主备引导挂载/字段解析；exfat_load.c 1.5 KiB：MBR+superfloppy/128 KiB 簇/无簇缓冲目录扫描/FAT 链+NoFatChain；Unicorn 7 用例全 PASS；runbook v3.0） |
 | `src/README.md` | **重建源码树导航（14 模块）**：等效源码+中文注释+地址保真（boot/updater/sound/storage/koutei/input/psm/upnp/transfer/sysutil/platform/coproc/system/map） |
 | `notes/INDEX.md` | 本索引 |
 
