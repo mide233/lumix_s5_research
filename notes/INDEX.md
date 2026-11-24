@@ -38,6 +38,7 @@
 | `notes/VERIFIED_FACTS.md` | **真机已验证事实总账**（MMU/镜像/ABI/构建坑/作废声明），冲突时以此为准 |
 | `notes/KEY_AND_UPDATE_ASSESSMENT.md` | 固件容器/key/更新器离线评估（subagent 交付） |
 | `notes/DECRYPTED_PRODUCTS_ANALYSIS.md` | **47 项解密产物逐项分析 + 展开层**（四验+交叉对拍/类型判定/program diff/CDNN AI 网络/rootfs 文件树/vmlinux/28 音效 PCM） |
+| `notes/DEV_ASSIST_FINDINGS.md` | **开发辅助信息挖掘汇总**（dtb 硬件地图/RTOS 按键·音效·路径清单/Linux psm 生态/vmlinux kallsyms/工具链/最短路径排序） |
 | `notes/INDEX.md` | 本索引 |
 
 ### 外部参考仓库
@@ -157,6 +158,6 @@ SHA compress            0x068C32FA
 
 1. **SD 侧载闭环轮**（等用户 FAT32 卡）：fat_load v6 + LUMIX.BIN（RUNBOOK v2.1 仪式）。
 2. **psm 只读联网探测**（需用户）+ 补全 PSM_CGI_OFFLINE_MAP.md / tools/psm_cgi_probe.py。
-3. 解密产物深挖：官方 psm/cam.fcgi 已提取到手（decrypted_extracted）→ 对拍装机 RAM 版、离线判定 V29 是否已修溢出；loader2/装机 dtb 差异按需。
+3. 解密产物深挖：**开发辅助信息已汇总（DEV_ASSIST_FINDINGS.md）**——官方 psm/cam.fcgi 已在手，对拍装机 RAM 版、离线判定 V29 是否已修溢出仍待做；postboot 压缩体/LV 装载器、osddata 条目表为下一层格式目标。
 4. `koutei.dyc`/LUT 攻击面按需推进（零 flash 备选）。
 5. 把 `tools/` 按风险分级并补 README。

@@ -55,7 +55,7 @@
 | music | 3538944 | E | 6.39 | 8-bit PCM 音效采样库 |
 | osddata | 11010048 | E | 6.25 | OSD 主图形资源 |
 | osdover | 10485760 | E | 7.26 | OSD 字体库（"FDL Font"） |
-| koutei_kao | 114688 | E | 5.83 | DYC3 校正/测试图（koutei.dyc 同族） |
+| koutei_kao | 114688 | E | 5.83 | DYC0 校正/测试图（koutei.dyc 同族） |
 | dram_sleep | 6144 | E | 5.05 | Thumb 微码（睡眠态 DDR 保持） |
 | usbcharge | 131072 | E | 2.82 | "USBCHARGE" 充电参数固件 |
 | eep_ow_a/b | 131072×2 | E | 低 | EEPROM 模板（**解密后字节相等**） |
@@ -166,7 +166,7 @@
 - **music** 3.5MB：头全 0x80（unsigned PCM 静音中点）；sample@0x1000=`80828487898b89888989888786848282`（平滑波形）→ **unsigned 8-bit PCM 音效采样库**。与 program 内声音表 0x86E35100（触发索引）配合 = 对焦/快门音源实物。**自定义快门音的直接改写对象**（→ LUMIX_SFX.BIN 下游应用已备）。
 - **osddata** 10.5MB：头 u32 `0, 0xe000b, 0x13, 1, 0x7fe7084, 0x8080602…`（结构化，无 ASCII magic）→ OSD 主图形资源。
 - **osdover** 10MB：头 magic **`FDL Font`** + 4×0 u32 → OSD 字体库（over=overlay）。
-- **koutei_kao** 112KB：头 magic **`DYC3`**(0x30435944) + 字段 `0x100,0x3,0xf00140,0x200,0x12c00,0x200,0x140` → **与 A:\koutei.dyc 同族格式**；内容高熵渐变纹理，推测为"顔（かお）"测试/校正图。
+- **koutei_kao** 112KB：头 magic **`DYC0`**(u8 序 44 59 43 30 = 'D''Y''C''0'；u32 LE 0x30435944) + 字段 `0x100,0x3,0xf00140,0x200,0x12c00,0x200,0x140`（+0x0C=0x00F00140 系 **program 已实证引用的 koutei 解析缓冲 VA**，见 §4.1）→ **与 A:\koutei.dyc 同族格式**；内容高熵渐变纹理，推测为"顔（かお）"测试/校正图。
 - **usbcharge** 128KB：头 magic `USBCHARGE` + 结构表 → USB 充电参数固件。
 - **dram_sleep** 6KB：**Thumb 代码**（`b51f` push {r0-r4,lr} 起手 + bl 密集）→ 睡眠态 DDR 保持微码（独立小固件）。
 
@@ -228,6 +228,6 @@
 
 - music：无采样索引（头 0x80 填充 + 平滑波形，直接可听/可替换，见 §3.8）。
 - osddata / osdover：头部 u32 结构未解（§6.4）。
-- koutei_kao：DYC3 头字段语义（§6 无对应项，随 LUT 攻击面一并看）。
+- koutei_kao：DYC0 头字段语义（§6 无对应项，随 LUT 攻击面一并看）。
 - usbcharge：`USBCHARGE` magic 后参数表。
 - 协处理器容器头（`00c0a092` 系）与 postboot LOAD 头字段（§6.1）。
