@@ -73,7 +73,7 @@
 
 ### 3.1 官方 V29 全容器明文（2026-11-24 已全部恢复）
 
-- **`output/decrypted/`：48 个表项全落地（41 加密 + 6 明文 + 1 空 storage），SHA-256 与官方签名表 47/47 全 PASS**（第三次独立全量验证）；`manifest.json` 记录每项 size/IV/SHA/加密标志。
+- **`output/decrypted/`：48 个表项全落地（41 加密 + 6 明文 + 1 空 storage），SHA-256 与官方签名表 47/47 全 PASS**（第三次独立全量验证；第四次字节级复算+交叉对拍见 `DECRYPTED_PRODUCTS_ANALYSIS.md` §1）；`manifest.json` 记录每项 size/IV/SHA/加密标志。**逐项类型判定与分析 → `notes/DECRYPTED_PRODUCTS_ANALYSIS.md`**。
 - 解密配方：AES-128-CBC **5 轮**、key=`194364775255595d04e48de2b15e5c2c`（服务模式槽 0x88AB4E88 live 值）、IV=条目+0x3C、数据 off=0x200+tag32、n=size&~0xF；工具 `notes/repos/lumix-firmware-research/tools/panasonic_aes5.c`（HostCodec 用法见 tools/s5_5round_scan.py）。
 - 首次可见区：官方 loader1/loader2 明文、官方 V29 program/rootfs1/2/zimage/dtb、全部协处理器固件（ipu/rc/nr/hm/hr 系列）、osddata/osdover。
 - 历史保留明文（同物）：`music`=analysis/k32/music_v29_plain.bin（SHA 5dcc34ae…）、`loader3`=output/s5_loader3_ram.bin、zboot 装机明文=output/s5_boot_region_ram.bin[0x20000:0x20800]。

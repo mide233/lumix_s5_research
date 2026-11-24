@@ -1,0 +1,196 @@
+# S5 官方 V29 解密产物逐项分析（DECRYPTED_PRODUCTS_ANALYSIS）
+
+> 生成：2026-11-24。对象：`output/decrypted/`（48 表项 = 41 加密 + 6 明文 + 1 空 storage）。
+> 上游：`DECRYPTION_WORKLOG.md` §5.1（key 破案配方）、`KEY_AND_UPDATE_ASSESSMENT.md`（容器/更新器）。
+> 原始明细：`output/decrypted_analysis_raw.txt`（未入库）。
+
+---
+
+## 1. 产物正确性验证（第四次独立全量，48/48 PASS）
+
+不信任既有 manifest，从容器重新解析 48 表项独立复算：
+
+- **41 个加密条目**：HostCodec **独立重解密**（key `194364775255595d04e48de2b15e5c2c`、rounds=5、IV=entry+0x3C、数据 off=0x200+tag32、n=size&~0xF）→ 与磁盘文件**逐字节相等**，SHA-256 与官方签名表全 PASS。
+- **6 个明文条目**（flags bit0=0）：磁盘文件 == 容器原切片，SHA 全 PASS。
+- **storage**：size=0 空项，无文件，符合预期。
+- manifest.json 的 size/sha/iv 字段与复算全一致。**failures: NONE**。
+
+四次独立验证累计：①三槽覆盖验证 ②41 条目复验脚本 ③全容器解密 ④本次字节级复算。
+
+### 1.1 交叉对拍（独立明文来源互证）
+
+| # | 对拍 | 结果 | 结论 |
+|---|---|---|---|
+| 1 | `analysis/k32/music_v29_plain.bin`（旧仓库 keystream 法）vs dec/music | **IDENTICAL**（3538944B） | 两条完全独立的技术路线产出同一明文——解密正确性铁证 |
+| 2 | `output/s5_loader3_ram.bin`（RAM 0x80000000 运行时 dump）vs dec/loader3 | **IDENTICAL**（49152B） | 装机运行字节 == V29 官方 loader3 |
+| 3 | dec/zboot vs `s5_boot_region_ram.bin[0x20000:0x20800]`（RAM 0x80120000） | **IDENTICAL**（2048B） | 同上 |
+| 4 | dec/dtb vs 装机 boot_region @0x20800 | 前 2KB 相同，first-diff@2048；V29 totsize=3081 | 装机 dtb 为近亲版本；V29 分区带尾填充（3081<4096） |
+| 5 | flash loader1@0x0（NAND 直读）vs dec/loader1 | **差 1513/4096B** | 装机 loader1 是旧版本——机身 2.90 从未刷过 V29（V29 是更新包不是装机盘镜像） |
+| 6 | flash loader2 dump@0x5800（20480B）vs dec/loader2（38912B） | first-diff@0 | 装机旧版（dump 亦可能截断） |
+| 7 | `s5_flash_loader3_plain.bin`（flash @0x15800 区 49KB）vs dec/loader3 | 差 44184/49152B | **该 flash 区实为 image3**（建 MMU+装 program 的 boot 程序），文件名 loader3 是历史误导，flash 无独立 loader3 分区 |
+| 8 | program 装机 RAM dump vs dec/program | 同长 16674816B，差 548251B (3.3%) | 见 §3.1 差异结构分析 |
+
+> 环境注：`output/_s5codec`（HostCodec 库缓存）随上轮清理被删，重跑需先 `mkdir -p output/_s5codec`（秒级重建，已重建）。
+
+---
+
+## 2. 47 项总表
+
+| name | size | enc | 熵 | 类型判定 |
+|---|---|---|---|---|
+| loader1 | 4096 | E | 4.24 | ARM boot 代码（向量表头） |
+| loader2 | 38912 | E | 4.72 | ARM boot 代码 |
+| loader3 | 49152 | E | 5.32 | ARM boot 代码（==装机 RAM） |
+| zboot | 2048 | E | 1.61 | ARM 微码（==装机 RAM） |
+| dtb | 4096 | E | 3.54 | FDT v17 设备树 |
+| zimage | 2621440 | E | 7.97 | Linux zImage（gzip 压缩内核） |
+| program | 16674816 | E | 1.43 | 主固件（ThreadX+全部相机逻辑） |
+| postboot1 | 4718592 | E | 7.17 | LOAD 段（Linux 侧 boot 程序） |
+| postboot2 | 131072 | E | — | 空 slot（0x40 后全 FF） |
+| postboot3 | 8257536 | E | 7.10 | LOAD 段（含日志/符号串） |
+| postboot4 | 131072 | E | — | 空 slot（全 FF） |
+| postboot5 | 917504 | E | 6.37 | LOAD 段（更新 worker 所在） |
+| rootfs1 | 3145728 | E | 7.0+ | squashfs 4.0 lzo（Linux root A） |
+| rootfs2 | 10485760 | E | 7.0+ | squashfs 4.0 lzo（Linux root B） |
+| music | 3538944 | E | 6.39 | 8-bit PCM 音效采样库 |
+| osddata | 11010048 | E | 6.25 | OSD 主图形资源 |
+| osdover | 10485760 | E | 7.26 | OSD 字体库（"FDL Font"） |
+| koutei_kao | 114688 | E | 5.83 | DYC3 校正/测试图（koutei.dyc 同族） |
+| dram_sleep | 6144 | E | 5.05 | Thumb 微码（睡眠态 DDR 保持） |
+| usbcharge | 131072 | E | 2.82 | "USBCHARGE" 充电参数固件 |
+| eep_ow_a/b | 131072×2 | E | 低 | EEPROM 模板（**解密后字节相等**） |
+| eep_act_a/b | 2048×2 | E | — | EEPROM 模板（字节相等） |
+| eep_adj | 131072 | E | ~0 | EEPROM 调整模板（近零） |
+| eep_fix | 131072 | E | 低 | EEPROM 固定参数（含 DMC-G7 残留串） |
+| ipu_code/data | 65536/262144 | E | 0.71/0 | IPU 协处理器固件（data 全零） |
+| rc_code/data | 65536/262144 | E | 5.66/0 | RC 协处理器固件 |
+| nr_code/data | 65536/262144 | E | 3.64/0 | NR 协处理器固件 |
+| hm_c_prog/hm_d_prog | 65536/262144 | E | 低 | HM 协处理器程序 |
+| hm_c_ddr/hm_d_ddr | 3145728/1048576 | E | 6.65/高 | HM DDR 代码（含 MC891 hudet 源路径串） |
+| hm_d_nw / hm_d_nw_sng | 4194304×2 | E | 6.58/高 | **CDNN AI 检测网络权重**（PVANET-lite） |
+| hr_c_prog/hr_d_prog | 65536/262144 | E | 3.10/低 | HR 协处理器程序 |
+| hr_c_ddr | 524288 | E | 5.72 | HR DDR 代码 |
+| history | 262144 | P | 0 | 全零模板 |
+| lens_hist | 393216 | P | 0 | 全零模板 |
+| fileinfo | 917504 | P | 0 | **全 0xFF**（擦除态模板） |
+| ninsho_db | 655360 | P | 0 | 全零模板 |
+| wifi_info | 131072 | P | 0 | 全零模板 |
+| menu_save | 131072 | P | 0 | **全 0xFF**（擦除态模板） |
+
+---
+
+## 3. 分组逐项分析
+
+### 3.1 boot 链（loader1/2/3、zboot、dtb、zimage）
+
+**头部向量对照**（三者均为 ARM 向量表起手，但细节互异）：
+
+- loader1 头：`110000ea 050000ea 040000ea 090000ea 0a0000ea 0b0000ea 060000ea 050000ea 00404fe1…`
+- loader2 头：前 48B 与 loader1 几乎相同（loader2 != loader1[:0x1000]）。
+- loader3 头：`120000ea … 0b0000ea`（vec[0]/vec[7] 均异于 loader1/2）；loader2 vs loader3 first-diff@0。
+- zboot：`c0000cf1 0000a0e3…` ARM 代码。
+
+**dtb（★新事实：SoC 平台名）**：FDT v17，totsize=3081，root compatible = **`panasonic,pvc03v`** —— **S5 的 SoC 平台名为 PVC03V**（此前未知）。关键节点：
+- GIC：`interrupt-controller@70001000`（arm,cortex-a7-gic）→ **4×Cortex-A7 + GIC-400 架构确认**
+- timer：`timer@7f02a000`（arm,sp804）
+- UART：`uart@7f050000 / 7f051000 / 7f052000 / 7f053000`（arm,pl011，其中 7f050000 标 disabled）→ 与 ThreadX 全局区指针表 0x7F058x00 相互印证（服务模式输出走 7f051000）
+
+**zimage**：Linux ARM zImage（LE），strings 含 `Uncompressing Linux...` / `done, booting the kernel.` / stack-protector 串；**内核版本串在 gzip 压缩层内**，待解压提取（开放项 §6）。
+
+### 3.2 program + 装机 diff 结构
+
+- 头 `70f09fe5 b02f10ee…` = `ldr pc,…` 向量跳转头；strings 含 `DMC-G7`（跨机型复用模板残留，同 eep_fix）。
+- **装机 RAM program vs V29 program 逐 64KB diff**：
+  - `0x0..0xFFFF`：仅差 **457B**（头部几乎相同）
+  - **`0x10000..0x130000`：差异主体**（各 64KB 块差值 547794→…→65547 随偏移递减，~1.2MB）
+  - `0x130000`：11B；`0x140000..0x1FFFFF`：恒 5B/块（计数器级）
+  - **`0x200000..0xFE6FFFF`：零差异**（资源区完全一致）
+- **结论**：V29 相对装机版只改了头部 ~1.2MB 的代码/表区；0x200000+ 全部为不变资源。这条信息约束了"V29 到底改了什么"的研究范围，也为 psm 漏洞在 V29 是否仍然存在提供快速判据。
+
+### 3.3 postboot1-5（LOAD 容器格式）
+
+头格式（新逆向）：magic u32 `0x44414f4c`("LOAD" LE) + 5 字段：
+
+| 项 | f1 段起始 | f2 段结束 | f3 装载基址 | f4 | f5 入口 |
+|---|---|---|---|---|---|
+| postboot1 | 0x0b1cd014 | 0x0b3c5434 | **0x0b147000** | =f1 | 0x075bde50 |
+| postboot2 | — | — | 0x0b3c7000 | — | 0x076e701c |
+| postboot3 | 0x0b3d4224 | 0x0bfa5b60 | **0x0b3c9000** | =f1 | 0x079ec6c4 |
+| postboot4 | — | — | 0x0c119000 | — | 0x07ee701c |
+| postboot5 | 0x0c127184 | 0x0c225474 | **0x0c11b000** | =f1 | 0x07fb3dd0 |
+
+- **postboot2/4 为空占位 slot**（0x40 后全 0xFF）——S5 实际只用 1/3/5。
+- 装载基址全在 0x0B/0x0C 低 RAM。自洽性：旧事实更新流程全局结构 G=0x0C11DA38 **正好落在 postboot5 装载区**；low_ram dump（0x0C000000..0x0C300000）覆盖 pb4/pb5 装载区。
+- postboot3 strings：`ldb_journal_wbtask.c`、`VCL_ASSERT`、`SPC_TaskMain()`、`SPC_ASSERT`、`STC_ASSERT`（真实文件名/符号，可作为 postboot3 静态分析锚点）。
+- f1/f2/f5 精确语义（段 vs 入口偏移）待 postboot1 反汇编验证（开放项）。
+
+### 3.4 Linux 侧（rootfs1/2 + zimage）
+
+- **rootfs1**：squashfs 4.0 LE，lzo 压缩，fs size 2539859B，**555 inodes**，block 131072，18 fragments，4 ids，**created 2025-06-12 05:56:40 UTC**。
+- **rootfs2**：squashfs 9826740B，**437 inodes**，50 fragments，2 ids，created 2025-06-12 05:56:42 UTC；strings `/lib/ld-linux.so.3`。
+- ★ **V29 build 日期实锤 2025-06-12**（两个 rootfs 时间戳相差 2 秒，同一构建流水线连续产出）。
+- **下一步金矿（未做）**：`unsquashfs -d` 提取文件树 → 与装机 rootfs dump 对拍、**psm/cam.fcgi 直接取官方版**（此前只有 RAM 提取版本）——psm 漏洞线的完整交叉验证入口。
+
+### 3.5 协处理器固件（ipu/rc/nr/hm/hr，10 项 + 2 网络权重）
+
+统一容器头：12B 零 + `00c0a092`@0x0c（LE u32 0x92a0c000，疑装载地址）+ `c03c00…`@0x28 区。
+
+- **ipu**：code 64KB 熵 0.71 nz6.01%（小代码）；**data 256KB 全零**（占位）。
+- **rc**：code 64KB 熵 5.66 nz69.14%（真代码）；data 头 `01000000…f8ffffff`（表结构）。
+- **nr**：code 64KB 熵 3.64 nz38.68%；data 头递增模式 `0101..0202..0303` + `00026f00 a0016f00`。
+- **hm**（human detect 相关，推测）：
+  - hm_d_ddr strings 实锤 AI 链：**`C:/Users/4034139/Desktop/MC891_100/trunk/hudet/src/detect.c`**（★MC891=内部工程代号、hudet=human detect）、`CDNNManager`、`CDNNBuffer`、`UserInputBuffer`、`EXTERNAL_USER_MEM`、标准 assert 格式串 → **CDNN=松下 DNN 推理框架**。
+  - **hm_d_nw**：头 magic `CDNN`(0x43444e4e)+0x1f80；类别串 **`__background__ person person_face animal animal_face bird_face`** + `PVANET-lite inc3a/pool1 inc3a/conv1 uconv312 slice313…`（层名）→ **AI 目标检测网络权重，6 类**（人/人脸/动物/动物脸/鸟脸）——S5 的被写体识别 AI 模型实物。
+  - **hm_d_nw_sng**：头 CDNN+尺寸字段不同（0xf0000200 vs 0xc0010600）；类别只有 `__background__ person person_face` → **_sng=单人/单类精简版网络**（推测：省电模式用）。
+- **hr**：c_prog 熵 3.10 nz32.17%、c_ddr 熵 5.72 nz69.27%；命名全称待定（推测与 hudet 配对：hm=host/master? hr=?）。
+- hm_c_ddr 3MB 熵 6.65 nz81.40%（Thumb 代码特征）。
+
+### 3.6 EEPROM（5 组）
+
+- **eep_ow_a/b**：两条目 **IV 不同但解密后字节完全相等** —— 同内容用不同 IV 加密两次，**5 轮 AES 解密的强旁证**（若 key/算法错不可能碰巧相等）。
+- eep_act_a/b 2KB：同样字节相等。
+- eep_adj：近零内容（nz0.18%）。
+- eep_fix：strings `FZ(<K_FZ2 KZ2d2< PPPPPPPPPPPP … ?ffffff` + **`DMC-G7`（前后全零包围）**——跨机型复用模板残留（松下在 G7 模板基础上派生 S5 参数）。
+
+### 3.7 用户数据模板（flags=2 明文，★修正旧认知）
+
+| 项 | 内容 | 语义 |
+|---|---|---|
+| history / lens_hist / ninsho_db / wifi_info | **全 0x00** | 初始态模板（更新时刷成"出厂空"） |
+| **fileinfo / menu_save** | **全 0xFF** | **擦除态模板** |
+
+★ 修正旧认知"flags=2 分区全 0x00"（原 STATUS.md 说法）：实为 **4 项全零 + 2 项全 FF**。含义：fileinfo/menu_save 的"重置"语义是把分区擦成 FF 态而非写零。
+
+### 3.8 music / OSD / 杂项
+
+- **music** 3.5MB：头全 0x80（unsigned PCM 静音中点）；sample@0x1000=`80828487898b89888989888786848282`（平滑波形）→ **unsigned 8-bit PCM 音效采样库**。与 program 内声音表 0x86E35100（触发索引）配合 = 对焦/快门音源实物。**自定义快门音的直接改写对象**（→ LUMIX_SFX.BIN 下游应用已备）。
+- **osddata** 10.5MB：头 u32 `0, 0xe000b, 0x13, 1, 0x7fe7084, 0x8080602…`（结构化，无 ASCII magic）→ OSD 主图形资源。
+- **osdover** 10MB：头 magic **`FDL Font`** + 4×0 u32 → OSD 字体库（over=overlay）。
+- **koutei_kao** 112KB：头 magic **`DYC3`**(0x30435944) + 字段 `0x100,0x3,0xf00140,0x200,0x12c00,0x200,0x140` → **与 A:\koutei.dyc 同族格式**；内容高熵渐变纹理，推测为"顔（かお）"测试/校正图。
+- **usbcharge** 128KB：头 magic `USBCHARGE` + 结构表 → USB 充电参数固件。
+- **dram_sleep** 6KB：**Thumb 代码**（`b51f` push {r0-r4,lr} 起手 + bl 密集）→ 睡眠态 DDR 保持微码（独立小固件）。
+
+---
+
+## 4. 对主线的意义
+
+1. **伪造容器原料齐**：41 分区官方明文 + 5 轮 AES 配方 → 可产出任意内容的合法密文（O3 路线/实验包用）。
+2. **psm 交叉验证入口打开**：rootfs1/2 官方 squashfs → unsquashfs 提取即得**官方版 psm/cam.fcgi**，与装机 RAM 版对拍、并验证 V29 是否已修 psm 菜单溢出（结合 §3.1 的 1.2MB 改动区判据）。
+3. **V29 真实改动区已锁定**：program 头部 ~1.2MB；0x200000+ 资源不变 → 未来任何"松下改了什么"研究只需聚焦该区。
+4. **下游应用素材**：music=自定义音效直接原料（LUMIX_SFX.BIN 已构建待侧载）；dtb=GIC/UART 地址权威来源（服务模式 0x7f051000 输出印证）；CDNN 网络权重=AI 功能研究的起点。
+5. **新平台事实**：SoC=`panasonic,pvc03v`（4×A7+GIC-400）、内部代号 MC891、构建日期 2025-06-12。
+
+## 5. 方法论沉淀
+
+- 同内容异 IV 双条目（eep_ow_a/b、eep_act_a/b）是解密正确性的免费自检；类似结构（双拷贝分区）以后遇到应自动对拍。
+- "flags=2=全零"类经验结论必须逐项实测，不能由一两例外推（本次 fileinfo/menu_save 全 FF 即反例）。
+- 文件名 ≠ 内容（`s5_flash_loader3_plain.bin` 实为 image3 dump）：交叉对拍是唯一可靠判据。
+
+## 6. 开放问题（按价值排序）
+
+1. **unsquashfs 提取 rootfs1/2 文件树**（psm/cam.fcgi 官方版 + 装机对拍）——psm 线最高价值离线项。
+2. zimage 内核版本串（gzip 解压后查 `Linux version`）。
+3. postboot LOAD 头 f1/f2/f5 精确语义（反汇编 postboot1/3 验证段/入口关系）。
+4. hm/hr 全称、ipu/rc/nr 与具体硬件 IP 的对应（dtb 节点交叉）。
+5. 装机 dtb 与 V29 dtb 的 2KB+ 差异内容（近亲版本差异点）。
+6. osddata 头部 u32 结构与 0x7fe7084 等字段含义（OSD 资源索引格式）。

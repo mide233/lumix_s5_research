@@ -37,6 +37,7 @@
 | `notes/CANDIDATE_PATHS_CHECKLIST.md` | SD 侧载候选路线、证据、缺口、用户协助验证顺序 |
 | `notes/VERIFIED_FACTS.md` | **真机已验证事实总账**（MMU/镜像/ABI/构建坑/作废声明），冲突时以此为准 |
 | `notes/KEY_AND_UPDATE_ASSESSMENT.md` | 固件容器/key/更新器离线评估（subagent 交付） |
+| `notes/DECRYPTED_PRODUCTS_ANALYSIS.md` | **47 项解密产物逐项分析**（四验+交叉对拍/类型判定/program diff 结构/CDNN AI 网络等） |
 | `notes/INDEX.md` | 本索引 |
 
 ### 外部参考仓库
@@ -66,7 +67,7 @@
 | `output/s5_low_ram.bin` | 0x0C000000 / 3 MiB | 低 RAM/更新上下文 |
 | `output/s5_scratch_8m.bin` | 0x8F000000 / 8 MiB | scratch |
 | `analysis/k32/music_v29_plain.bin` | 0x360000 | 官方 music 明文（5 轮破案探针） |
-| **`output/decrypted/`（48 项全分区明文+manifest.json）** | 全容器 | **2026-11-24 key 破案产出，47/47 SHA 复验**（配方 DECRYPTION_WORKLOG §5.1） |
+| **`output/decrypted/`（48 项全分区明文+manifest.json）** | 全容器 | **2026-11-24 key 破案产出，47/47 SHA 复验**（配方 DECRYPTION_WORKLOG §5.1；逐项分析见 DECRYPTED_PRODUCTS_ANALYSIS.md） |
 
 ---
 
