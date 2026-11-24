@@ -41,6 +41,7 @@
 | `notes/DEV_ASSIST_FINDINGS.md` | **开发辅助信息挖掘汇总**（dtb 硬件地图/RTOS 按键·音效·路径清单/Linux psm 生态/vmlinux kallsyms/工具链/最短路径排序） |
 | `notes/RE_BOOTCHAIN.md` | boot 链逆向（loader1/2/3 多核 bring-up、NAND 读原语 0x31a/0x762 破案、zboot、Ghidra 运行环境） |
 | `notes/RE_PSM_CGI.md` | **psm CGI 协议全链**（cam.fcgi→psm 488B 消息协议/访问控制/mode·type·value 三级解析器边界审计/类型处理器抽查/0x4ef50 判负翻案/238 类型遥控 API 重定性） |
+| `notes/RE_PROGRAM.md` | **主固件 program 逆向**（字面量池消费链方法论/更新器主循环 0x686749E 破案：slot88 set-key+ECDSA 公钥 0x06F53764+表项应用/音效链 FUN_06479E5E/koutei 解析器 FUN_06771864/0x06318000 七消费者/key 模板搬运者待办） |
 | `notes/INDEX.md` | 本索引 |
 
 ### 外部参考仓库
@@ -160,6 +161,6 @@ SHA compress            0x068C32FA
 
 1. **SD 侧载闭环轮**（等用户 FAT32 卡）：fat_load v6 + LUMIX.BIN（RUNBOOK v2.1 仪式）。
 2. **psm 遥控 API 实测**（需用户 NORMAL+网络）：0x4ef50 已判负（RE_PSM_CGI.md），psm 重定性为 238 类型遥控 API——先只读 getstate 探测，验证协议模型。
-3. 解密产物深挖：开发辅助信息已汇总（DEV_ASSIST_FINDINGS.md）；psm CGI 协议全链已逆向（RE_PSM_CGI.md）——剩余 RE 待办 = psm 类型处理器全量 grep/POST multipart/装机对拍、program key 模板搬运者（ghidra_projects 定向 -process）、zboot 0 函数修复（需手动定义入口）、vmlinux mach=pvc 板级。
+3. 解密产物深挖：开发辅助信息已汇总（DEV_ASSIST_FINDINGS.md）；psm CGI 协议全链已逆向（RE_PSM_CGI.md）；program 更新器主循环/音效链/koutei 已破案（RE_PROGRAM.md）——剩余 RE 待办 = 更新器主函数完整反编译（seed 0x686749e 后台跑）、key 模板搬运者（0x06caecfc 池引用者）、按键表消费链、psm 类型处理器全量 grep/POST multipart/装机对拍、vmlinux mach=pvc 板级、协处理器 ISA 判定。
 4. `koutei.dyc`/LUT 攻击面按需推进（零 flash 备选）。
 5. 把 `tools/` 按风险分级并补 README。
