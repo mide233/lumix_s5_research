@@ -56,7 +56,6 @@
 | 文件 | 地址/大小 | 说明 |
 |---|---|---|
 | `output/s5_program_ram.bin` | 0x86280000 / 16 MiB | program RAM 明文（安装 build） |
-| `output/s5_program_ram_after.bin` | 同上 | 一次更新尝试后的 dump |
 | `output/s5_postboot_ram.bin` | 0x87267000 / 0xD00000 | postboot1–5 |
 | `output/s5_loader3_ram.bin` | 0x80000000 / 0xC000 | loader3 精确明文 |
 | `output/s5_loader_region_ram.bin` | 0x80000000 / 1 MiB | loader3/zboot/dtb/字体 |
@@ -66,8 +65,7 @@
 | `output/s5_rootfs2_ram.bin` | 0x83400000 / 10 MiB | Linux rootfs2 |
 | `output/s5_low_ram.bin` | 0x0C000000 / 3 MiB | 低 RAM/更新上下文 |
 | `output/s5_scratch_8m.bin` | 0x8F000000 / 8 MiB | scratch |
-| `analysis/k32/music_v29_plain.bin` | 0x360000 | 官方 music 明文 |
-| `analysis/k32/music_v29_keystream.bin` | 0x360000 | 官方 music keystream |
+| `analysis/k32/music_v29_plain.bin` | 0x360000 | 官方 music 明文（5 轮破案探针） |
 | **`output/decrypted/`（48 项全分区明文+manifest.json）** | 全容器 | **2026-11-24 key 破案产出，47/47 SHA 复验**（配方 DECRYPTION_WORKLOG §5.1） |
 
 ---
@@ -84,7 +82,6 @@
 
 | 文件 | 说明 |
 |---|---|
-| `output/S5___V299_badsha.bin` | 版本 2.99，loader1 SHA 首字节改坏，必失败 |
 
 ---
 
@@ -103,22 +100,14 @@
 
 | 工具 | 用途 |
 |---|---|
-| `tools/s5_payload_test.py` | marker payload + focus hook 验证 |
 | `tools/s5_load_program.py` | 写任意 Thumb 程序到 0x86370000 |
-| `tools/s5_focus_marker.py` | focus marker 测试 |
-| `tools/s5_focus_setflag.py` | focus payload 设置签名开关 |
-| `tools/s5_focus_osd.py` | OSD 测试 payload |
-| `tools/s5_sha_trace.py` | SHA hook 安装/读日志 |
-| `tools/s5_key_trace.py` | AES set-key hook 安装/读日志 |
 
 ### 分析
 
 | 工具 | 用途 |
 |---|---|
-| `tools/aes_sched_scan.py` | AES key schedule 扫描 |
 | `tools/s5_5round_scan.py` | **5/10 轮 AES key 扫描（key 破案工具，slot88 命中）** |
 | `tools/s5_read_markers.py` | fat_load 标记读取（侧载轮判定） |
-| `tools/s5_key_sweep.py` | 已知明文扫描 AES key |
 | `tools/find_aes_callers.py` | AES 函数调用图 |
 | `tools/disasm_318000.py` | 0x06318000 结构相关反汇编 |
 | `tools/inspect_update_tables.py` | postboot 更新/EEPROM 表检查 |

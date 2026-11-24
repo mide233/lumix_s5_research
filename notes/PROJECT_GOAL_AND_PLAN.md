@@ -60,8 +60,7 @@
 | `output/s5_loader_region_ram.bin` | 0x80000000 起 1 MiB |
 | `output/s5_boot_region_ram.bin` | 0x80100000..0x80130000（zboot/DTB） |
 | `output/s5_rootfs1_ram.bin` / `rootfs2` | Linux squashfs |
-| `analysis/k32/music_v29_plain.bin` | 官方 music 精确明文 |
-| `analysis/k32/music_v29_keystream.bin` | 官方 music keystream |
+| `analysis/k32/music_v29_plain.bin` | 官方 music 精确明文（5 轮破案探针材料） |
 
 ### 2.3 关键地址
 
@@ -217,7 +216,7 @@ SHA compress            0x068C32FA
 ## 8. 风险与恢复
 
 - **不刷 boot chain**：zboot/loader1/2/3 不动；只考虑 `program` 分区。
-- **安全网**：任何更新测试先用 `S5___V299_badsha.bin` 或“只改字符串”的包，确保验证失败时不会提交。
+- **安全网**：更新实验测试容器（S5___V299_badsha/dummy，180MB）已随密钥破案收官删除——当前无任何刷机计划，零风险暴露；配方已记录（loader1 SHA 改坏+CRC 重算），需要时秒级重建。
 - **恢复**：服务模式可写 RAM；如果还能进服务模式，可恢复签名开关/版本号；最坏情况需要官方固件恢复。
 - **单机**：不做不可逆的 OTP/efuse 操作；不拉电池 during write。
 - **记录**：每次上机实验前写“目的/步骤/预期/失败恢复”，实验后写结果。

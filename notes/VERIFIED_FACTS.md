@@ -22,7 +22,7 @@
 | image3 | 0x15800..0x17800（页 27..46，40KB，孪生 @0x2E800） | **ARM 向量表独立 boot 程序**：pinmux 表（0x1a0 项→0x70029cf0）/PLIC 初始化（0x7f080000）/IRQ 注册 + **建 MMU 平铺页表 @0x86270000**（字面量=在线实测 TTBR0！）+ **装 program → 0x86280000**（字面量 0x06280004） | `output/s5_flash_image3.bin` 40KB sha 17b4cc52… |
 | program | 0x80000（页 256 起） | **明文**，首 u32 0xe59ff070 == RAM dump 首字（**双重实证**：flash 存明文 + 装机版==RAM dump） | `output/s5_flash_A_0_2MB.bin` 页 256 |
 
-- **轮1 误拼教训**：`s5_flash_loader2_plain.bin`（38912B）是错拼 Frankenstein（loader1 拷贝+stub+真码混合），**作废**；真 loader2 = `s5_flash_loader2_real.bin`。
+- **轮1 误拼教训**：曾错拼出 38912B 的 Frankenstein"loader2"（loader1 拷贝+stub+真码混合，**作废**，文件已删）；真 loader2 = `s5_flash_loader2_real.bin`。
 - 容器表 loader3@0xA800 区（页 21..23）**装机版大部分擦除**（2003/2048 FF）→ 装机布局 ≠ V29 容器假设；zboot@0x3B00000 装机区内容 ≠ V29 zboot。旧“zboot→0x82300000 更新器阶段”假设作废（那是容器链路）。
 - **整条 boot 链无 AES、无 key 痕迹**（S-box/Te0/key 槽字面量全扫零）→ 解密只发生在 program 内更新器。
 

@@ -254,8 +254,8 @@ zboot 明文恢复方法（可复现）：`output/s5_boot_region_ram.bin[0x20000
 
 ### 4.1 旧扫描到底扫了什么（复核）
 
-- `tools/s5_key_sweep.py`（82MiB）：**只做"把每个 16 字节窗口当 AES-128 原始 key 试解 music"**，范围 0x0C000000-0x0D000000 / 0x8E000000-0x8F000000 / 0x90000000-0x91000000 / 0x86000000-0x88000000 / 0x80000000-0x802000000。**没有覆盖 0x08Axxxxx（key 真正所在！）**；也没有扫展开 key schedule。
-- `tools/aes_sched_scan.py` + 旧仓库 `schedscan.py`：扫过 program/postboot/loader3/low/scratch 的 **AES-128/256**（44/60 word）schedule（BE/LE），0 命中。**没扫 AES-192**（52 word）、没扫容器本体/zboot/boot 区。
+- （已删工具 `s5_key_sweep.py`，82MiB）：**只做“把每个 16 字节窗口当 AES-128 原始 key 试解 music”**，范围 0x0C000000-0x0D000000 / 0x8E000000-0x8F000000 / 0x90000000-0x91000000 / 0x86000000-0x88000000 / 0x80000000-0x802000000。**没有覆盖 0x08Axxxxx（key 真正所在！）**；也没有扫展开 key schedule。
+- （已删工具 `aes_sched_scan.py` + 旧仓库 `schedscan.py`）：扫过 program/postboot/loader3/low/scratch 的 **AES-128/256**（44/60 word）schedule（BE/LE），0 命中。**没扫 AES-192**（52 word）、没扫容器本体/zboot/boot 区。
 
 ### 4.2 key schedule 扫描负结果的正确解读（2026-11-24 勘误）
 

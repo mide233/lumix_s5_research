@@ -22,7 +22,7 @@
 - 可执行零洞中的旧 payload 仍在：
   - `0x86370000`：SHA trace payload（未挂钩）
   - `0x86372000`：focus setflag / OSD 测试 payload（未挂钩）
-- 未发生 flash 写入；`output/S5___V299_badsha.bin` 仍是安全网（loader1 SHA 被故意改坏，验签必失败）。
+- 未发生 flash 写入。更新实验测试容器（S5___V299_badsha/dummy，180MB）已随密钥破案收官删除（无刷机计划；loader1 SHA 改坏+CRC 重算配方已记录，可随时重建）。
 
 ---
 
@@ -83,7 +83,7 @@
 - `output/s5_program_ram.bin`：物理 `0x86280000` 起 16 MiB。
   - SHA `1bcf6929d8f7008d45c2538d88e877bd327143f1a6460cd124128337ed95a1da`。
   - 前 0xFE7000 是 program 明文；SHA `4ac3d703...`，**不等于**官方表 `fc496d62...`，说明安装 build 与官方 V29 容器不是同一份。
-- `output/s5_program_ram_after.bin`：一次更新尝试后的 dump；仅 ~4,954 字节运行时数据差异，代码区一致。
+- （更新尝试后的二次 dump 已删，结论保留）一次更新尝试后 program 仅 ~4,954 字节运行时数据差异，代码区一致。
 - `output/s5_postboot_ram.bin`：物理 `0x87267000` 起 0xD00000，覆盖 postboot1–5。
 - `output/s5_rootfs1_ram.bin` / `output/s5_rootfs2_ram.bin`：squashfs 4.0 lzo，`hsqs`，但 SHA 与官方表不同（安装 build 较旧）。
 - `output/s5_loader_region_ram.bin`：`0x80000000` 起 1 MiB，含 loader3、zboot、dtb 等。
@@ -92,7 +92,7 @@
 
 ### 3.3 关键负结果
 
-- `tools/aes_sched_scan.py` 在 program/postboot/loader3/low RAM/scratch 上扫描标准 AES-128/256 key schedule：**0 命中**。
+- （已删工具）曾在 program/postboot/loader3/low RAM/scratch 上扫描标准 AES-128/256 key schedule：**0 命中**（方法根本错——5 轮 schedule 仅 24 word，见 §4.7）。
 - Lumix_Tool 的 `schedscan.py`（5 轮）也 **0 命中**。
 - 官方 program 密文 XOR RAM program 明文 = 高熵 keystream；music/loader3/program 的 keystream 互不相同，无 nonce/key 复用。
 - 直接读 flash `0x40000000` 等地址在服务模式下全 0；flash 不直接 CPU-mapped。
@@ -267,7 +267,7 @@ vtable 方法（类型 2）：
 - 安装：
   - SHA trace hook `0x868C32FA` → `0x86370001`；payload 在 `0x86370000`。
   - focus setflag hook `0x8647994C` → `0x86372001`；payload 在 `0x86372000`。
-- SD 放 `S5___V299_badsha.bin`（版本 2.99，loader1 SHA 首字节 e0→e1，CRC 重算；验签必失败）。
+- SD 放 `S5___V299_badsha.bin`（版本 2.99，loader1 SHA 首字节 e0→e1，CRC 重算；验签必失败）。（容器文件已删，历史记录保留。）
 - 用户操作：热重启（不拉电池）→ 半按快门设置 flag → 菜单更新。
 - 结果：进度条几乎走完 → 黑屏复位，无错误文字；普通关机 + PLAY+AF-ON 回到服务模式。
 - 复位后：
@@ -297,7 +297,7 @@ vtable 方法（类型 2）：
 ## 6.4 key trace 实测：未捕获（2026-11-24）
 
 - 安装 `0x868550EC`（AES set-key）hook，payload 在 `0x86370000`，日志 `0x8F7E0000`。
-- 相机执行一次菜单更新（`S5___V299_badsha.bin`），进度条接近完成 → 黑屏复位 → 回到服务模式。
+- 相机执行一次菜单更新（`S5___V299_badsha.bin`，文件已删），进度条接近完成 → 黑屏复位 → 回到服务模式。
 - 读回：`count: 0`，`no key capture`。hook 仍在，payload 仍在。
 - 服务模式下读 `0x86318000..0x863180FF`：
   - `+0x1A` 签名开关 = 0
@@ -320,7 +320,7 @@ vtable 方法（类型 2）：
 
 ## 6.6 只读 82 MiB AES key 扫描：0 命中（2026-11-24）【结论已勘误：10 轮误验】
 
-- 新工具 `tools/s5_key_sweep.py`：用已知 `music` 明文/密文和 IV，测试每个 16 字节窗口作为 AES-128 key；只读，不写相机。
+- （已删工具 `s5_key_sweep.py`）曾用已知 `music` 明文/密文和 IV，测试每个 16 字节窗口作为 AES-128 key（10 轮误验+未扫 0x08A 区，负结果无效，见 §4.7/§5.1）；只读，不写相机。
 - 扫描范围：
   - `0x0C000000..0x0D000000`（低 RAM / 更新上下文）
   - `0x8E000000..0x8F000000`
@@ -341,7 +341,7 @@ key/解密线已收官（§5.1）；按优先级：
 
 ### 7.1 已结束的支线（保留结论，防重做）
 
-- **program 侧 set-key/SHA hook 在 SD 菜单更新中不触发**（§6.4 实测）→ 菜单更新不走 program 更新器家族（0x868C6DFA/0x868C73D0/0x8686749E 全排除）；与“key 常驻槽、更新器直读”自洽。key_trace 工具（tools/s5_key_trace.py，hook 0x868550EC）保留备查。
+- **program 侧 set-key/SHA hook 在 SD 菜单更新中不触发**（§6.4 实测）→ 菜单更新不走 program 更新器家族（0x868C6DFA/0x868C73D0/0x8686749E 全排除）；与“key 常驻槽、更新器直读”自洽。（key_trace/sha_trace 捕获支线已结束，工具文件已删。）
 - **vtable 语义已确认**（§5）：`+0x08`=set IV（obj+0x160）、`+0x0C`=set key（obj+0x170）。
 - **离线已知明文验证已命中**（§5.1：slot88 + 5 轮；旧 7.3 用 10 轮标准 AES 扫导致漏判）。
 - 复位后更新器阶段的静态假设已随装机 boot 链闭环退役（image3@0x15800 建 MMU+装 program；0x82300000=Linux 守护进程堆）。
@@ -354,7 +354,6 @@ key/解密线已收官（§5.1）；按优先级：
 
 - `official_firmware/S5___V29.bin`
 - `output/s5_program_ram.bin`
-- `output/s5_program_ram_after.bin`
 - `output/s5_postboot_ram.bin`
 - `output/s5_loader3_ram.bin`
 - `output/s5_loader_region_ram.bin`
@@ -362,9 +361,7 @@ key/解密线已收官（§5.1）；按优先级：
 - `output/s5_rootfs2_ram.bin`
 - `output/s5_low_ram.bin`
 - `output/s5_scratch_8m.bin`
-- `output/S5___V299_badsha.bin`（安全网，不可刷）
 - `analysis/k32/music_v29_plain.bin`（官方 music 精确明文，SHA `5dcc34ae...`）
-- `analysis/k32/music_v29_keystream.bin`（官方 music keystream，SHA `4e85fa62...`）
 - **`output/decrypted/`（2026-11-24 新增：全 48 项官方 V29 分区明文 + manifest.json，47/47 SHA 复验；配方 §5.1）**
 
 ### 工具
@@ -372,11 +369,6 @@ key/解密线已收官（§5.1）；按优先级：
 - `tools/s5_service_usb.py`：服务 USB 客户端（read/write/dump/flag）。
 - `tools/s5svc_linux.py`：Lumix_Tool 的 Linux 适配层。
 - `tools/s5_status.py`：只读状态。
-- `tools/s5_sha_trace.py`：SHA hook 安装/读日志。
-- `tools/s5_focus_setflag.py`：focus hook 设置签名 flag。
-- `tools/s5_focus_marker.py`：focus marker 测试。
-- `tools/s5_focus_osd.py`：OSD 测试（已恢复）。
-- `tools/aes_sched_scan.py`：AES key schedule 扫描。
 - `tools/s5_5round_scan.py`：**5/10 轮 AES key 扫描（key 破案工具，slot88 命中）**。
 - `tools/s5_read_markers.py`：fat_load 标记读取（侧载轮判定）。
 
