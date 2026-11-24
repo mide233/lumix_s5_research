@@ -1,0 +1,18 @@
+services:
+  s5-dev:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: s5-reverse-dev:latest
+    privileged: true
+    network_mode: host
+    init: true
+    working_dir: /work
+    command: /bin/sh -c "while sleep 1000; do :; done"
+    volumes:
+      - type: bind
+        source: /dev
+        target: /dev
+      - type: bind
+        source: ..
+        target: /work

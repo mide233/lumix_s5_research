@@ -1,0 +1,24 @@
+{
+  "name": "S5 reverse engineering",
+  "dockerComposeFile": [
+    "docker-compose.yml",
+    ".generated/docker-compose.local.override.yml"
+  ],
+  "service": "s5-dev",
+  "workspaceFolder": "/work",
+  "initializeCommand": "bash .devcontainer/scripts/generate-local-override.sh && bash .devcontainer/scripts/probe-host-tools.sh",
+  "postCreateCommand": "bash .devcontainer/scripts/setup-shell-history.sh && bash .devcontainer/scripts/bootstrap-tools.sh",
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "remote.autoForwardPorts": false
+      },
+      "extensions": [
+        "ms-python.python",
+        "ms-python.vscode-pylance",
+        "ms-python.debugpy",
+        "mhutchie.git-graph"
+      ]
+    }
+  }
+}

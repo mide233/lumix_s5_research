@@ -1,0 +1,185 @@
+# S5 真机已验证事实（VERIFIED FACTS）
+
+> 创建：2026-11-24（probe 轮1 实测后）；**最近大更新：flash 取证轮收官（同日）**  
+> 原则：**本文档只收录真机实证过的结论**，每条附证据。与旧文档冲突时以本文档为准。  
+> 旧约定作废声明见 §6。相关：`PROJECT_GOAL_AND_PLAN.md`（目标）、`CANDIDATE_PATHS_CHECKLIST.md`（路线）、`DECRYPTION_WORKLOG.md`（解密记录）、`repos/Lumix_Tool/docs/`（工程文档）。
+
+---
+
+## 0. NAND flash 读原语 + 装机 boot 链全图（flash 取证轮，2026-11-24）
+
+**flash 读原语（真机三轮共 1152 页零错误）：**
+- 原语：`ll 0x86407618`（Thumb 调 **0x86407619**）：`(r0=起始页, r1=页数, r2=缓冲)` → 自初始化（init 标志 @virt 0x08aaa7c0，无需预置状态）；每页 DMA 2176B（2048 数据+128 OOB），**ll 缓冲步进 2112** → 页 i 数据 = `buffer[i*2112 .. +2048)` 干净无污染。
+- 门（服务模式 live 全开）：state @virt 0x08aa6e28（phys 0x88AA6E28）：state[3] bit2=就绪、state[0xe]=使能字节、state[0x60]=0x10000（65536 页=128MB 数据区）、state[0x16]=0x10 地址 shift、state[0x28]=0x880。
+- 缓冲必须 **bit31=0 形式**（SDMA 窗口表 @0x86FF11B0：[0x0..0x3FFFFFFF]+[0x40000000..0x7FFFFFFF] 合法，驱动内部 +0x80000000 转物理；CPU 用 0x8F 镜像读回）。
+
+**装机 boot 链（明文全图，A 区 dump 实证）：**
+
+| 阶段 | flash 偏移 | 内容 | 证据 |
+|---|---|---|---|
+| loader1 | 0x0（页0） | ARM 代码（首字 ea000011）；**页 0/2/4/6 四冗余拷贝**+页 3/5/7 Thumb stub（外设表 0x70029ce0..ec）+页 8 向量表变体+页 9 Thumb 页+页 10 记录页 | `output/s5_flash_loader1_plain.bin` 4KB sha 0293b5e4… |
+| loader2（真） | **0x5800..0xA800（页 11..20，20480B）** | ARM 入口 `mrs r0,cpsr`…；内含**转移描述符表**（源/尺寸对，值域 0x0A0000..0x5F0000） | `output/s5_flash_loader2_real.bin` sha 3ce5d06b…（≠容器 loader2 SHA 4a925f2e；容器 loader2@0x1000 布局与装机不同） |
+| image3 | 0x15800..0x17800（页 27..46，40KB，孪生 @0x2E800） | **ARM 向量表独立 boot 程序**：pinmux 表（0x1a0 项→0x70029cf0）/PLIC 初始化（0x7f080000）/IRQ 注册 + **建 MMU 平铺页表 @0x86270000**（字面量=在线实测 TTBR0！）+ **装 program → 0x86280000**（字面量 0x06280004） | `output/s5_flash_image3.bin` 40KB sha 17b4cc52… |
+| program | 0x80000（页 256 起） | **明文**，首 u32 0xe59ff070 == RAM dump 首字（**双重实证**：flash 存明文 + 装机版==RAM dump） | `output/s5_flash_A_0_2MB.bin` 页 256 |
+
+- **轮1 误拼教训**：`s5_flash_loader2_plain.bin`（38912B）是错拼 Frankenstein（loader1 拷贝+stub+真码混合），**作废**；真 loader2 = `s5_flash_loader2_real.bin`。
+- 容器表 loader3@0xA800 区（页 21..23）**装机版大部分擦除**（2003/2048 FF）→ 装机布局 ≠ V29 容器假设；zboot@0x3B00000 装机区内容 ≠ V29 zboot。旧“zboot→0x82300000 更新器阶段”假设作废（那是容器链路）。
+- **整条 boot 链无 AES、无 key 痕迹**（S-box/Te0/key 槽字面量全扫零）→ 解密只发生在 program 内更新器。
+
+## 0.1 AES key 消费链（静态反汇编闭环，写入者未定位）
+
+- **full updater 0x8686749E**：本地 ctx=sp；`0x86867578 ldr r1,[pc,#0x1d4]`→**0x08AB4E88**（池@0x86867750）；`movs r2,#0x10; mov r0,sp; bl 0x868c69ec` → **memcpy(ctx+0x34, 0x88AB4E88, 16)** + `ctx+0x54`=len、`ctx+0x69`=1（加密开关）；随后 set_key(0x868550EC)：`memcpy(obj+0x170←ctx+0x34)`。**AES key = 0x88AB4E88 处常驻 16 字节（下条实证：该值就是 V29 容器 key）**。
+- 三槽各有唯一消费者、**零字面量写入者**（修正版全空间回扫，program ~140 处池引用仅覆盖 0x08AB4E00 大结构基址的 +0x14..+0xFC 字段）：
+  - 0x88AB4E88 ← full updater（0x86867578）
+  - 0x88AB4E98 ← 驱动更新器（0x868c7480）
+  - 0x88AB4EA8 ← postboot staging（0x87f54150 构造 0x9c 消息结构、槽 16B 落 sp+0x2c、**消息 0xC005** 发给 program；姊妹函数 0x87f541c2 发 0xC000）
+- **🔑 KEY 已恢复（终判，2026-11-24，两次独立全量验证）**：**V29 容器 AES key = 服务模式槽 88 live 值 `194364775255595d04e48de2b15e5c2c`；松下用 5 轮 AES（非标准 10 轮）**。slot88 + rounds=5 对**全部 41 个加密条目** CBC 解密（IV=条目+0x3C、数据 off=0x200+tag32、size 截 16 对齐），SHA-256 与签名表 **41/41 全 PASS**（可重跑：HostCodec+output/_s5codec，tools/s5_5round_scan.py）。**此前"269 候选×41 零命中→槽理论终结"的负结果全部系 10 轮 AES 误验，作废**。该区虽与 ThreadX 版本串共存（0x88AB4E00 区双 magic/版本串/指针表），但 **0x88AB4E88 槽在服务模式常驻真 key**——更新器字面量读的就是它，无需真实更新流程；路线 12（控制性更新抓 key）不再需要。槽 98（32AC1ADB…）与槽 A8 对 V29 零覆盖（另有用途）。
+- **key 判非阻塞（且已恢复）**：flash 全明文（上表实证）→ flags=2 明文+签名跳过路线无需 key；如今 key 在手，**伪造加密容器路线也打开**（5 轮 AES + slot88 key 加密自制分区）。
+
+### 0.1.x 方法论教训（回扫脚本 bug 史，避免重蹈）
+
+1. **AES 验证必须 rounds∈{5,10} 双试**——松下 GM1/GX9/S5 全用**缩轮 AES（5 轮）**；用标准 10 轮验证会把真 key 判负（本轮 41/41 全靠 5 轮假设翻案，工具 notes/repos/lumix-firmware-research/tools/panasonic_aes5.c）。
+
+1. 字节扫地址常量 → 必须回扫 pc 相对 ldr 验证池归属，且**对池条目反汇编会产生貌似合理的指令对**（0x86867750 的 `88 4E AB 08` 曾被误判为 ldr+lsrs 假阳性，实为真字面量池）。
+2. 16 位 `ldr rX,[pc,#imm8*4]`：判据 `(hw&0xF800)==0x4800`、**imm8=hw&0xff**（不是 (hw>>8)&0xff——那是寄存器字段）；rt=(hw>>8)&7。例：0x4975=ldr r1,[pc,#0x1d4]。
+3. 32 位 LDR.W 字面量：`(hw&0xFF7F)==0xF85F`（U 位=hw bit7，0xF8DF=加法形）+ tgt=pc+(hw2&0xFFF)；U=0 减法形注意。
+4. IEEE-754 双精度常量表高半字会伪装成消息 ID（0xC005 命中实为浮点常量）。
+5. WORKLOG 7 位地址简写丢前导 0（“0x68C6E9C”=0x868C6E9C）——拼地址前先对齐位宽。
+
+---
+
+## 1. 内存与 MMU（轮1 实测，2026-11-24）
+
+| 项 | 值 | 证据 |
+|---|---|---|
+| TTBR0（L1 页表物理基址） | **0x86270000** | probe v2 MRC p15 直读（MK8），16KB 对齐 |
+| TTBCR | 0（N=0，TTBR1 未用，单地址空间） | MRC 直读（MK9） |
+| DACR | 0xFFFFFFFF（全域 client） | MRC 直读（MK10） |
+| L1 页表形态 | **4096 项全 section，4GB 平铺恒等映射，XN=0 处处** | `output/mmu_l1_table.bin`（16KB dump）全解码；低半区 idx<0x800 TEX=5 AP=1（priv rw），高半区 TEX=1 AP=3（全 rw） |
+| 页表位置 | 0x86270000（program RAM dump 起点 0x86280000 **之前** 16KB） | 解释此前 215MB 在线扫描零命中（扫描范围不含该地址） |
+
+**推论（全部落地）：**
+1. **全 RAM 可执行**——不存在 XN 限制。DOOM 级大二进制空间 = **scratch 0x8F000000..0x8F800000（8MB，可写已证）**；备选 0xFF 区 0x870dc95c（~1.5MB）。MMU/可执行空间问题**终结**。
+2. virtual == physical 处处成立（恒等映射）→ payload 直接用物理地址调用固件函数、读写任何 RAM。
+
+## 2. 硬件地址镜像（服务 USB 双向写读实证）
+
+- 写 **0x0F3000B0** → 在 **0x8F3000B0** 读回一致（0xBEEF/0x1234）；反向写 0x8F3000B4 → 0x0F3000B4 读回一致（0x5A5A）。
+- 0x0C000000 == 0x8C000000（内容 0xBAAB 相同）。
+- **结论：物理地址 bit31 被内存控制器忽略，0x0xxxxxxx 与 0x8xxxxxxx 是同一块 RAM**（硬件镜像，非 MMU 别名）。
+- 意义：驱动里的"虚拟"指针（card_info 0x08AF57C8、缓冲 0x06/0x07 段等）**直接当物理地址用**，无需换算。
+
+## 3. 代码执行链（多轮真机实证）
+
+| 项 | 值/结论 | 证据 |
+|---|---|---|
+| 注入点 | payload → 物理基址 **0x86370000**（256KB hole 0x86360000..0x863B0000 内） | `tools/s5_load_program.py push` |
+| Hook | **0x8647994C**，原指令 `f0b591b00d460446`（push {r4-r7,lr}; sub sp,#0x44; mov r5,r1; mov r4,r0）→ detour `dff800f0`+target\|1 | 多轮 push/restore |
+| Hook 身份 | **音效播放包装函数**（r0=音效 ID，r1=参数）→ 钩住后对焦音不响是**预期现象** | SOUND_TABLE.md + 轮1 观察 |
+| 触发 | 正常模式**半按快门** | 轮1：MK0=0xCAFEBABE（payload 在正常模式完整执行） |
+| 返回契约 | detour=尾跳 `ldr.w pc,[pc,#0]; .word target\|1`，lr 不变 → payload 完全替换被钩函数，`bx lr` 直回其调用者 | 反汇编 + 实测 |
+| hook 持久性 | 跨**热重启**保留；**拔电池/深复位清除** | WAKEUP_TEST.md + 各轮实测 |
+| 服务模式自动关机 | 空闲 4-7 分钟 → **push 必须紧贴用户行动** | 各轮实测 |
+| 仪式（回服务模式） | 按住 **PLAY + AF-ON** 开机 | 各轮实测 |
+| Service USB | 04da:2370；USB2.0 High Speed（SuperSpeed 会复位）；协议 0x5c 块读（1KB 对齐）/0x9b 半字读/0x9c 半字写；**无执行/无 flash 命令** | `tools/s5_service_usb.py`、`s5svc_linux.py` |
+
+## 4. SD 驱动 ABI（静态交叉验证 + 轮1/轮2 实测行为）
+
+**SDD_Read @0x863C0504（Thumb，调 phys|1=0x863C0505）**：
+```
+r0 = ctx           （SD 驱动上下文）
+r1 = param 指针    { u32 buffer_phys @+0（!=0、%4==0）; u8 unit @+4（=1） }
+r2 = count         （扇区数）
+r3 = start_lba     （SDHC 卡地址=扇区单位）
+→ 返回 0 = 成功；DMA 直写 buffer（全链路无缓冲校验）
+```
+**SDD_Ioctl @0x863BFE17（=0x863BFE16|1）**：`(ctx, cmd, arg1, arg2)` → handler(ctx, arg1)；cmd 8 = GetSectorSize（`*arg1 = card_info[+0xC]`，实测应写 0x200）。
+
+**ctx 的模式差异（轮1 实测发现，v3 修复）：**
+- 服务模式：`*(u32*)(0x88AB0774+0x30)` = ctx 指针（0x88AB07A4；[ctx]=card_info、[ctx+4]=unit）。
+- **正常模式：同位置直接存 card_info 本体**（0x08AF57C8）→ v2 用它当 ctx 被驱动**安全拒绝**（ioctl/SDD_Read 双双返回错误 9，无死机——证明错误处理健全）。
+- v3 修复：取 card_info=全局值，扫 **0x88AB0000..0x88AB1000** 找 W 使 `[W]==card_info && [W+4]==1` → ctx=W；找不到 → E103 安全返回。
+- 卡信息实测（服务模式）：card_info@0x88AF57C8：+0xC=0x200（扇区）、+0x8=0x076F5000（容量界）、[0xF8]半字=0x0202（SDHC pathA）、+0xD4=LBA 26.5M、+0xAC=phys 缓冲。
+
+**SDMA 缓冲窗口校验（轮2 根因 0xA，反汇编实锤）：**
+- 引擎 0x863c259e 序言：unit!=0 时调 `0x866c1bf4(param[0])`；失败→重试一次→仍失败→`0x863c261c: movs r0,#0xA` 直接返回不碰卡。轮2 实测 MK2/MK4=0xA 根因=缓冲 0x86371000 带 bit31。
+- 0x866c1bf4 → f1=0x866808c6(r1=1,r3=3)/f2=0x866808b6(r1=1,r3=2) → 共同查找 0x86680838(r0=buf,r1,r2=out,r3)；窗口表字面量 @0x866808D8 → **0x06FF11B0**（==物理 0x86FF11B0，4×16B）：
+  - entry0: size=0x40000000 low=0x0 f12=**0x80000000** → [0x0..0x3FFFFFFF]
+  - entry1: size=0x40000000 low=0x40000000 f12=**0xC0000000** → [0x40000000..0x7FFFFFFF]
+  - entry2/3 未启用；**合法 SDMA 缓冲 = bit31 必须为 0**；驱动内部 f12 转换到物理再 DMA。
+- 相机自身驱动缓冲即位清除形式（card_info[+4]=0x07735000、[+8]=0x076f5000 → 物理 0x87735000/0x876F5000 postboot RAM）。
+- v4 修复：所有 sd_read 的 buf 传位清除形式（SEC/CLU/OUT=0x06371000/0x06372000/0x06382000）；CPU 读写沿用物理（镜像双向已证）；**最终跳转保持物理 0x86382001**。
+- ioctl cmd8 正常模式也 0xA（MK2=0x600D000A）：疑为分发器 state 门（m==2 仅放行 {0,2,4,5,0xf,0x12,0x13,0x1f,0x20,0x21}）；**不挡主线**，轮3 判据看 MK4/MK5/MK6。
+
+## 5. Payload 工程链（已验证的构建方法与坑）
+
+- 工具链：`/usr/bin/arm-none-eabi-gcc`，flags：`-mcpu=cortex-a7 -mthumb -O2 -nostdlib -ffreestanding -fno-builtin -fno-stack-protector -T <script>.ld -Wl,-e,_start` + `objcopy -O binary`。
+- **坑1（两次踩中）：GCC -O2 会重排函数**——`_start` 必须钉死在入口：`__attribute__((naked, section(".text.entry")))` + 链接脚本把 `.text.entry` 放首位（`payloads/fat_load.ld`、`payloads/sfx.ld` 模板）。
+- 坑2：naked 入口 asm 里 `bl body` 不可见 → **body 必须全局符号**（static 会被当死代码删除/内联失败）。
+- 入口桩（保 caller-saved 寄存器 + 8 字节栈对齐）：`push {r0,r1,r2,r3,ip,lr}; bl body; pop {r0,r1,r2,r3,ip,pc}`（24B）。
+- 固件函数直调：phys|1（Thumb bit），恒等映射已证。
+- 产物平铺 binary 须核对 `.rodata` 紧跟 `.text`（objdump -h）。
+
+### 已构建产物（全部反汇编逐条核对）
+
+| 文件 | 大小 | 说明 |
+|---|---|---|
+| `output/probe_combo.bin` | **300B**（v3，sha 1d3d69bc…） | MK0-11：存活/ctx(扫描)/ioctl ret/扇区大小/SDD_Read ret/LBA0 首 u32/55AA 标志/u32@0x1FC/**TTBR0/TTBCR/DACR/全局原始值**；错误 E101/E103 |
+| `output/fat_load.bin` | 987B | FAT32 全链：MBR/VBR→根目录找 `LUMIX.BIN`→载入 0x86382000→跳转；state B1B1/B2B2/B0B0，错误 E001-E008 |
+| `output/LUMIX.BIN` | 28B | demo 用户二进制（写 0x5A5A5A5A@0x8F3000A0、0x1234ABCD@0x8F3000A4） |
+| `output/LUMIX_SFX.BIN` | 46148B | 音效替换用户二进制（合成 0.5s 铃声→对焦音），上卡改名 LUMIX.BIN |
+| 测试卡镜像 | `output/emu/img_*.bin` ×12 | golden=可直接 dd 的已知好卡；含 frag/exact_fit/badbpb 等边界变体 |
+
+**用户二进制契约**：链接 0x86382000、≤184KiB、普通 C 函数 `bx lr` 返回、可破坏 r0-r3（入口桩恢复）；可用整个 256KB 洞做缓冲；大二进制改用 scratch 0x8F000000（8MB，XN=0）。
+
+## 6. 作废/修正声明（以本文档为准）
+
+1. ~~"virtual = phys − 0x80000000"~~ —— **误解**。bit31 硬件镜像 + 平铺恒等页表 → virtual==physical 处处成立（§1/§2）。
+2. ~~"scratch 可能 XN 不可执行"~~ —— XN=0 处处，scratch 可执行（§1）。
+3. ~~SD_EXECUTION.md 旧 ABI "(ctx, offset_ptr, buffer, count)"~~ —— **全错**，正确 ABI 见 §4（引擎 0x863c259e + 前端 0x863c2ce6 + 轮1 行为三重验证）。
+4. ~~"双映射 = MMU 别名"~~ —— 实为硬件镜像（§2）。
+5. ~~ctx 固定 = 0x88AB07A4~~ —— 仅服务模式成立；正常模式需扫描获取（§4）。
+
+## 7. 音效表（已实证）
+
+- 表物理地址 **0x86E35100**，28 项 × 32B：`+0`=id、`+4`=采样地址、`+0x14`=PCM 字节数、`+0x18`=配置指针。
+- **播放时实时读表 → 改 RAM 表项立即生效**（不改固件的声音自定义已实证）。
+- ID1=半按对焦音（实测）；ID20≠快门；快门在表内（28 项全改同 PCM 则全变）。
+- 采样格式：44100Hz 单声道 s16le；+0x14 写字节数（=点数×2）。
+
+## 8. 固件/key 相关实证（2026-11-24）
+
+- **🔑 V29 容器 AES key 已恢复（终判，2026-11-24，三次独立全量验证）**：key = 服务模式槽 0x88AB4E88 live 值 `194364775255595d04e48de2b15e5c2c`，配 **5 轮 AES**；41 个加密条目 CBC 解密 SHA **41/41 全 PASS** + 全容器解密 47/47 复验，明文全部落地 `output/decrypted/`（含首次可见的官方 loader1/2、V29 program/rootfs/zimage）。槽 98/A8 对 V29 零覆盖（另有用途）。0x88AB4E00 区为 ThreadX 全局信息区（双 magic C48BC30A/版本串/指针表/base64 token，与 key 槽共存不冲突）。教训：旧"269 候选×41 零命中→槽理论终结"系 10 轮 AES 误验——**AES 验证必须 rounds∈{5,10} 双试**（§0.1.x）。路线 12（控制性更新抓 key）已取消。
+- **0x82300000 dump（1MiB）= Linux 守护进程堆**（wpa_supplicant/WPASL、lvdp、psm 片段、cifs），**不是**复位后更新器——该阶段仅存在于更新重启窗口。
+- flash 存明文（**NAND 直读实证**，见 §0）：解密只发生在更新器 RAM。
+- 相机健康基线：body 0x0290、签名开关 0x8631801A=0、hook 可 restore、**全程零 flash 写入**。
+
+## 9. 下一步（按优先级）
+
+1. **fat_load v6 轮3**（等用户换/格式化 FAT32 卡）：push output/fat_load.bin（v6，1087B，sha 30b61d4d…）→ 仪式 → `s5_read_markers.py`；**判定 state=B0B0、result=0、size=28、+0xA0=0x5A5A5A5A、+0xA4=0x1234ABCD → 侧载闭环**。
+2. 若 E002 再现：mark[2](+0x48)=4 分区类型字节打包、mark[3](+0x4C)=entry0 LBA（v6 自诊断）→ 直接判明卡布局；exFAT/FAT16/GPT 均不支持，卡必须 FAT32（MBR 类型 0x0B/0x0C 或无 MBR 的 VBR 直启）。
+3. 用户卡疑似 exFAT（64GB+ 默认）；照片卡勿格式化——用备用卡 dd `output/emu/img_golden.bin` 或格 FAT32 后拷 `output/LUMIX.BIN`。
+4. 文档例行更新：每轮实测后回写本文件；新验证事实优先入本文件。
+
+### 附：fat_load 实测存档（轮1/轮2/轮3，2026-11-24）
+
+- 轮1（v4 1007B）：**E001**=fat_load 未移植 ctx 扫描（正常模式全局槽存 card_info 而非 ctx）→ SDD_Read 拒绝。低级失误：probe 修了 fat_load 忘了。
+- 轮2（v5 1043B）：ctx 扫描实证生效（G_CTX=0x88AB07A4，与 probe 同逻辑）→ **E002=卡上无 FAT32 分区**（MBR 无 0x0B/0x0C）。sector0 读取本身成功（E001 消失）。
+- v6：E002 路径加自诊断（分区类型包+entry0 LBA 入标记区）；`s5_read_markers.py` 中 size/first 槽在 E002 语境下即诊断值。
+- 轮3（v6 1087B）：**E002 + 自诊断命中：mark[2]=0x00000007 → 单分区类型 0x07 = exFAT；mark[3]=0x8000 → entry0 LBA 32768（16MiB 偏移，典型 SD 布局）**。卡身份一击判明=exFAT（64GB+ 默认格式）。v6 诊断字段真机验证有效；ctx 扫描两轮连续正常（G_CTX=0x88AB07A4）。
+- **结论：卡内仍是 exFAT**（用户未换/未格）→ 等用户放 FAT32 卡进相机后重走仪式即可闭环；hook+payload 若跨卡交换仍存活则免重推，否则服务模式重推 v6（1087B，sha 30b61d4d…级）。
+
+---
+
+## 10. 历史快照吸收（2026-11-24 清理：Lumix_Tool 旧交接/状态快照已删除）
+
+> 来源：`repos/Lumix_Tool/{HANDOFF.md, HANDOFF_LATEST.md, docs/NIGHT_HANDOFF.md, notes/STATUS.md}`（2026-11-19..23 时期快照，正文已被根 `notes/` 主文档体系取代；以下仅保留独有已验证事实）。
+
+- **菜单更新行为（2026-11-19 实测）**：① 目录字段可改（storage 目标 0x01240000→0x016C0000+重算 CRC）→ 更新流程照常跑完，预检不校验目录内容；② 版本门=头 0x1C：0x0291→「开始更新？」、0x0290→「已安装」；刷完机身版本不变且「固件更新」菜单仍可用（可反复刷，每次抬一格）；③ 「固件更新」菜单项仅开机约 10 秒内可点，之后变灰（对照组 P0 官方内容+CRC 正确同样变灰 → 非 CRC 原因）。
+- **loader3 静态排除**：无 SD/MMC/FAT/UART 引用 → SD 启动不在 loader3；flash 不 CPU 映射（多窗口试探=擦除态/非 loader3）。
+- **降级/恢复程序**：服务模式把版本字段写 0x0200（0x863B0000/0x863B0002/0x863181E2/0x863181E4）+ 0x8631801A=1 → 热重启 → 刷官方包（`tools/recover.py --apply` 一键）。
+- **更新流程全局结构**：G=0x0C11DA38 / S=0x0C2110A4（S+0x334=模式）；postboot5 内更新 worker 0x87F4D32E。
+- **SD 驱动补充**：上层包装 0x863CA4C0（先确保 SD 打开再转发 SDD_Read）；SD 打开状态 @0x88AB0774+0x28=1、+0x30=0x08AF57C8（card_info：CID/CSD，+0x0C=扇区大小）；SDD_Ioctl cmd=0x08 只读查扇区大小。
+- **OSD**：静态覆盖会被 UI 重绘冲掉 → 持久覆盖需挂钩重绘/vblank 回调。
+- **待复验观察**：0x86370000 写入代码拔电池后仍在（0x8F 区被重置 0x55）——若可复现说明该区可能持久。
+- （历史注）2026-11-20 社区情报即提示「AES-128-CBC 5 轮」，曾被 DECRYPTION_WORKLOG §4.7 错判为「标准 10/12/14 轮」，2026-11-24 终判翻回（§0.1）。

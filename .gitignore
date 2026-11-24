@@ -1,0 +1,52 @@
+# ================= S5 逆向工作区 =================
+# 原则：入库 = 我们产出的源码/脚本/文档/小型分析文本
+#       忽略 = 构建产物、大体积取证语料、专有固件内容、外部克隆
+
+# --- 大型取证语料与构建输出（可重建 / 不可分发）---
+output/
+official_firmware/
+
+# --- 从固件与 RAM 提取的专有二进制（脚本可重生成）---
+analysis/g100_sections/
+analysis/g100_rootfs1/
+analysis/g100_rootfs2/
+analysis/s5_rootfs1_ram/
+analysis/s5_rootfs2_ram/
+analysis/k32/
+analysis/program_keystream.bin
+
+# --- 外部克隆仓库（各自有独立 git 与 remote，防嵌套 gitlink）---
+# lumix-firmware-research: https://github.com/flickering-star/lumix-firmware-research
+# doomgeneric:             https://github.com/ozkl/doomgeneric
+# Lumix_Tool (fat_load 等源码归宿): https://github.com/USER-HFC/Lumix_Tool
+notes/repos/
+
+# --- vendored Python 库（56M，pip 可装 unicorn==2.1.4）---
+.pylib/
+
+# --- 个人文件（微信截图等，不入库）---
+third_part_information/
+
+# --- payload 构建产物（源码 .S/.c/build.sh 入库，产物可重建）---
+payloads/**/*.bin
+payloads/**/*.elf
+
+# --- Python ---
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# --- 编译中间产物 ---
+*.o
+*.so
+*.d
+
+# --- 编辑器 / 系统 ---
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.idea/
+.vscode/

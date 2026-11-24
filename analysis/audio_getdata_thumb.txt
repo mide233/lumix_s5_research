@@ -1,0 +1,5 @@
+00bb4500: 0000       movs     r0, r0
+00bb4502: 0000       movs     r0, r0
+00bb4504: 0000       movs     r0, r0
+00bb4506: 0100       movs     r1, r0
+00bb4508: 0000       movs     r0, r0
