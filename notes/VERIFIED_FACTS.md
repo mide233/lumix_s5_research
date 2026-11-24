@@ -125,9 +125,11 @@ r3 = start_lba     （SDHC 卡地址=扇区单位）
 | 文件 | 大小 | 说明 |
 |---|---|---|
 | `output/probe_combo.bin` | **300B**（v3，sha 1d3d69bc…） | MK0-11：存活/ctx(扫描)/ioctl ret/扇区大小/SDD_Read ret/LBA0 首 u32/55AA 标志/u32@0x1FC/**TTBR0/TTBCR/DACR/全局原始值**；错误 E101/E103 |
-| `output/fat_load.bin` | 987B | FAT32 全链：MBR/VBR→根目录找 `LUMIX.BIN`→载入 0x86382000→跳转；state B1B1/B2B2/B0B0，错误 E001-E008 |
+| `output/fat_load.bin` | 987B | **旧 FAT32-only 加载器**（历史存档，已被 exfat_load 取代）；MBR/VBR→根目录找 `LUMIX.BIN`→载入 0x86382000→跳转；state B1B1/B2B2/B0B0，错误 E001-E008 |
+| **`payloads/exfat_load.bin`** | **1518B** | **exFAT-only 加载器（当前主线）**：MBR/superfloppy→VBR→根目录找 `LUMIX.BIN`→载入 0x86382000→跳转；128 KiB 簇/跨扇区目录项/FAT 链+NoFatChain；E001-E009 |
+| **`payloads/exfat_load_sfx.bin`** | **1522B** | 同上，目标名 `LUMIX_SFX.BIN`（配合 sfx_patch 音效替换） |
 | `output/LUMIX.BIN` | 28B | demo 用户二进制（写 0x5A5A5A5A@0x8F3000A0、0x1234ABCD@0x8F3000A4） |
-| `output/LUMIX_SFX.BIN` | 46148B | 音效替换用户二进制（合成 0.5s 铃声→对焦音），上卡改名 LUMIX.BIN |
+| `output/LUMIX_SFX.BIN` | 46148B | 音效替换用户二进制（合成 0.5s 铃声→对焦音）；exFAT 轮直接用 `exfat_load_sfx.bin` 载入，**不再改名** |
 | 测试卡镜像 | `output/emu/img_*.bin` ×12 | golden=可直接 dd 的已知好卡；含 frag/exact_fit/badbpb 等边界变体 |
 
 **用户二进制契约**：链接 0x86382000、≤184KiB、普通 C 函数 `bx lr` 返回、可破坏 r0-r3（入口桩恢复）；可用整个 256KB 洞做缓冲；大二进制改用 scratch 0x8F000000（8MB，XN=0）。
@@ -156,18 +158,20 @@ r3 = start_lba     （SDHC 卡地址=扇区单位）
 
 ## 9. 下一步（按优先级）
 
-1. **fat_load v6 轮3**（等用户换/格式化 FAT32 卡）：push output/fat_load.bin（v6，1087B，sha 30b61d4d…）→ 仪式 → `s5_read_markers.py`；**判定 state=B0B0、result=0、size=28、+0xA0=0x5A5A5A5A、+0xA4=0x1234ABCD → 侧载闭环**。
-2. 若 E002 再现：mark[2](+0x48)=4 分区类型字节打包、mark[3](+0x4C)=entry0 LBA（v6 自诊断）→ 直接判明卡布局；exFAT/FAT16/GPT 均不支持，卡必须 FAT32（MBR 类型 0x0B/0x0C 或无 MBR 的 VBR 直启）。
-3. 用户卡疑似 exFAT（64GB+ 默认）；照片卡勿格式化——用备用卡 dd `output/emu/img_golden.bin` 或格 FAT32 后拷 `output/LUMIX.BIN`。
+1. **exFAT 侧载闭环轮**（等用户任意 exFAT 卡，无需 FAT32）：push `payloads/exfat_load.bin` → 仪式 → `s5_read_markers.py`；**判定 state=B0B0、result=0、size=28、+0xA0=0x5A5A5A5A、+0xA4=0x1234ABCD → 侧载闭环**。
+2. 若 E002：09 版 exfat_load 会尝试 superfloppy + 4 个 MBR 分区（按 `"EXFAT   "` FSName 判别，不依赖 0x07 类型）；mark[2]/mark[3] 仍保留 MBR 诊断（类型打包/entry0 LBA）。
+3. 用户卡本来就是 exFAT（64GB+ 默认；旧 FAT32 时代轮3 已证 0x07/LBA 32768）——现在**直接可用**，照片卡无需格式化；用备用卡更稳。
 4. 文档例行更新：每轮实测后回写本文件；新验证事实优先入本文件。
 
 ### 附：fat_load 实测存档（轮1/轮2/轮3，2026-11-24）
+
+> 历史存档：以下为 FAT32-only 时代记录。2026-11-24 起侧载改 exFAT-only（见 `RE_EXFAT.md`），轮3 的“卡是 exFAT”结论正是改造依据。
 
 - 轮1（v4 1007B）：**E001**=fat_load 未移植 ctx 扫描（正常模式全局槽存 card_info 而非 ctx）→ SDD_Read 拒绝。低级失误：probe 修了 fat_load 忘了。
 - 轮2（v5 1043B）：ctx 扫描实证生效（G_CTX=0x88AB07A4，与 probe 同逻辑）→ **E002=卡上无 FAT32 分区**（MBR 无 0x0B/0x0C）。sector0 读取本身成功（E001 消失）。
 - v6：E002 路径加自诊断（分区类型包+entry0 LBA 入标记区）；`s5_read_markers.py` 中 size/first 槽在 E002 语境下即诊断值。
 - 轮3（v6 1087B）：**E002 + 自诊断命中：mark[2]=0x00000007 → 单分区类型 0x07 = exFAT；mark[3]=0x8000 → entry0 LBA 32768（16MiB 偏移，典型 SD 布局）**。卡身份一击判明=exFAT（64GB+ 默认格式）。v6 诊断字段真机验证有效；ctx 扫描两轮连续正常（G_CTX=0x88AB07A4）。
-- **结论：卡内仍是 exFAT**（用户未换/未格）→ 等用户放 FAT32 卡进相机后重走仪式即可闭环；hook+payload 若跨卡交换仍存活则免重推，否则服务模式重推 v6（1087B，sha 30b61d4d…级）。
+- **结论：卡内是 exFAT**——旧 FAT32-only 加载器因此 E002；2026-11-24 已改为 exFAT-only（`RE_EXFAT.md`，固件原生 exFAT 驱动实证 + `exfat_load.c` Unicorn 6 用例 PASS）→ 等用户把该卡放回相机重走 v3.0 仪式即可闭环。
 
 ---
 

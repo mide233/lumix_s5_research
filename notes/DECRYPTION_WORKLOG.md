@@ -335,7 +335,7 @@ vtable 方法（类型 2）：
 
 key/解密线已收官（§5.1）；按优先级：
 
-1. **SD 侧载闭环轮**（主线，等用户 FAT32 卡）：fat_load v6 + LUMIX.BIN，仪式与判定见 `repos/Lumix_Tool/docs/SD_TEST_RUNBOOK.md` v2.1；E002 已证机内卡为 exFAT。
+1. **SD 侧载闭环轮**（主线，等用户任意 exFAT 卡，无需 FAT32）：exfat_load.bin（1518B）+ LUMIX.BIN，仪式与判定见 `repos/Lumix_Tool/docs/SD_TEST_RUNBOOK.md` v3.0；卡本就是 exFAT（旧轮3 E002 已证），故不再要求改卡。
 2. **psm 联网轮**（P1，需用户）：正常模式 + Wi-Fi/LAN IP，先只读 getinfo/getstate；离线资料已备（`analysis/psm_type_table.json` 238 项 + getinfo 子类型字符串簇 VA 0x6ea40..0x6ebb0 引用机制未解）；解密后的 rootfs1/2/zimage（output/decrypted/）可交叉验证 psm/cam.fcgi。
 3. （可选）解密产物深挖：官方 V29 vs 装机版 diff（program/rootfs/loader2）；B@0x3B0000 与 flash 0x200000..0x620000 补 dump（低优先）。
 
@@ -370,7 +370,7 @@ key/解密线已收官（§5.1）；按优先级：
 - `tools/s5svc_linux.py`：Lumix_Tool 的 Linux 适配层。
 - `tools/s5_status.py`：只读状态。
 - `tools/s5_5round_scan.py`：**5/10 轮 AES key 扫描（key 破案工具，slot88 命中）**。
-- `tools/s5_read_markers.py`：fat_load 标记读取（侧载轮判定）。
+- `tools/s5_read_markers.py`：侧载标记读取（fat_load / exfat_load 通用）。
 
 ### 关键地址速查
 

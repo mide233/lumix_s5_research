@@ -11,7 +11,7 @@
 
 - **MMU/DOOM 空间问题已终结**：L1 页表实测=全 4GB 平铺恒等、XN=0 处处 → scratch 0x8F000000..0x8F800000（8MB）可写可执行=大二进制空间。详见 `VERIFIED_FACTS.md` §1。
 - **硬件镜像实证**：PA bit31 被忽略，0x0/0x8 段同一 RAM；virtual==physical 处处成立（§2）。
-- **路线 7（服务 USB + focus hook）升级为侧载主平台**：probe v3 已构建（300B，含 ctx 扫描修复 + TTBR0 直读），只差用户实测轮2；PASS 后 fat_load 即侧载闭环。
+- **路线 7（服务 USB + focus hook）升级为侧载主平台**：probe v3 已构建（300B，含 ctx 扫描修复 + TTBR0 直读），只差用户实测轮2；PASS 后 exfat_load 即侧载闭环（exFAT-only，见 `RE_EXFAT.md`）。
 - **🔑 AES key 已恢复（终判翻案）**：槽 88 服务模式 live 值 `194364775255595d04e48de2b15e5c2c` + **5 轮 AES** → V29 全 41 加密条目解密全 PASS（旧“槽值非 key”系 10 轮 AES 误验）；全容器明文已落地 `output/decrypted/`。
 - **0x82300000 dump = Linux 守护进程堆**（wpa_supplicant/lvdp/psm 片段），非更新器阶段。
 - **新增路线 11（flash dump via payload）**：flash 存明文（subagent 静态结论）→ 逆向 program 内 flash 读驱动 ABI、写只读 dump payload → 一锤定音拿复位后更新器镜像与 key 来源。离线任务。
