@@ -67,6 +67,23 @@
  * loader3 reads [0x6ff8] as a pointer and then [ptr + 4] as the counter,
  * so the table is programmed with (counter_base - 4). */
 #define PVC03V_TICK_BASE       0x7F02F000ULL
+/* 32 MiB backing store for the NAND part.  The boot chain addresses it
+ * through the controller at 0x70021000; the RAM itself is mapped at
+ * 0x30000000 so it can be filled with -device loader or PVC03V_FLASH. */
+#define PVC03V_NAND_FLASH_BASE 0x30000000ULL
+#define PVC03V_NAND_FLASH_SIZE (32 * MiB)
+#define PVC03V_NAND_PAGE_SIZE  2112
+/* Boot window switch (loader1 writes 0x102, loader2 writes 0x104). */
+#define PVC03V_BOOTWIN_BASE    0x7C148000ULL
+/* loader2's DDR handshake register. */
+#define PVC03V_DDR_HANDSHAKE   0x7C015210ULL
+/* DDR PHY register block touched by the loader2 body. */
+#define PVC03V_DDR_PHY_BASE    0x7C3C0000ULL
+#define PVC03V_DDR_PHY_SIZE    0x10000
+/* loader2 body is linked at 0x7B100000, DDR offset 0x0B000000. */
+#define PVC03V_DRAM_LOW_BASE   0x7B100000ULL
+#define PVC03V_DRAM_LOW_SIZE   (2 * MiB)
+#define PVC03V_DRAM_LOW_OFFSET 0x0B000000ULL
 /* SP804 is private to hw/timer/arm_timer.c (no public header). */
 #define TYPE_SP804 "sp804"
 
@@ -91,10 +108,35 @@ typedef struct PVC03VState {
     MemoryRegion low_ram;
     MemoryRegion low_alias;
     MemoryRegion sram;
+    MemoryRegion sram_window;
     MemoryRegion sysctl;
+    MemoryRegion sysctl_ddr;
+    MemoryRegion bootwin;
+    MemoryRegion dram_low;
     MemoryRegion periph;
     MemoryRegion nand;
+    MemoryRegion nand_flash;
     uint8_t nand_regs[0x1000];
+    uint32_t nand_addr;
+    uint32_t nand_page;
+    uint32_t nand_block;
+    uint32_t nand_pos;
+    /* NAND read pipeline: loader1 issues commands for several 512-byte
+     * blocks before draining the data port, so the controller behaves
+     * like a command FIFO whose entries are consumed in issue order. */
+    uint32_t nand_fifo[64];
+    uint32_t nand_fifo_head;
+    uint32_t nand_fifo_tail;
+    uint32_t nand_fifo_count;
+    uint32_t nand_blk_off;
+    uint32_t nand_blk_pos;
+    bool nand_blk_active;
+    bool nand_meta_active;
+    uint32_t nand_meta_pos;
+    uint32_t bootwin_code;
+    uint32_t ddr_handshake;
+    MemoryRegion ddr_phy;
+    uint32_t ddr_phy_regs[PVC03V_DDR_PHY_SIZE / 4];
     MemoryRegion tick;
     MemoryRegion fwuart;
     uint32_t fwuart_regs[PVC03V_FWUART_COUNT][0x20];
@@ -102,6 +144,7 @@ typedef struct PVC03VState {
     uint8_t fwuart_rx_head[PVC03V_FWUART_COUNT];
     uint8_t fwuart_rx_tail[PVC03V_FWUART_COUNT];
     bool kernel_loaded;
+    bool boot_loader1;
 } PVC03VState;
 
 #define TYPE_PVC03V_MACHINE "pvc03v-machine"
@@ -220,6 +263,44 @@ static const MemoryRegionOps pvc03v_fwuart_ops = {
  * ones after reset); a real page stream can be added once the probe path
  * reaches it.
  */
+static uint32_t pvc03v_nand_block_offset(uint32_t block)
+{
+    static const uint32_t off[4] = { 0, 534, 1060, 1586 };
+    return block < 4 ? off[block] : PVC03V_NAND_PAGE_SIZE;
+}
+
+/* The loader issues all block commands for one batch first and only then
+ * drains the 512-byte blocks, so the controller has to deliver blocks in
+ * command order: a small FIFO of block offsets. */
+static void pvc03v_nand_fifo_clear(PVC03VState *s)
+{
+    s->nand_fifo_head = 0;
+    s->nand_fifo_tail = 0;
+    s->nand_fifo_count = 0;
+    s->nand_blk_active = false;
+    s->nand_meta_active = false;
+    s->nand_meta_pos = 0;
+    s->nand_blk_pos = 0;
+}
+
+static void pvc03v_nand_fifo_push(PVC03VState *s, uint32_t off)
+{
+    if (s->nand_fifo_count >= 64) {
+        return;
+    }
+    s->nand_fifo[s->nand_fifo_tail] = off;
+    s->nand_fifo_tail = (s->nand_fifo_tail + 1) % 64;
+    s->nand_fifo_count++;
+}
+
+static void pvc03v_nand_end_block(PVC03VState *s)
+{
+    s->nand_blk_active = false;
+    s->nand_meta_active = false;
+    s->nand_meta_pos = 0;
+    s->nand_blk_pos = 0;
+}
+
 static uint64_t pvc03v_nand_read(void *opaque, hwaddr offset, unsigned size)
 {
     PVC03VState *s = opaque;
@@ -229,6 +310,52 @@ static uint64_t pvc03v_nand_read(void *opaque, hwaddr offset, unsigned size)
     if (offset + size > 0x1000) {
         return 0;
     }
+
+    /* The data port streams 512-byte blocks in command order.  Page-start
+     * blocks are followed by their spare area, where byte 0 is the 0xC9
+     * magic checked by the loader. */
+    if ((offset == 0x1c || offset == 0x1d) && s->boot_loader1) {
+        uint8_t *flash = memory_region_get_ram_ptr(&s->nand_flash);
+
+        for (i = 0; i < size; i++) {
+            uint8_t b = 0xff;
+            if (!s->nand_blk_active) {
+                if (s->nand_fifo_count == 0) {
+                    v |= (uint32_t)b << (8 * i);
+                    continue;
+                }
+                s->nand_blk_off = s->nand_fifo[s->nand_fifo_head];
+                s->nand_fifo_head = (s->nand_fifo_head + 1) % 64;
+                s->nand_fifo_count--;
+                s->nand_blk_pos = 0;
+                s->nand_meta_active = false;
+                s->nand_meta_pos = 0;
+                s->nand_blk_active = true;
+            }
+            if (s->nand_meta_active) {
+                uint32_t p = s->nand_blk_off + 512 + s->nand_meta_pos;
+                if (p < PVC03V_NAND_FLASH_SIZE) {
+                    b = flash[p];
+                }
+                s->nand_meta_pos++;
+                if (s->nand_meta_pos >= 8) {
+                    pvc03v_nand_end_block(s);
+                }
+            } else {
+                if (s->nand_blk_off + s->nand_blk_pos < PVC03V_NAND_FLASH_SIZE) {
+                    b = flash[s->nand_blk_off + s->nand_blk_pos];
+                }
+                s->nand_blk_pos++;
+                if (s->nand_blk_pos >= 512) {
+                    s->nand_meta_active = true;
+                    s->nand_meta_pos = 0;
+                }
+            }
+            v |= (uint32_t)b << (8 * i);
+        }
+        return v;
+    }
+
     for (i = 0; i < size; i++) {
         hwaddr a = offset + i;
         uint8_t b;
@@ -243,7 +370,7 @@ static uint64_t pvc03v_nand_read(void *opaque, hwaddr offset, unsigned size)
             b = 0;
             break;
         case 0x22:
-            b = 5;              /* R/B#: ready + bit2 */
+            b = 0x0f;           /* R/B#: ready + all status bits */
             break;
         case 0x23:
             b = 0;
@@ -276,6 +403,59 @@ static void pvc03v_nand_write(void *opaque, hwaddr offset,
     if (offset + size > 0x1000) {
         return;
     }
+
+    if (offset == 0x04 || offset == 0x05) {
+        uint32_t cmd = value & 0xffff;
+
+        /* 0x78e | variant (0x30 on channel 1) loads the page whose address
+         * was written to +0x14/+0x16.  0x700 advances to the next 512-byte
+         * block inside the same page. */
+        if ((cmd & 0x78e) == 0x78e) {
+            uint32_t page = s->nand_addr & ~0x40u;
+            uint32_t prev_page = s->nand_page;
+            bool sequential = page == prev_page + 1;
+            /* The firmware learns an address "extra" byte from the spare
+             * area (0x40 on this unit) and ORs it into +0x14.  It is a
+             * plane/read-mode flag, not part of the page index in our
+             * linear flash image. */
+            pvc03v_nand_end_block(s);
+            if (!sequential) {
+                pvc03v_nand_fifo_clear(s);
+            }
+            s->nand_page = page;
+            s->nand_block = 0;
+            pvc03v_nand_fifo_push(s, page * PVC03V_NAND_PAGE_SIZE +
+                                     pvc03v_nand_block_offset(0));
+        } else if (cmd == 0x700) {
+            uint32_t off;
+            pvc03v_nand_end_block(s);
+            if (s->nand_block < 3) {
+                s->nand_block++;
+            }
+            off = s->nand_page * PVC03V_NAND_PAGE_SIZE +
+                  pvc03v_nand_block_offset(s->nand_block);
+            pvc03v_nand_fifo_push(s, off);
+        }
+        return;
+    }
+
+    if (offset == 0x14 || offset == 0x15) {
+        if (size == 1) {
+            unsigned shift = (offset - 0x14) * 8;
+            s->nand_addr = (s->nand_addr & ~(0xffu << shift)) |
+                           ((value & 0xff) << shift);
+        } else {
+            s->nand_addr = (s->nand_addr & 0xffff0000u) |
+                           (value & 0xffff);
+        }
+        return;
+    }
+    if (offset == 0x16) {
+        s->nand_addr = (s->nand_addr & 0xffffu) |
+                       ((value & 0xff) << 16);
+        return;
+    }
+
     for (i = 0; i < size; i++) {
         hwaddr a = offset + i;
         if (a == 0x04 || a == 0x05) {
@@ -292,6 +472,101 @@ static const MemoryRegionOps pvc03v_nand_ops = {
     .valid = { .min_access_size = 1, .max_access_size = 4 },
 };
 
+/* Boot window selector: loader1 writes 0x102 to map the low VA window onto
+ * SRAM+0x28000 (loader2 header), loader2 writes 0x104 to map it back to the
+ * low RAM buffer that receives image3. */
+static uint64_t pvc03v_bootwin_read(void *opaque, hwaddr offset, unsigned size)
+{
+    PVC03VState *s = opaque;
+    return s->bootwin_code;
+}
+
+static void pvc03v_bootwin_write(void *opaque, hwaddr offset,
+                                 uint64_t value, unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint32_t code = value & 0xfff;
+
+    if (code == 0x102) {
+        memory_region_set_enabled(&s->sram_window, true);
+        memory_region_set_enabled(&s->low_ram, false);
+        s->bootwin_code = 0x102;
+    } else if (code == 0x104) {
+        memory_region_set_enabled(&s->sram_window, false);
+        memory_region_set_enabled(&s->low_ram, true);
+        s->bootwin_code = 0x104;
+    }
+}
+
+static const MemoryRegionOps pvc03v_bootwin_ops = {
+    .read = pvc03v_bootwin_read,
+    .write = pvc03v_bootwin_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+/* DDR init handshake at 0x7c015210: loader2 writes 0x101100ef to
+ * 0x7c015010, then spins until the low byte reads back 0xef and later
+ * waits for bit 7.  The register is read-only from the firmware's point
+ * of view, so report success unconditionally. */
+static uint64_t pvc03v_ddr_read(void *opaque, hwaddr offset, unsigned size)
+{
+    return 0xef;
+}
+
+static void pvc03v_ddr_write(void *opaque, hwaddr offset,
+                             uint64_t value, unsigned size)
+{
+    PVC03VState *s = opaque;
+    if ((value & 0xffff) == 0x00ef || (value & 0xff) == 0xef) {
+        s->ddr_handshake = 0xef;
+    } else {
+        s->ddr_handshake = value & 0xffffffffu;
+    }
+}
+
+static const MemoryRegionOps pvc03v_ddr_ops = {
+    .read = pvc03v_ddr_read,
+    .write = pvc03v_ddr_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+/* DDR PHY window used by the loader2 body.  The body writes PHY
+ * configuration words and then polls bit 3 of offset 0x170 until the
+ * PHY reports ready.  A small register file with a permanently-ready
+ * status bit is enough for bring-up. */
+static void pvc03v_ddr_phy_write(void *opaque, hwaddr offset,
+                                 uint64_t value, unsigned size)
+{
+    PVC03VState *s = opaque;
+
+    if (offset + size <= PVC03V_DDR_PHY_SIZE) {
+        s->ddr_phy_regs[offset >> 2] = value;
+    }
+}
+
+static uint64_t pvc03v_ddr_phy_read_status(void *opaque, hwaddr offset,
+                                           unsigned size)
+{
+    PVC03VState *s = opaque;
+
+    if (offset == 0x170) {
+        return s->ddr_phy_regs[offset >> 2] | 8u;
+    }
+    if (offset >= PVC03V_DDR_PHY_SIZE) {
+        return 0;
+    }
+    return s->ddr_phy_regs[offset >> 2];
+}
+
+static const MemoryRegionOps pvc03v_ddr_phy_ops = {
+    .read = pvc03v_ddr_phy_read_status,
+    .write = pvc03v_ddr_phy_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+};
+
 static void pvc03v_reset(void *opaque)
 {
     PVC03VState *s = opaque;
@@ -304,7 +579,8 @@ static void pvc03v_reset(void *opaque)
         /*
          * Direct loader3 boot shortcut: loader1/loader2 normally leave the
          * per-core "present" bits and the delay-engine table in low RAM.
-         * Seed both so loader3 can run without the full NAND chain.
+         * Seed both so loader3 can run without the full NAND chain.  The
+         * full chain (PVC03V_BOOT=loader1) leaves low RAM untouched.
          */
         uint8_t *low = memory_region_get_ram_ptr(&s->low_ram);
         uint8_t *sram = memory_region_get_ram_ptr(&s->sram);
@@ -312,7 +588,26 @@ static void pvc03v_reset(void *opaque)
         memset(s->nand_regs, 0, sizeof(s->nand_regs));
         s->nand_regs[0x1c] = 0xff;
         s->nand_regs[0x1d] = 0xff;
+        s->nand_addr = 0;
+        s->nand_page = 0;
+        s->nand_block = 0;
+        s->nand_pos = 0;
+        pvc03v_nand_fifo_clear(s);
+        s->nand_fifo_head = 0;
+        s->nand_fifo_tail = 0;
+        s->nand_fifo_count = 0;
+        s->nand_blk_off = 0;
+        s->nand_blk_pos = 0;
+        s->nand_blk_active = false;
+        s->nand_meta_active = false;
+        s->nand_meta_pos = 0;
+        s->bootwin_code = 0;
+        s->ddr_handshake = 0;
+        memset(s->ddr_phy_regs, 0, sizeof(s->ddr_phy_regs));
+        memory_region_set_enabled(&s->sram_window, false);
+        memory_region_set_enabled(&s->low_ram, true);
 
+        if (!s->boot_loader1) {
         *(uint32_t *)(low + 0x6FF8) = (uint32_t)(PVC03V_TICK_BASE - 4);
         *(uint32_t *)(low + 0x6FFC) = (uint32_t)(PVC03V_TICK_BASE - 4);
         *(uint32_t *)(sram + 0x29CF0) = 0x08080808;
@@ -354,6 +649,7 @@ static void pvc03v_reset(void *opaque)
             address_space_write(&address_space_memory, base + 0x2C,
                                 MEMTXATTRS_UNSPECIFIED, &ctrl, sizeof(ctrl));
         }
+        }
 
         for (i = 0; i < s->num_cpus; i++) {
             ARMCPU *cpu = &s->cpus[i];
@@ -364,7 +660,7 @@ static void pvc03v_reset(void *opaque)
             cpu->env.cp15.cpacr_el1 = 0x00F00000;
             cpu->env.vfp.xregs[ARM_VFP_FPEXC] = 0x40000000;
 
-            cc->set_pc(CPU(cpu), PVC03V_RAM_BASE);
+            cc->set_pc(CPU(cpu), s->boot_loader1 ? 0 : PVC03V_RAM_BASE);
         }
     }
 }
@@ -398,6 +694,8 @@ static void pvc03v_init(MachineState *machine)
         exit(1);
     }
     s->num_cpus = machine->smp.cpus;
+    s->boot_loader1 = getenv("PVC03V_BOOT") &&
+                      !strcmp(getenv("PVC03V_BOOT"), "loader1");
 
     /* ---- CPU complex ------------------------------------------------ */
     for (i = 0; i < s->num_cpus; i++) {
@@ -425,6 +723,51 @@ static void pvc03v_init(MachineState *machine)
     memory_region_init_ram(&s->sram, NULL, "pvc03v.sram",
                            PVC03V_SRAM_SIZE, &error_fatal);
     memory_region_add_subregion(sysmem, PVC03V_SRAM_BASE, &s->sram);
+
+    /* Boot window alias: loader1 remaps the low VA window onto
+     * SRAM+0x28000 so it can execute the loader2 header.  It is disabled
+     * until the firmware writes 0x102 to 0x7c148000. */
+    memory_region_init_alias(&s->sram_window, NULL, "pvc03v.sram_window",
+                             &s->sram, 0x28000, 0x18000);
+    memory_region_add_subregion_overlap(sysmem, 0, &s->sram_window, 1);
+    memory_region_set_enabled(&s->sram_window, false);
+
+    /* NAND backing store (physical page layout, 2112 bytes/page). */
+    memory_region_init_ram(&s->nand_flash, NULL, "pvc03v.nand_flash",
+                           PVC03V_NAND_FLASH_SIZE, &error_fatal);
+    memory_region_add_subregion(sysmem, PVC03V_NAND_FLASH_BASE,
+                                &s->nand_flash);
+    if (getenv("PVC03V_FLASH")) {
+        ssize_t n = load_image_targphys(getenv("PVC03V_FLASH"),
+                                        PVC03V_NAND_FLASH_BASE,
+                                        PVC03V_NAND_FLASH_SIZE);
+        if (n < 0) {
+            error_report("pvc03v: could not load NAND image '%s'",
+                         getenv("PVC03V_FLASH"));
+            exit(1);
+        }
+    }
+
+    /* loader2 body executes at 0x7b100000, which is DDR+0x0b000000. */
+    memory_region_init_alias(&s->dram_low, NULL, "pvc03v.dram_low",
+                             machine->ram, PVC03V_DRAM_LOW_OFFSET,
+                             PVC03V_DRAM_LOW_SIZE);
+    memory_region_add_subregion(sysmem, PVC03V_DRAM_LOW_BASE, &s->dram_low);
+
+    memory_region_init_io(&s->sysctl_ddr, NULL, &pvc03v_ddr_ops, s,
+                          "pvc03v.ddr_handshake", 4);
+    memory_region_add_subregion_overlap(sysmem, PVC03V_DDR_HANDSHAKE,
+                                        &s->sysctl_ddr, 1);
+
+    memory_region_init_io(&s->bootwin, NULL, &pvc03v_bootwin_ops, s,
+                          "pvc03v.bootwin", 4);
+    memory_region_add_subregion_overlap(sysmem, PVC03V_BOOTWIN_BASE,
+                                        &s->bootwin, 1);
+
+    memory_region_init_io(&s->ddr_phy, NULL, &pvc03v_ddr_phy_ops, s,
+                          "pvc03v.ddr_phy", PVC03V_DDR_PHY_SIZE);
+    memory_region_add_subregion_overlap(sysmem, PVC03V_DDR_PHY_BASE,
+                                        &s->ddr_phy, 1);
 
     memory_region_init_ram(&s->sysctl, NULL, "pvc03v.sysctl",
                            PVC03V_SYSCTL_SIZE, &error_fatal);
@@ -540,11 +883,12 @@ static void pvc03v_init(MachineState *machine)
 
     /* ---- Kernel / boot image --------------------------------------- */
     if (machine->kernel_filename) {
-        hwaddr entry = PVC03V_RAM_BASE;
+        hwaddr entry = s->boot_loader1 ? 0 : PVC03V_RAM_BASE;
+        hwaddr limit = s->boot_loader1 ? PVC03V_LOW_RAM_SIZE
+                                       : machine->ram_size;
         ssize_t size;
 
-        size = load_image_targphys(machine->kernel_filename, entry,
-                                   machine->ram_size);
+        size = load_image_targphys(machine->kernel_filename, entry, limit);
         if (size < 0) {
             error_report("pvc03v: could not load kernel '%s'",
                          machine->kernel_filename);

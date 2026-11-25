@@ -4,10 +4,11 @@
 > 建立可重复的 QEMU 机器，运行官方 `program.bin`，作为后续自定义固件
 > 测试平台。
 >
-> 当前状态（2026-11-25）：官方 `program.bin` 已能完成初始化并进入
-> RTOS 空闲循环（CPU0/1/2 在 `0x063BE8AA` 的 WFI 循环），私有 UART
-> 输出 69 字节；启动链使用少量 bring-up 补丁（见 §4），完整
-> loader1→loader2→loader3 无补丁链尚未打通。
+> 当前状态（2026-11-25）：官方 loader1→loader2→image3→program 全链已在
+> QEMU `pvc03v` 上跑通；program 完成初始化后 CPU0/1/2 进入 `0x063BE8AA`
+> 的 RTOS WFI 空闲循环，私有 UART 稳定输出 129 字节，CPU3 停在 loader3
+> 的 core3 邮箱等待（`0x384`）。全链使用 3 个 flash bring-up 补丁与
+> program 预载（见 §3/§4），官方镜像文件本身未改。
 
 ---
 
@@ -117,42 +118,48 @@ loader3 建的页表把 VA `0..0x10000000` 恒等映射到 PA（descriptor
 
 ---
 
-## 3. 当前运行结果
+## 3. 当前运行结果（全链，2026-11-25 实测）
 
 ```sh
-./qemu/mk_shims.py
-./qemu/run.sh /tmp/s5.uart
+python3 qemu/mk_flash_full.py
+timeout 30 qemu/run_full.sh /tmp/s5-full.uart
 ```
 
-- UART 输出 69 字节（全部是 3 字节命令 `04 xx yy`）：
-  ```
-  04 68 00 04 4c 40 04 5a ff 04 66 00 04 4a 20 04 58 ff
-  04 39 ff 04 38 00 04 41 ff 04 1b ff 04 89 ff 04 21 ff
-  04 21 ff 04 20 00 04 41 ff 04 35 ff 04 1b ff 04 1a 00
-  04 25 ff 04 27 ff 04 29 ff 04 2b ff 04 1b ff
-  ```
-- CPU0/1/2 最终停在 `0x063BE8AA` 的 RTOS 空闲循环：
-  `bl 0x63C7D76; bl 0x658BA98; dsb; wfi; ...`
-- 30 秒长跑 UART 不再增长，三核保持 idle；无异常上报。
+- 官方 **loader1 → loader2 → image3 → program** 全链已在 `pvc03v` 上跑通。
+- CPU0/1/2 完成 program 初始化，进入 `0x063BE8AA` 的 RTOS idle WFI 循环。
+- CPU3 停在 loader3 的 core3 邮箱等待循环 `0x384`（等待 `0x80128000`，
+  预留给 Linux/第 4 核），本阶段不启动。
+- 私有 UART 稳定输出 **129 字节** 的 `04 xx yy` 命令序列（loader 命令 +
+  program 初始化），无 ASCII 控制台。
+- 30 秒长跑：UART 不增长、无 UDEF / Data Abort / Prefetch Abort，
+  NAND 最后读取 image3 的 page 45..50。
+- `program.bin` 由 QEMU 预载到物理 `0x86280000`（见 §4）；image3 目前
+  不负责从 NAND 读取 program，这是与真机 boot 的已知差异。
 
-这说明 program 已完成基础初始化、创建了 RTOS 任务并进入调度器空闲；
-没有传感器/PMIC/显示/USB 模型时，没有更多可执行任务。
+## 4. Bring-up 补丁
 
----
+### 4.1 全链 flash 补丁（`qemu/mk_flash_full.py`）
 
-## 4. Bring-up 补丁（`qemu/mk_shims.py`）
+补丁只写入生成的 `output/qemu/flash_full.bin`，官方解密镜像不改：
 
-| 镜像 | 文件偏移 | 原始 | 改为 | 原因 |
-|---|---|---|---|---|
-| loader3 | `0x2D4` | `wfi` | `nop` | 从核在 core0 发布入口槽前到达 WFI，QEMU 不会自动唤醒 |
-| loader3 | `0x5DC8` | NAND probe | `movs r0,#0; bx lr` | NAND 仍是寄存器 stub |
-| program | `0x1CFABA` | `blx r6` | `nop` | 目标是 loader2 发布的邮箱槽 `0x70029CE0`，当前为 `-1` |
-| program | `0x1CFC22` | `blx r6` | `nop` | 同一回调的第二条路径 |
-| program | `0x130136` | `cmp r1,#0; bne` | `nop; nop` | 3 核屏障等待 CPU1/2 清槽；本 shim 启动顺序下它们已过该点 |
+| 物理偏移 | 原内容 | 改为 | 作用 |
+|---|---|---|---|
+| `0x005C20` | `0a000003`（loader2 ARM `beq`） | `e1a00000`（`nop`） | 强制读取 image3，而不是跳过 |
+| `0x006CA0` | `fee7`（loader2 Thumb `b .`） | `00bf`（`nop`） | 跳过平台探测失败死循环 |
+| `0x013F6C` | image3 NAND probe 入口 | `00 20 70 47`（`movs r0,#0; bx lr`） | 让 image3 NAND 初始化直接成功 |
 
-所有补丁只改运行时镜像的副本，`output/decrypted/` 下的官方二进制不变。
+全链还通过 `-device loader,file=output/decrypted/program.bin,addr=0x86280000`
+把 program 预载到物理 DDR；否则 image3 尾桩跳到 `0x06280004` 后会在零填充
+RAM 中滑行。
 
----
+### 4.2 旧 loader3 直启补丁（`qemu/mk_shims.py`，保留作对照）
+
+| 镜像 | 偏移 | 改动 |
+|---|---|---|
+| loader3 | `0x2D4` | `wfi` → `nop` |
+| loader3 | `0x5DC8` | NAND probe → `movs r0,#0; bx lr` |
+| program | `0x1CFABA` / `0x1CFC22` | `blx r6` → `nop` |
+| program | `0x130136` | `cmp/bne` → 两个 `nop` |
 
 ## 5. 调试方法
 
@@ -187,38 +194,38 @@ SPI 中断源，idle 核不会被定时器唤醒。
 
 ## 6. 已知边界与下一步
 
-### 已解决
+已解决：
 
-- 4×Cortex-A7 + GICv2 + 大 RAM + 低地址别名；
-- loader3 直接启动、低拷贝、MMU/页表、FPU；
-- program 启动屏障、3 核同步、VFP、NAND 轮询、SP804 时间基准；
-- 固件私有 UART 全双工语义（零 ACK 使初始化完成）；
-- 官方 program 进入 RTOS idle。
+- 完整 NAND FIFO 模型（2112 B 物理页、四块 512 B 数据 + 元数据、命令流水、
+  probe 与大批量读），loader1/loader2 可正确读出 loader2 头、本体与 image3。
+- bootwin `0x7C148000`（0x102/0x104 切换）、DDR 握手 `0x7C015210`、
+  DDR PHY `0x7C3C0000`、SP804 虚拟递减计数、固件私有 UART 全双工。
+- 官方 loader1 → loader2 → image3 → program 全链；program 3 核进入 RTOS idle，
+  UART 129 B，30 秒稳定。
 
-### 待做（按价值排序）
+待做：
 
-1. **完整 NAND 模型 + loader1→loader2→loader3 全链**：消除 5 个补丁，
-   让 loader2 自己填低 RAM/邮箱，是最接近真机的路线。
-2. **CPU3/core3**：查清 `0x80128000` 邮箱的真实内容（image3 入口？），
-   让第 4 核参与，消除 ABORT。
-3. **中断/tick**：若固件后续需要定时器中断，补齐 SP804→GIC 的 IRQ 映射
-   和 ISENABLER 行为；目前固件未使能 SPI。
-4. **SDHCI/SD 卡**：为侧载/自定义固件测试提供块设备。
-5. **传感器/PMIC/显示/USB**：让固件走出 idle，进入 UI/服务模式。
-6. 清理 bring-up 补丁，形成“官方镜像零修改”验收。
-
----
+1. **program NAND 加载**：目前由 QEMU 预载；需定位 image3/loader3 读取
+   NAND page 256+ 的条件，去掉 `-device loader`。
+2. **CPU3 / core3**：查清 `0x80128000` 邮箱应填什么（Linux 入口？），
+   让第 4 核参与或明确保持 Linux 预留。
+3. SDHCI/SD 卡、传感器/PMIC/显示/USB 模型，让固件走出 idle。
+4. 中断/tick：目前固件未使能 SPI；后续需要再补 SP804→GIC 与 ISENABLER。
+5. 逐步消除 3 个全链 flash 补丁，实现官方镜像零修改启动。
+6. Linux zImage / DTB 启动（可选）。
 
 ## 7. 相关文件
 
 | 路径 | 内容 |
 |---|---|
 | `qemu/pvc03v.c` | 机器模型源码 |
-| `qemu/patches/` | QEMU 注册与 SP804 补丁 |
-| `qemu/build_qemu.sh` | 构建脚本 |
-| `qemu/mk_shims.py` | 生成 bring-up 镜像 |
-| `qemu/run.sh` | 启动脚本 |
-| `qemu/README.md` | 快速上手 |
-| `output/qemu/` | 生成的 shim 镜像（gitignore） |
-| `tools_re/qemu-8.2.2/` | QEMU 源码（gitignore） |
-| `tools_re/qemu-build/` | QEMU 构建目录（gitignore） |
+| `qemu/patches/` | QEMU meson/Kconfig 注册与 SP804 虚拟计数补丁 |
+| `qemu/build_qemu.sh` | 安装源码并编译 `arm-softmmu` |
+| `qemu/mk_flash.py` | 从 flash dump + program.bin 合成 NAND 镜像 |
+| `qemu/mk_flash_full.py` | 生成全链 patched `flash_full.bin`（3 个 shim） |
+| `qemu/run_full.sh` | 全链启动（loader1 + program 预载 + patched flash） |
+| `qemu/mk_shims.py` / `qemu/run.sh` | 旧 loader3 直启路径（保留对照） |
+| `qemu/README.md` | 快速上手与补丁表 |
+| `output/qemu/flash_full.bin` | 生成产物（不入库） |
+| `tools_re/qemu-build/qemu-system-arm` | 本地 QEMU 构建产物（不入库） |
+
