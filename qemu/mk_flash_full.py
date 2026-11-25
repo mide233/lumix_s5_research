@@ -66,7 +66,7 @@ PATCHES = [
 # (physical rows 9344..~23039 via the RTOS read primitive) and merging
 # it here instead of the synthetic pages.
 SYNTH_ROW_BASE = 9344          # resource partition base (capacity 0x3dee blocks)
-SYNTH_ROWS = 6912              # 5 stages x media 0x40000000..0x40D80000
+SYNTH_ROWS = 14208             # blocks 146..367: full L=0..107 coverage
 GAP0_OFF = 512                 # user spare lives at page bytes 512..533
 BUF_LAG = 256                  # scan extraction buffer lag (stable, see below)
 
@@ -87,6 +87,23 @@ STAGE_MAP = [
     (152, 100),    # stage3: L=100, cookie row (100&63)+152*64 = 9764
     (154, 101),    # stage4: L=101, cookie row 37+154*64       = 9893
 ]
+
+# The five entries above only map each stage's *starting* logical page.
+# The stages copy contiguous media spans totalling L=0..107, so every
+# intermediate 128 KiB block must resolve too; otherwise the copy stops
+# at the first unmapped L (observed: L=1, then L=2, ...).  Fill all gaps
+# with consecutive even scan blocks starting at 156 (the next block after
+# stage4's feed); the first scan pass only visits even blocks.  L=108 is
+# deliberately left unmapped: it is the 0x1800 resource-helper blob whose
+# destination (0x8C98940) is outside the modelled DMA window, so the
+# two-case SRAM helper stub at 0x70028000 handles that call instead.
+_NEXT_BLK = 156
+_PRESENT_L = {logical for _, logical in STAGE_MAP}
+for _l in range(108):
+    if _l in _PRESENT_L:
+        continue
+    STAGE_MAP.append((_NEXT_BLK, _l))
+    _NEXT_BLK += 2
 
 LOAD_BLOB = b"LOAD" + b"\x00" * 28   # magic + zero bss/copy fields -> no-op
 

@@ -88,11 +88,21 @@
 #define PVC03V_DRAM_LOW_BASE   0x7B100000ULL
 #define PVC03V_DRAM_LOW_SIZE   (2 * MiB)
 #define PVC03V_DRAM_LOW_OFFSET 0x0B000000ULL
+/* Media/DSP microcode window: the stage-job builder copies blobs from
+ * program data to 0x7B000000..0x7B030000.  This 1 MiB is the gap just
+ * below the loader2 DDR alias; without it the first copy store takes a
+ * synchronous external abort (DFAR 0x7B020000) and the RTOS dies in its
+ * abort dispatcher. */
+#define PVC03V_MEDIA_RAM_BASE  0x7B000000ULL
+#define PVC03V_MEDIA_RAM_SIZE  (1 * MiB)
 /* SP804 is private to hw/timer/arm_timer.c (no public header). */
 #define TYPE_SP804 "sp804"
 
 /* GIC SPI numbers (INTID = 32 + SPI).  From the official DTB. */
-#define PVC03V_IRQ_SP804       24
+/* The RTOS enables IRQ 36 while programming SP804 timer 0 as its
+ * periodic system tick (CTRL=0xF2, LOAD=0x6978), so the real SP804
+ * IRQ base is 36, not 24.  (24 is never enabled by the guest.) */
+#define PVC03V_IRQ_SP804       36
 #define PVC03V_IRQ_UART0       53
 #define PVC03V_IRQ_UART1       54
 #define PVC03V_IRQ_UART2       262
@@ -123,6 +133,48 @@
 #define PVC03V_KEY_BASE        0x7F03F000ULL
 #define PVC03V_DEMO_BASE       0x88000000ULL
 
+/* Bring-up: per-channel control-register shim (see pvc03v_chan_ctl_write). */
+typedef struct PVC03VChanCtl {
+    void *s;
+    int ch;
+} PVC03VChanCtl;
+
+/*
+ * Bring-up: SoC timer-IRQ pulse shaper.
+ *
+ * The RTOS system-tick ISR (program VA 0x6485178, called for INTID 36)
+ * counts ten interrupts and then runs the scheduler tick, but it never
+ * writes the SP804 TimerXIntClr register.  The SP804's INTR output is
+ * therefore a level that stays high, while QEMU's GIC only latches a new
+ * interrupt when the input level changes (gic_set_irq returns early when
+ * the level is unchanged).  The observed result is exactly one tick and
+ * a parked 2-tick sleep.  The real SoC integrates these PrimeCell timers
+ * behind a pulse shaper, so each timer event produces a fresh GIC edge.
+ * Model that shaper here: forward the raise, then drop the line again a
+ * microsecond later so the next timer period is a new edge.  This does
+ * not touch the SP804's own RIS/MIS state, which the guest can still
+ * read faithfully.
+ */
+typedef struct PVC03VTimerPulse {
+    qemu_irq out;
+    QEMUTimer *lower;
+} PVC03VTimerPulse;
+
+/*
+ * Faithful GIC-400 CPU-interface window proxy.  This SoC decodes one
+ * independent GICC window per core (the firmware writes fixed bases such
+ * as 0x7001A000 for core 3, and the park routine 0x64A8580 selects the
+ * base from the current core), but QEMU's CPU-interface MemoryRegion is
+ * banked by current_cpu.  Aliasing the single banked region would route a
+ * cross-core write into the caller's bank (observed: a core-3 CTLR=0
+ * write from cpu0 disabled cpu0's interface instead).  These proxies
+ * borrow the matching vCPU identity for the duration of the access.
+ */
+typedef struct PVC03VGicCpuWin {
+    void *s;
+    int cpu;
+} PVC03VGicCpuWin;
+
 typedef struct PVC03VState {
     MachineState parent_obj;
 
@@ -138,9 +190,17 @@ typedef struct PVC03VState {
     MemoryRegion sram_helper;
     MemoryRegion sysctl;
     MemoryRegion stage_status;
+    /* Bring-up: five firmware serial/DMA channel control windows. */
+    MemoryRegion chan_ctl[5];
+    uint32_t chan_ctl_regs[5][4];
+    PVC03VChanCtl chan_ctl_ctx[5];
+    /* Faithful per-core GICC windows (see PVC03VGicCpuWin). */
+    MemoryRegion gic_cpu_win[PVC03V_NUM_CPUS];
+    PVC03VGicCpuWin gic_cpu_win_ctx[PVC03V_NUM_CPUS];
     MemoryRegion sysctl_ddr;
     MemoryRegion bootwin;
     MemoryRegion dram_low;
+    MemoryRegion media_ram;
     MemoryRegion periph;
     MemoryRegion nand;
     MemoryRegion nand_flash;
@@ -197,14 +257,104 @@ typedef struct PVC03VState {
     /* Bring-up: periodic SGI-0 to all cores (see the timer setup in
      * pvc03v_machine_init). */
     QEMUTimer *sched_timer;
+    /* Bring-up: completes the missing resource-service request. */
+    QEMUTimer *res_timer;
+    /* Bring-up: periodic SGI-14 tick source (see pvc03v_tick_sgi14). */
+    QEMUTimer *tick_sgi_timer;
+    /* Bring-up: SP804 timer-IRQ pulse shapers (see PVC03VTimerPulse). */
+    PVC03VTimerPulse sp804_pulse[PVC03V_SP804_COUNT];
     uint8_t *osd_ptr;
     bool kernel_loaded;
     bool boot_loader1;
     bool demo_mode;
+    /* Bring-up experiment: media-init calls elided at runtime. */
+    bool media_patch_done;
+    bool res_patch_done;
+    bool park_patch_done;
+    bool console_patch_done;
+    bool svc_wait_patch_done;
 } PVC03VState;
 
 #define TYPE_PVC03V_MACHINE "pvc03v-machine"
 OBJECT_DECLARE_SIMPLE_TYPE(PVC03VState, PVC03V_MACHINE)
+
+static bool pvc03v_nand_trace_enabled(void);
+
+/*
+ * Debug helper for the GIC CPU-interface trace: return the guest PC of
+ * the vCPU performing the current MMIO access.  arm_gic.c cannot call
+ * cpu_get_pc() (not linked into libcommon) nor include target/arm/cpu.h,
+ * so it calls back into the machine model, which has the ARM CPU state.
+ * Only used by the env-gated PVC03V_GICC_TRACE diagnostics.
+ */
+unsigned long pvc03v_gicc_writer_pc(void)
+{
+    CPUState *cs = current_cpu;
+
+    if (!cs) {
+        return 0;
+    }
+    return (unsigned long)ARM_CPU(cs)->env.regs[15];
+}
+
+static MemTxResult pvc03v_gic_cpu_win_read(void *opaque, hwaddr offset,
+                                           uint64_t *data, unsigned size,
+                                           MemTxAttrs attrs)
+{
+    PVC03VGicCpuWin *w = opaque;
+    CPUState *saved = current_cpu;
+    MemTxResult r;
+
+    current_cpu = qemu_get_cpu(w->cpu);
+    r = address_space_read(&address_space_memory,
+                           PVC03V_GIC_CPUIF + offset, attrs, data, size);
+    current_cpu = saved;
+    return r;
+}
+
+static MemTxResult pvc03v_gic_cpu_win_write(void *opaque, hwaddr offset,
+                                            uint64_t value, unsigned size,
+                                            MemTxAttrs attrs)
+{
+    PVC03VGicCpuWin *w = opaque;
+    CPUState *saved = current_cpu;
+    MemTxResult r;
+
+    current_cpu = qemu_get_cpu(w->cpu);
+    r = address_space_write(&address_space_memory,
+                            PVC03V_GIC_CPUIF + offset, attrs, &value, size);
+    current_cpu = saved;
+    return r;
+}
+
+static const MemoryRegionOps pvc03v_gic_cpu_win_ops = {
+    .read_with_attrs = pvc03v_gic_cpu_win_read,
+    .write_with_attrs = pvc03v_gic_cpu_win_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 8,
+};
+
+static void pvc03v_sp804_pulse_lower(void *opaque)
+{
+    PVC03VTimerPulse *p = opaque;
+
+    qemu_irq_lower(p->out);
+}
+
+static void pvc03v_sp804_pulse(void *opaque, int n, int level)
+{
+    PVC03VTimerPulse *p = opaque;
+
+    if (level) {
+        qemu_irq_raise(p->out);
+        timer_mod(p->lower,
+                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 1000);
+    } else {
+        timer_del(p->lower);
+        qemu_irq_lower(p->out);
+    }
+}
 
 static uint64_t pvc03v_tick_read(void *opaque, hwaddr offset, unsigned size)
 {
@@ -215,7 +365,14 @@ static uint64_t pvc03v_tick_read(void *opaque, hwaddr offset, unsigned size)
 static void pvc03v_tick_write(void *opaque, hwaddr offset,
                               uint64_t value, unsigned size)
 {
-    /* read-only */
+    /* 1 MHz free-running counter: the loaders compare two samples.
+     * Bring-up trace: see whether the RTOS programs this block as its
+     * periodic tick source (IRQ 36 is the only timer-ish SPI it
+     * enables, and the 13th SP804 is never programmed). */
+    if (pvc03v_nand_trace_enabled()) {
+        fprintf(stderr, "pvc03v.tick: write off=%#x val=%#x size=%u\n",
+                (unsigned)offset, (unsigned)value, size);
+    }
 }
 
 static const MemoryRegionOps pvc03v_tick_ops = {
@@ -382,6 +539,97 @@ static void pvc03v_stage_status_write(void *opaque, hwaddr offset,
 static const MemoryRegionOps pvc03v_stage_status_ops = {
     .read = pvc03v_stage_status_read,
     .write = pvc03v_stage_status_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+/*
+ * Bring-up: firmware serial/DMA channel abort shim.
+ *
+ * The RTOS drives five channels through register windows based at
+ * 0x7f050000 + ch*0x1000.  It queues a transfer into a software
+ * channel block (base 0x9112738 + ch*0x48), then a TX-pump worker
+ * clears the block's busy byte once all bytes have been pushed to the
+ * data register.  The external devices behind these channels are not
+ * modelled, so the pump never runs and a transfer never completes.
+ * The sender then times out and runs its abort sequence: it clears
+ * control bit 9 and sets bit 0 (start/idle) in the +0x30 control
+ * register.  On real hardware that aborts the channel and its ISR
+ * clears the busy byte.  Here the abort write performs the same
+ * bookkeeping: clear the software busy byte and set the completion
+ * byte at 0x8ab1212, so the sender observes completion and the boot
+ * flow continues instead of spinning in the restart path.  The
+ * channel's data/status registers remain the PL011 model.  Gate:
+ * RTOS exception vectors live (PA 0x448).  PVC03V_CHAN_STUB=0
+ * disables.
+ */
+#define PVC03V_CHAN_COUNT       5
+#define PVC03V_CHAN_STATE_BASE  0x9112738ULL
+#define PVC03V_CHAN_DONE_ADDR   0x8AB1212ULL
+
+static uint64_t pvc03v_chan_ctl_read(void *opaque, hwaddr offset,
+                                     unsigned size)
+{
+    PVC03VChanCtl *c = opaque;
+    PVC03VState *s = c->s;
+    unsigned idx = offset >> 3;
+
+    if (idx < 4) {
+        return s->chan_ctl_regs[c->ch][idx];
+    }
+    return 0;
+}
+
+static void pvc03v_chan_ctl_write(void *opaque, hwaddr offset,
+                                  uint64_t value, unsigned size)
+{
+    PVC03VChanCtl *c = opaque;
+    PVC03VState *s = c->s;
+    unsigned idx = offset >> 3;
+    uint32_t vec = 0;
+
+    if (idx < 4) {
+        s->chan_ctl_regs[c->ch][idx] = value;
+    }
+    address_space_read(&address_space_memory, 0x448,
+                       MEMTXATTRS_UNSPECIFIED, &vec, 4);
+    if (vec != 0x06280000u) {
+        return;
+    }
+    /*
+     * Abort/idle marker: bit0 set while bit9 is clear.  The start
+     * sequence sets bit9 before bit0, so only the stop sequence
+     * matches.
+     */
+    if (offset == 0 && (value & 1) && !(value & 0x200)) {
+        uint32_t busy = 0;
+        uint8_t zero = 0, one = 1;
+        hwaddr st = PVC03V_CHAN_STATE_BASE + c->ch * 0x48;
+
+        address_space_read(&address_space_memory, st,
+                           MEMTXATTRS_UNSPECIFIED, &busy, 1);
+        if ((busy & 0xff) == 1) {
+            address_space_write(&address_space_memory, st,
+                                MEMTXATTRS_UNSPECIFIED, &zero, 1);
+            address_space_write(&address_space_memory,
+                                PVC03V_CHAN_DONE_ADDR,
+                                MEMTXATTRS_UNSPECIFIED, &one, 1);
+            /*
+             * The external device would have replied by now; feed a
+             * single ACK byte into the UART's RX path so an installed
+             * RX handler runs and the service thread can finish.
+             */
+            if (serial_hd(c->ch)) {
+                uint8_t ack = 0;
+                qemu_chr_be_write(serial_hd(c->ch), &ack, 1);
+            }
+        }
+    }
+}
+
+static const MemoryRegionOps pvc03v_chan_ctl_ops = {
+    .read = pvc03v_chan_ctl_read,
+    .write = pvc03v_chan_ctl_write,
     .endianness = DEVICE_NATIVE_ENDIAN,
     .valid = { .min_access_size = 1, .max_access_size = 4 },
 };
@@ -786,13 +1034,18 @@ static void pvc03v_nand_write(void *opaque, hwaddr offset,
              * window, emulate that DMA directly and arm the spare
              * window.  Gated to 0x07000000..0x08000000 so the boot, the
              * probe and the scan (whose buffers live elsewhere) keep
-             * the ring-based port model. */
+             * the ring-based port model.  The resource-helper blob at
+             * 0x8C98940 (sector 0x6C00) also uses this DMA path; its
+             * transfer must complete even though the page is absent
+             * from the synthetic image (the 0xFF fill is then handled
+             * by the SRAM helper stub). */
             {
                 uint32_t copy_dest = 0;
                 address_space_read(&address_space_memory, 0x88CDEC2C,
                                    MEMTXATTRS_UNSPECIFIED,
                                    &copy_dest, 4);
-                if (copy_dest >= 0x07000000u && copy_dest < 0x08000000u &&
+                if (((copy_dest >= 0x07000000u && copy_dest < 0x08000000u) ||
+                     copy_dest == 0x8C98940u) &&
                     (copy_dest & 7) == 0) {
                     uint8_t *flash =
                         memory_region_get_ram_ptr(&s->nand_flash);
@@ -1239,6 +1492,7 @@ static void pvc03v_sched_tickle(void *opaque)
     uint32_t shouldrun[4] = { 0, 0, 0, 0 };
     uint32_t queues[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
     int c, p;
+    bool force11c = false;
 
     /* Gate on the RTOS's own vector install: the IRQ vector at PA 0x18
      * loads its target from PA 0x448, and program.bin's low-RAM vector
@@ -1276,6 +1530,42 @@ static void pvc03v_sched_tickle(void *opaque)
                         MEMTXATTRS_UNSPECIFIED, shouldrun, 16);
     address_space_read(&address_space_memory, 0x200d8,
                         MEMTXATTRS_UNSPECIFIED, queues, 32);
+
+    /* Bring-up (PVC03V_TICKLE_11C=1): worker 0x11c is the tick-init
+     * worker (entry 0x63bad8b).  Once the phase-3 orchestrator has
+     * started it, the worker sits READY with a scheduler-parked
+     * context, but it is not linked in any priority queue and no
+     * should-run cell points at it, so it starves exactly like the
+     * phase-3 thread did.  When requested, hand off exactly that
+     * worker: read its slot from the worker table (base 0x8e15794,
+     * id 0x11c -> slot 0x8e15c04) and present it as the sole
+     * candidate to the normal handoff path below. */
+    if (getenv("PVC03V_TICKLE_11C") != NULL &&
+        strcmp(getenv("PVC03V_TICKLE_11C"), "0") != 0) {
+        uint32_t slot = 0;
+
+        address_space_read(&address_space_memory, 0x8E15C04,
+                           MEMTXATTRS_UNSPECIFIED, &slot, 4);
+        memset(queues, 0, sizeof(queues));
+        /* Validate the slot before using it: during early boot the
+         * worker table can still contain a boot pointer that looks
+         * READY/parked and would derail staging if handed off.  The
+         * real worker 0x11c carries its id at +0xc0 and the tick-init
+         * entry 0x63bad8b at +0xd8. */
+        if (slot >= 0x08000000u && slot < 0x0a000000u && (slot & 3) == 0) {
+            uint32_t id = 0, entry = 0;
+
+            address_space_read(&address_space_memory, slot + 0xc0,
+                               MEMTXATTRS_UNSPECIFIED, &id, 4);
+            address_space_read(&address_space_memory, slot + 0xd8,
+                               MEMTXATTRS_UNSPECIFIED, &entry, 4);
+            if ((id & 0xffff) == 0x11cu &&
+                entry >= 0x06280000u && entry < 0x07000000u) {
+                queues[7] = slot;
+                force11c = true;
+            }
+        }
+    }
     for (p = 0; p < 8; p++) {
         uint32_t tcb = queues[p];
         uint32_t word = 0, prio = 0xffffffffu, worst = 0;
@@ -1286,7 +1576,7 @@ static void pvc03v_sched_tickle(void *opaque)
             continue;
         }
         /* Plausibility: a TCB from the firmware's thread heap. */
-        if (tcb < 0x08000000u || tcb >= 0x0a000000u || (tcb & 7)) {
+        if (tcb < 0x08000000u || tcb >= 0x0a000000u || (tcb & 3)) {
             continue;
         }
         /* Only READY threads with a scheduler-saved context (the
@@ -1330,27 +1620,35 @@ static void pvc03v_sched_tickle(void *opaque)
          * interrupt-enabled loop, so it reliably consumes the IPI.
          * Otherwise take the core whose current has the worst
          * priority. */
-        for (d = 0; d < 4; d++) {
-            uint32_t cprio = 0xffffffffu;
-            uint32_t st = 0;
+        if (force11c) {
+            /* Bring-up: the tick-init worker runs below the UI
+             * workers' priorities, so the normal "worst current"
+             * heuristic would never preempt for it.  Pin it to cpu0
+             * so tick-init can publish the tick descriptor. */
+            core = 0;
+        } else {
+            for (d = 0; d < 4; d++) {
+                uint32_t cprio = 0xffffffffu;
+                uint32_t st = 0;
 
-            if (currents[d] != 0) {
-                address_space_read(&address_space_memory,
-                                   currents[d] + 0xec,
-                                   MEMTXATTRS_UNSPECIFIED, &st, 4);
-                if ((st & 0xff) == 0x10u) {
-                    core = d;
-                    break;
+                if (currents[d] != 0) {
+                    address_space_read(&address_space_memory,
+                                       currents[d] + 0xec,
+                                       MEMTXATTRS_UNSPECIFIED, &st, 4);
+                    if ((st & 0xff) == 0x10u) {
+                        core = d;
+                        break;
+                    }
+                    address_space_read(&address_space_memory,
+                                       currents[d] + 0x3c,
+                                       MEMTXATTRS_UNSPECIFIED,
+                                       &cprio, 4);
+                    cprio &= 0xff;
                 }
-                address_space_read(&address_space_memory,
-                                   currents[d] + 0x3c,
-                                   MEMTXATTRS_UNSPECIFIED,
-                                   &cprio, 4);
-                cprio &= 0xff;
-            }
-            if (cprio >= worst) {
-                worst = cprio;
-                core = d;
+                if (cprio >= worst) {
+                    worst = cprio;
+                    core = d;
+                }
             }
         }
         if (core < 0) {
@@ -1365,9 +1663,9 @@ static void pvc03v_sched_tickle(void *opaque)
                     "pvc03v.tickle: p=%d tcb=%#x core=%d prio=%#x "
                     "worst=%#x -> %s\n",
                     p, tcb, core, prio, worst,
-                    prio < worst ? "FIRE" : "skip(prio)");
+                    (force11c || prio < worst) ? "FIRE" : "skip(prio)");
         }
-        if (prio >= worst) {
+        if (!force11c && prio >= worst) {
             continue;
         }
 
@@ -1443,6 +1741,226 @@ static void pvc03v_sched_tickle(void *opaque)
 out:
     timer_mod(s->sched_timer,
               qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 50);
+}
+
+/*
+ * Bring-up: resource-service completion stub.
+ *
+ * The phase-3 UI initialisation asks the resource service to load the
+ * 0x1800-byte helper blob at 0x8C98940 (L=108).  That blob lives in
+ * the real resource partition, which is absent from the synthetic
+ * flash image; the SRAM helper stub above replaces its entry point,
+ * but the request object at 0x8C988C0 still waits for the service to
+ * signal completion at 0x8C988C8.  Once the media phase has queued
+ * its first channel request (channel 2 buffer non-zero), report the
+ * request as completed so the loader returns and the phase-3 body can
+ * continue.  The stub stands in only for the missing resource service;
+ * the helper's own entry point is still the two-case stub.  Gate:
+ * RTOS exception vectors live and a request is pending.
+ * PVC03V_RES_SVC_STUB=0 disables.
+ */
+static void pvc03v_res_service_stub(void *opaque)
+{
+    PVC03VState *s = opaque;
+    uint32_t vec = 0, buf = 0, waiter = 0;
+    uint8_t done = 0;
+    int ch;
+
+    address_space_read(&address_space_memory, 0x448,
+                       MEMTXATTRS_UNSPECIFIED, &vec, 4);
+    if (vec == 0x06280000u) {
+        address_space_read(&address_space_memory,
+                           0x9112738 + 2 * 0x48 + 4,
+                           MEMTXATTRS_UNSPECIFIED, &buf, 4);
+        address_space_read(&address_space_memory, 0x8C988C4,
+                           MEMTXATTRS_UNSPECIFIED, &waiter, 4);
+        address_space_read(&address_space_memory, 0x8C988C8,
+                           MEMTXATTRS_UNSPECIFIED, &done, 1);
+        if (buf != 0 && waiter != 0 && done == 0) {
+            done = 1;
+            address_space_write(&address_space_memory, 0x8C988C8,
+                                MEMTXATTRS_UNSPECIFIED, &done, 1);
+        }
+        /* The media channel driver queues a transfer into the software
+         * channel block at 0x9112738 (0x48 bytes per channel) and waits
+         * for the TX pump worker to clear the busy byte.  The pump is
+         * itself gated on an unmodelled external device, so instead
+         * retire each in-flight transfer as if the hardware had
+         * completed it: clear busy and raise the shared completion
+         * flag 0x8AB1212.  This lets the sender take its success path
+         * instead of the timeout/abort path, which self-deadlocks on
+         * the channel mutex (stop/restart re-acquires the lock the
+         * caller still holds). */
+        for (ch = 0; ch < 5; ch++) {
+            uint8_t busy = 0, one = 1;
+
+            address_space_read(&address_space_memory,
+                               0x9112738 + ch * 0x48,
+                               MEMTXATTRS_UNSPECIFIED, &busy, 1);
+            if (busy == 1) {
+                busy = 0;
+                address_space_write(&address_space_memory,
+                                    0x9112738 + ch * 0x48,
+                                    MEMTXATTRS_UNSPECIFIED, &busy, 1);
+                address_space_write(&address_space_memory, 0x8AB1212,
+                                    MEMTXATTRS_UNSPECIFIED, &one, 1);
+            }
+        }
+        /* Bring-up experiment (PVC03V_SKIP_MEDIA_INIT=1, default off):
+         * elide the two media-channel init calls in the phase-3 body.
+         * The TX path needs an external device that is not modelled and
+         * self-deadlocks on the channel mutex during its abort/restart
+         * sequence; this one-shot rewrites the calls at VA 0x63C8A72
+         * and 0x63C8A76 (PA 0x863C8A72/0x863C8A76) to
+         * "movs r0,#0 ; nop" so the boot can proceed to the worker and
+         * tick-init stages.  RAM-only; the official image file is not
+         * modified.  This is an experiment: default off. */
+        if (!s->media_patch_done) {
+            const char *skip = getenv("PVC03V_SKIP_MEDIA_INIT");
+
+            if (skip && strcmp(skip, "0") != 0) {
+                uint32_t insn = 0xBF002000u;  /* movs r0,#0 ; nop */
+
+                address_space_write(&address_space_memory, 0x863C8A72,
+                                    MEMTXATTRS_UNSPECIFIED, &insn, 4);
+                address_space_write(&address_space_memory, 0x863C8A76,
+                                    MEMTXATTRS_UNSPECIFIED, &insn, 4);
+                s->media_patch_done = true;
+            }
+        }
+
+        /* Bring-up experiment (PVC03V_SKIP_RES_SVC=1, default off):
+         * elide the resource-service call at VA 0x63C8A7A
+         * (PA 0x863C8A7A).  Its worker waits forever on a service
+         * semaphore whose poster lives in the resource-service worker
+         * ecosystem that is not modelled yet.  Rewriting the call to
+         * "movs r0,#0 ; nop" tests whether the rest of the boot
+         * (worker 0x11C start chain and tick-init) is independent of
+         * that service.  RAM-only; the official image file is not
+         * modified. */
+        if (!s->res_patch_done) {
+            const char *skip = getenv("PVC03V_SKIP_RES_SVC");
+
+            if (skip && strcmp(skip, "0") != 0) {
+                uint32_t insn = 0xBF002000u;  /* movs r0,#0 ; nop */
+
+                address_space_write(&address_space_memory, 0x863C8A7A,
+                                    MEMTXATTRS_UNSPECIFIED, &insn, 4);
+                s->res_patch_done = true;
+            }
+        }
+        /* Bring-up experiment (PVC03V_SKIP_PARK=1, default off):
+         * the RTOS parks CPU0 (GICC CTLR=0, online bit cleared, WFI
+         * loop at 0x64A85BC) via command 15, while all SPIs 32..63
+         * (including SP804 IRQ 36) are explicitly targeted to CPU0.
+         * The parked core can never take the timer that would expire
+         * the phase-3 sleep.  Patch the park handler entry to "bx lr"
+         * so the command becomes a no-op and CPU0 stays online.
+         * RAM-only; the official image file is not modified. */
+        if (!s->park_patch_done) {
+            const char *skip = getenv("PVC03V_SKIP_PARK");
+
+            if (skip && strcmp(skip, "0") != 0) {
+                uint16_t insn = 0x4770;  /* bx lr */
+
+                address_space_write(&address_space_memory, 0x864A8580,
+                                    MEMTXATTRS_UNSPECIFIED, &insn, 2);
+                s->park_patch_done = true;
+            }
+        }
+        /* Bring-up experiment (PVC03V_SKIP_CONSOLE=1, default off):
+         * the RTOS console/log path (VA 0x66CE2C2) enqueues a record
+         * to software channel 4 and then waits forever on event group
+         * 19 for the channel pump to complete the transfer.  The pump
+         * is part of the media/service worker ecosystem that is not
+         * modelled, so the phase-3 body parks here just before the
+         * worker-0x11C start chain.  Rewrite the function entry to
+         * "movs r0,#0 ; bx lr" so logging becomes a no-op that
+         * reports success; the boot can then reach worker 0x11C and
+         * tick-init.  RAM-only; the official image file is not
+         * modified. */
+        if (!s->console_patch_done) {
+            const char *skip = getenv("PVC03V_SKIP_CONSOLE");
+
+            if (skip && strcmp(skip, "0") != 0) {
+                uint32_t insn = 0x47702000u;  /* movs r0,#0 ; bx lr */
+
+                address_space_write(&address_space_memory, 0x866CE2C2,
+                                    MEMTXATTRS_UNSPECIFIED, &insn, 4);
+                s->console_patch_done = true;
+            }
+        }
+        /* Bring-up experiment (PVC03V_SKIP_SVC_WAIT=1, default off):
+         * command 0x810c is a local service-domain call whose handler
+         * queues the work to the log/trace worker ecosystem.  That
+         * worker is READY but never dispatched in this pre-UI world,
+         * so the synchronous completion wait at 0x6786fca would park
+         * the phase-3 thread forever.  Skip just that wait (the
+         * surrounding code is otherwise unchanged), letting the boot
+         * continue to the worker-0x11c/tick-init chain.  RAM-only. */
+        if (!s->svc_wait_patch_done) {
+            const char *skip = getenv("PVC03V_SKIP_SVC_WAIT");
+
+            if (skip && strcmp(skip, "0") != 0) {
+                /* movs r0,#0 ; str r0,[sp,#24] -- the skipped wait
+                 * normally stores the service result in [sp+24] and
+                 * the caller returns that word; leaving it
+                 * uninitialised made the caller dereference stack
+                 * garbage (DFAR 0x17f81460). */
+                uint32_t insn = 0x90062000u;
+
+                address_space_write(&address_space_memory, 0x86786FCA,
+                                    MEMTXATTRS_UNSPECIFIED, &insn, 4);
+                s->svc_wait_patch_done = true;
+            }
+        }
+    }
+    timer_mod(s->res_timer,
+              qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 20);
+}
+
+/*
+ * Bring-up tick source (PVC03V_TICK_SGI14=1, default off).
+ *
+ * tick-init publishes the per-core tick descriptor at 0x090EDB04:
+ * [base] = base, [base + 4] = base and [base + 0x474] = 14, the SGI
+ * number used for the per-core tick.  The real generator is the custom
+ * timer engine at 0x80121000/0x80122000, which this machine model does
+ * not implement yet, so no SGI 14 is ever sent and the RTOS tick never
+ * fires (descriptor + GIC enable are present, but no tick interrupts).
+ * Emit the firmware's own per-core tick IPI for as long as the
+ * descriptor is live: filter 1 reaches cores 1..3 and filter 2 reaches
+ * the borrowed cpu0.  The SGIR write is the same GIC path the
+ * firmware's own IPI uses; only the missing hardware's side effect is
+ * modelled.
+ */
+static void pvc03v_tick_sgi14(void *opaque)
+{
+    PVC03VState *s = opaque;
+    uint32_t base = 0, irq = 0, sgir;
+    CPUState *saved;
+
+    address_space_read(&address_space_memory, 0x090EDB04,
+                       MEMTXATTRS_UNSPECIFIED, &base, 4);
+    if (base == 0x090EDB04u) {
+        address_space_read(&address_space_memory, 0x090EDB04 + 0x474,
+                           MEMTXATTRS_UNSPECIFIED, &irq, 4);
+        if (irq == 14u) {
+            saved = current_cpu;
+            current_cpu = first_cpu;
+            sgir = 0x0100000Eu; /* filter 1: SGI 14 to cores 1..3 */
+            address_space_write(&address_space_memory,
+                                PVC03V_GIC_DIST + 0xf00,
+                                MEMTXATTRS_UNSPECIFIED, &sgir, 4);
+            sgir = 0x0200000Eu; /* filter 2: SGI 14 to cpu0 */
+            address_space_write(&address_space_memory,
+                                PVC03V_GIC_DIST + 0xf00,
+                                MEMTXATTRS_UNSPECIFIED, &sgir, 4);
+            current_cpu = saved;
+        }
+    }
+    timer_mod(s->tick_sgi_timer,
+              qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 1);
 }
 
 static void pvc03v_gfx_update(void *opaque)
@@ -1683,6 +2201,15 @@ static void pvc03v_init(MachineState *machine)
         s->nand_flash_len = PVC03V_NAND_FLASH_SIZE;
     }
 
+    /* Media/DSP microcode window (see PVC03V_MEDIA_RAM_BASE).  The
+     * stage-job builder copies two blobs from program data into
+     * 0x7B000000..0x7B030000; this RAM sits immediately below the
+     * loader2 DDR alias at 0x7B100000. */
+    memory_region_init_ram(&s->media_ram, NULL, "pvc03v.media_ram",
+                           PVC03V_MEDIA_RAM_SIZE, &error_fatal);
+    memory_region_add_subregion(sysmem, PVC03V_MEDIA_RAM_BASE,
+                                &s->media_ram);
+
     /* loader2 body executes at 0x7b100000, which is DDR+0x0b000000. */
     memory_region_init_alias(&s->dram_low, NULL, "pvc03v.dram_low",
                              machine->ram, PVC03V_DRAM_LOW_OFFSET,
@@ -1718,6 +2245,24 @@ static void pvc03v_init(MachineState *machine)
                                             &s->stage_status, 2);
     }
 
+    /* Bring-up: channel abort shim (see pvc03v_chan_ctl_write). */
+    if (getenv("PVC03V_CHAN_STUB") == NULL ||
+        strcmp(getenv("PVC03V_CHAN_STUB"), "0") != 0) {
+        int ch;
+
+        for (ch = 0; ch < PVC03V_CHAN_COUNT; ch++) {
+            s->chan_ctl_ctx[ch].s = s;
+            s->chan_ctl_ctx[ch].ch = ch;
+            memory_region_init_io(&s->chan_ctl[ch], NULL,
+                                  &pvc03v_chan_ctl_ops,
+                                  &s->chan_ctl_ctx[ch],
+                                  "pvc03v.chan_ctl", 0x10);
+            memory_region_add_subregion_overlap(sysmem,
+                PVC03V_UART_BASE + ch * PVC03V_UART_STRIDE + 0x30,
+                &s->chan_ctl[ch], 2);
+        }
+    }
+
     memory_region_init_ram(&s->periph, NULL, "pvc03v.periph",
                            PVC03V_PERIPH_SIZE, &error_fatal);
     memory_region_add_subregion(sysmem, PVC03V_PERIPH_BASE, &s->periph);
@@ -1742,20 +2287,31 @@ static void pvc03v_init(MachineState *machine)
     sysbus_mmio_map(SYS_BUS_DEVICE(s->gic), 0, PVC03V_GIC_DIST);
 
     /*
-     * The GIC main CPU interface region uses the current CPU to select the
-     * banked state, so map it once per core at the architectural offset
-     * (0x70002000 + core * 0x8000) through aliases.
+     * Per-core GICC windows.  Window 0 is the real banked region (its
+     * accesses come from core 0).  Windows 1..3 are proxies that borrow
+     * the matching vCPU identity so cross-core writes (the firmware uses
+     * fixed bases, e.g. 0x7001A000 for core 3) always reach that core's
+     * bank instead of the caller's.
      */
     {
         MemoryRegion *cpuif = sysbus_mmio_get_region(SYS_BUS_DEVICE(s->gic), 1);
-        static MemoryRegion cpuif_alias[PVC03V_NUM_CPUS];
+        hwaddr cpuif_size = memory_region_size(cpuif);
 
-        for (i = 0; i < s->num_cpus; i++) {
-            memory_region_init_alias(&cpuif_alias[i], NULL, "gic_cpu_alias",
-                                     cpuif, 0, memory_region_size(cpuif));
+        memory_region_init_alias(&s->gic_cpu_win[0], NULL, "gic_cpu_alias0",
+                                 cpuif, 0, cpuif_size);
+        memory_region_add_subregion(sysmem, PVC03V_GIC_CPUIF,
+                                    &s->gic_cpu_win[0]);
+
+        for (i = 1; i < s->num_cpus; i++) {
+            s->gic_cpu_win_ctx[i].s = s;
+            s->gic_cpu_win_ctx[i].cpu = i;
+            memory_region_init_io(&s->gic_cpu_win[i], NULL,
+                                  &pvc03v_gic_cpu_win_ops,
+                                  &s->gic_cpu_win_ctx[i],
+                                  "gic_cpu_window", cpuif_size);
             memory_region_add_subregion(sysmem,
                     PVC03V_GIC_CPUIF + i * PVC03V_GIC_CPU_STRIDE,
-                    &cpuif_alias[i]);
+                    &s->gic_cpu_win[i]);
         }
     }
 
@@ -1832,7 +2388,28 @@ static void pvc03v_init(MachineState *machine)
         s->sched_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL,
                                       pvc03v_sched_tickle, s);
         timer_mod(s->sched_timer,
-                  qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 30000);
+                  qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) +
+                  ((getenv("PVC03V_TICKLE_11C") != NULL &&
+                    strcmp(getenv("PVC03V_TICKLE_11C"), "0") != 0)
+                   ? 1000 : 30000));
+    }
+
+    /* Bring-up: resource-service completion (see pvc03v_res_service_stub). */
+    if (getenv("PVC03V_RES_SVC_STUB") == NULL ||
+        strcmp(getenv("PVC03V_RES_SVC_STUB"), "0") != 0) {
+        s->res_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL,
+                                    pvc03v_res_service_stub, s);
+        timer_mod(s->res_timer,
+                  qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 1000);
+    }
+
+    /* Bring-up: periodic SGI-14 tick source (see pvc03v_tick_sgi14). */
+    if (getenv("PVC03V_TICK_SGI14") != NULL &&
+        strcmp(getenv("PVC03V_TICK_SGI14"), "0") != 0) {
+        s->tick_sgi_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL,
+                                         pvc03v_tick_sgi14, s);
+        timer_mod(s->tick_sgi_timer,
+                  qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 1000);
     }
 
     /* ---- virtual key controller ------------------------------------- */
@@ -1854,9 +2431,29 @@ static void pvc03v_init(MachineState *machine)
         qdev_prop_set_uint32(dev, "freq1", 1000000);
         sysbus_realize_and_unref(sbd, &error_fatal);
         sysbus_mmio_map(sbd, 0, PVC03V_SP804_BASE + i * PVC03V_SP804_STRIDE);
-        if (i == 0) {
+        /* Each of the 13 blocks has its own SPI starting at INTID 36,
+         * and the RTOS enables INTID 36 (timer 0) as its system tick.
+         * The GIC's external input line N maps to INTID N + 32, so the
+         * connection must subtract GIC_INTERNAL; wiring the INTID
+         * directly lands the timer on INTID 68, which the guest never
+         * enables (observed as gic_set_irq irq 68 with no delivery).
+         * The SoC routes the PrimeCell level output through a pulse
+         * shaper (see PVC03VTimerPulse); the RTOS tick ISR does not
+         * clear SP804 TimerXIntClr, so a plain level connection yields
+         * exactly one interrupt.  PVC03V_TIMER_PULSE=0 restores the
+         * direct (unshaped) wiring for comparison. */
+        s->sp804_pulse[i].out =
+            qdev_get_gpio_in(s->gic, PVC03V_IRQ_SP804 + i - 32);
+        s->sp804_pulse[i].lower =
+            timer_new_ns(QEMU_CLOCK_VIRTUAL, pvc03v_sp804_pulse_lower,
+                         &s->sp804_pulse[i]);
+        if (getenv("PVC03V_TIMER_PULSE") == NULL ||
+            strcmp(getenv("PVC03V_TIMER_PULSE"), "0") != 0) {
             sysbus_connect_irq(sbd, 0,
-                               qdev_get_gpio_in(s->gic, PVC03V_IRQ_SP804));
+                               qemu_allocate_irq(pvc03v_sp804_pulse,
+                                                 &s->sp804_pulse[i], 0));
+        } else {
+            sysbus_connect_irq(sbd, 0, s->sp804_pulse[i].out);
         }
         s->timer[i] = dev;
     }
