@@ -1,0 +1,17 @@
+--- a/hw/timer/arm_timer.c
++++ b/hw/timer/arm_timer.c
+@@ -59,6 +59,14 @@
+     case 6: /* TimerBGLoad */
+         return s->limit;
+     case 1: /* TimerValue */
++        /* pvc03v bring-up: the firmware uses the SP804 as a free-running
++         * time base but programs only the interrupt-enable bit, leaving
++         * ENABLE clear.  Return a virtual decrementing count in that case
++         * so delay loops make progress instead of spinning on zero. */
++        if (!(s->control & TIMER_CTRL_ENABLE)) {
++            return 0xFFFFFFFFu -
++                   (uint32_t)(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1000);
++        }
+         return ptimer_get_count(s->timer);
+     case 2: /* TimerControl */
+         return s->control;

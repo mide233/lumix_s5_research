@@ -1,0 +1,53 @@
+#!/bin/sh
+# Build QEMU 8.2.2 with the pvc03v machine model.
+#
+#   ./qemu/build_qemu.sh [QEMU_SRC] [BUILD_DIR]
+#
+# QEMU_SRC defaults to tools_re/qemu-8.2.2 (the extracted qemu-8.2.2 tarball).
+# BUILD_DIR defaults to tools_re/qemu-build.
+set -eu
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+root=$(CDPATH= cd -- "$here/.." && pwd)
+src=${1:-$root/tools_re/qemu-8.2.2}
+build=${2:-$root/tools_re/qemu-build}
+
+if [ ! -f "$src/configure" ]; then
+    echo "QEMU source not found: $src" >&2
+    echo "Download qemu-8.2.2.tar.xz and extract it there, then rerun." >&2
+    exit 1
+fi
+
+echo "==> installing pvc03v.c into $src"
+cp "$here/pvc03v.c" "$src/hw/arm/pvc03v.c"
+
+apply_if_missing() {
+    marker=$1
+    patchfile=$2
+    file=$3
+    if grep -q "$marker" "$src/$file"; then
+        echo "==> already applied: $patchfile"
+    else
+        echo "==> applying $patchfile"
+        patch -p1 -d "$src" < "$here/patches/$patchfile"
+    fi
+}
+
+apply_if_missing CONFIG_PVC03V 0001-hw-arm-register-pvc03v.patch hw/arm/meson.build
+apply_if_missing 'config PVC03V' 0002-hw-arm-kconfig-pvc03v.patch hw/arm/Kconfig
+apply_if_missing 'pvc03v bring-up' 0003-hw-timer-sp804-virtual-counter.patch hw/timer/arm_timer.c
+
+if [ ! -f "$build/Makefile" ]; then
+    echo "==> configuring in $build"
+    mkdir -p "$build"
+    (cd "$build" && "$src/configure" \
+        --target-list=arm-softmmu \
+        --disable-werror --disable-docs --disable-gtk --disable-sdl \
+        --disable-vnc --disable-opengl --disable-spice \
+        --disable-guest-agent --disable-tools --disable-tcg-interpreter)
+fi
+
+echo "==> building qemu-system-arm"
+(cd "$build" && ninja qemu-system-arm)
+
+echo "==> done: $build/qemu-system-arm"
+"$build/qemu-system-arm" -M help | grep pvc03v || true

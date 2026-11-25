@@ -23,6 +23,13 @@ notes/repos/
 
 # --- vendored Python 库（56M，pip 可装 unicorn==2.1.4）---
 .pylib/
+.pylib2/
+
+# --- QEMU 源码/构建产物（自定义 machine 源码在 qemu/ 入库）---
+tools_re/qemu-8.2.2/
+tools_re/qemu-8.2.2.tar.xz
+tools_re/qemu-build/
+tools_re/gh_url.txt
 
 # --- 个人文件（微信截图等，不入库）---
 third_part_information/

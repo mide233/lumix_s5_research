@@ -1,0 +1,593 @@
+/*
+ * Panasonic LUMIX DC-S5 (pvc03v) board emulation
+ *
+ * Minimal machine model for bringing up the official firmware boot chain:
+ *   4x Cortex-A7, 512 MiB DDR at 0x80000000, on-chip SRAM at 0x70000000,
+ *   GIC-400 at 0x70001000, SP804 timers, PL011 UARTs, NAND controller stub,
+ *   and RAM-backed stubs for the system-control windows.
+ *
+ * The machine intentionally does not use arm_load_kernel(): the firmware
+ * images are raw binaries linked at absolute addresses (loader1 at 0,
+ * loader3 at 0x80000000, program at 0x86280000).  -kernel loads the image
+ * at 0x80000000 and starts every CPU there; additional images (program.bin)
+ * can be placed with -device loader,file=...,addr=0x86280000.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 2 of the License, or
+ * (at your option) any later version.
+ */
+
+#include "qemu/osdep.h"
+#include "qemu/units.h"
+#include "qapi/error.h"
+#include "qemu/error-report.h"
+#include "hw/boards.h"
+#include "hw/char/serial.h"
+#include "chardev/char.h"
+#include "hw/qdev-properties.h"
+#include "hw/sysbus.h"
+#include "hw/arm/boot.h"
+#include "target/arm/cpu.h"
+#include "hw/intc/arm_gic.h"
+#include "hw/loader.h"
+#include "hw/misc/unimp.h"
+#include "hw/irq.h"
+#include "exec/address-spaces.h"
+#include "sysemu/reset.h"
+#include "sysemu/sysemu.h"
+#include "qemu/timer.h"
+#include "net/net.h"
+
+#define PVC03V_NUM_CPUS        4
+#define PVC03V_RAM_BASE        0x80000000ULL
+#define PVC03V_RAM_SIZE        (512 * MiB)
+#define PVC03V_LOW_RAM_BASE    0x00000000ULL
+#define PVC03V_LOW_RAM_SIZE    (1 * MiB)
+#define PVC03V_SRAM_BASE       0x70000000ULL
+#define PVC03V_SRAM_SIZE       (256 * KiB)
+#define PVC03V_SYSCTL_BASE     0x7C000000ULL
+#define PVC03V_SYSCTL_SIZE     (2 * MiB)
+#define PVC03V_PERIPH_BASE     0x7F000000ULL
+#define PVC03V_PERIPH_SIZE     (2 * MiB)
+
+#define PVC03V_GIC_DIST        0x70001000ULL
+#define PVC03V_GIC_CPUIF       0x70002000ULL
+#define PVC03V_GIC_CPU_STRIDE  0x8000ULL
+#define PVC03V_UART_BASE       0x7F050000ULL
+#define PVC03V_UART_STRIDE     0x1000ULL
+#define PVC03V_SP804_BASE      0x7F020000ULL
+#define PVC03V_SP804_STRIDE    0x1000ULL
+#define PVC03V_SP804_COUNT     13
+/* Firmware-private serial channels (loader3 table at low RAM 0x97f8). */
+#define PVC03V_FWUART_BASE     0x7F040000ULL
+#define PVC03V_FWUART_STRIDE   0x1000ULL
+#define PVC03V_FWUART_COUNT    7
+/* Free-running microsecond counter used by the loader3 delay engine.
+ * loader3 reads [0x6ff8] as a pointer and then [ptr + 4] as the counter,
+ * so the table is programmed with (counter_base - 4). */
+#define PVC03V_TICK_BASE       0x7F02F000ULL
+/* SP804 is private to hw/timer/arm_timer.c (no public header). */
+#define TYPE_SP804 "sp804"
+
+/* GIC SPI numbers (INTID = 32 + SPI).  From the official DTB. */
+#define PVC03V_IRQ_SP804       24
+#define PVC03V_IRQ_UART0       53
+#define PVC03V_IRQ_UART1       54
+#define PVC03V_IRQ_UART2       262
+#define PVC03V_IRQ_UART3       263
+#define PVC03V_IRQ_UART4       264
+
+/* Enough lines for UART4 (264) plus the internal 32. */
+#define PVC03V_GIC_NUM_IRQ     544
+
+typedef struct PVC03VState {
+    MachineState parent_obj;
+
+    ARMCPU cpus[PVC03V_NUM_CPUS];
+    int num_cpus;
+    DeviceState *gic;
+    DeviceState *timer[PVC03V_SP804_COUNT];
+    MemoryRegion low_ram;
+    MemoryRegion low_alias;
+    MemoryRegion sram;
+    MemoryRegion sysctl;
+    MemoryRegion periph;
+    MemoryRegion nand;
+    uint8_t nand_regs[0x1000];
+    MemoryRegion tick;
+    MemoryRegion fwuart;
+    uint32_t fwuart_regs[PVC03V_FWUART_COUNT][0x20];
+    uint8_t fwuart_rx[PVC03V_FWUART_COUNT][64];
+    uint8_t fwuart_rx_head[PVC03V_FWUART_COUNT];
+    uint8_t fwuart_rx_tail[PVC03V_FWUART_COUNT];
+    bool kernel_loaded;
+} PVC03VState;
+
+#define TYPE_PVC03V_MACHINE "pvc03v-machine"
+OBJECT_DECLARE_SIMPLE_TYPE(PVC03VState, PVC03V_MACHINE)
+
+static uint64_t pvc03v_tick_read(void *opaque, hwaddr offset, unsigned size)
+{
+    /* 1 MHz free-running counter: the loaders compare two samples. */
+    return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1000;
+}
+
+static void pvc03v_tick_write(void *opaque, hwaddr offset,
+                              uint64_t value, unsigned size)
+{
+    /* read-only */
+}
+
+static const MemoryRegionOps pvc03v_tick_ops = {
+    .read = pvc03v_tick_read,
+    .write = pvc03v_tick_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+/*
+ * Firmware-private serial block (0x7f040000..0x7f046000, 7 channels).
+ *
+ * loader3's putc/getc engine treats each channel as a 16-bit register bank:
+ *   +0x04 control, +0x08 data, +0x0c status (bit0 TX ready, bit3 RX ready).
+ * The channels are polled, so returning "TX always ready, no RX" is enough
+ * to let the early boot code emit its diagnostics.  Data bytes are forwarded
+ * to the first QEMU serial backend (the -nographic console).
+ */
+static uint64_t pvc03v_fwuart_read(void *opaque, hwaddr offset, unsigned size)
+{
+    PVC03VState *s = opaque;
+    unsigned ch = offset / PVC03V_FWUART_STRIDE;
+    unsigned reg = (offset % PVC03V_FWUART_STRIDE) >> 2;
+
+    if (ch >= PVC03V_FWUART_COUNT || reg >= 0x20) {
+        return 0;
+    }
+    if ((reg << 2) == 0x0c) {
+        uint8_t head = s->fwuart_rx_head[ch];
+        uint8_t tail = s->fwuart_rx_tail[ch];
+
+        /* Status bits used by loader3's serial helper:
+         *   bit0 = controller ready (must be 1)
+         *   bit1 = TX ready
+         *   bit2 = RX data available
+         *   bit3 = TX busy (must stay 0, otherwise the TX loop stalls).
+         * The helper shifts status left by 29 and tests N, i.e. it polls
+         * bit2 for RX, not bit3. */
+        return 0x0003 | (head != tail ? 0x0004 : 0);
+    }
+    if ((reg << 2) == 0x08) {
+        uint8_t head = s->fwuart_rx_head[ch];
+        uint8_t tail = s->fwuart_rx_tail[ch];
+        if (head != tail) {
+            uint8_t c = s->fwuart_rx[ch][head];
+            s->fwuart_rx_head[ch] = (head + 1) & 63;
+            return c;
+        }
+        return 0;
+    }
+    return s->fwuart_regs[ch][reg];
+}
+
+static void pvc03v_fwuart_write(void *opaque, hwaddr offset,
+                                uint64_t value, unsigned size)
+{
+    PVC03VState *s = opaque;
+    unsigned ch = offset / PVC03V_FWUART_STRIDE;
+    unsigned reg = (offset % PVC03V_FWUART_STRIDE) >> 2;
+    Chardev *chr;
+
+    if (ch >= PVC03V_FWUART_COUNT || reg >= 0x20) {
+        return;
+    }
+
+    if ((reg << 2) == 0x08) {
+        uint8_t c = value;
+        uint8_t head = s->fwuart_rx_tail[ch];
+        uint8_t next = (head + 1) & 63;
+
+        chr = serial_hd(0);
+        if (chr) {
+            qemu_chr_write_all(chr, &c, 1);
+        }
+        /* Bring-up experiment: return a zero ACK byte instead of
+         * looping the command back.  Many firmware serial protocols
+         * treat 0 as "ready/success"; echoing the command may look
+         * like an invalid reply and trigger endless retries. */
+        if (next != s->fwuart_rx_head[ch]) {
+            s->fwuart_rx[ch][head] = 0;
+            s->fwuart_rx_tail[ch] = next;
+        }
+        return;
+    }
+    s->fwuart_regs[ch][reg] = value;
+}
+
+static const MemoryRegionOps pvc03v_fwuart_ops = {
+    .read = pvc03v_fwuart_read,
+    .write = pvc03v_fwuart_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+/*
+ * Minimal NAND flash controller model for the firmware boot path.
+ *
+ * The loader/program poll +0x04 for command completion, +0x06 for ready,
+ * +0x22 for R/B status and +0x40/+0x42 for controller ready/error.  The
+ * data port at +0x1c currently returns the programmed register bytes (all
+ * ones after reset); a real page stream can be added once the probe path
+ * reaches it.
+ */
+static uint64_t pvc03v_nand_read(void *opaque, hwaddr offset, unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint32_t v = 0;
+    unsigned i;
+
+    if (offset + size > 0x1000) {
+        return 0;
+    }
+    for (i = 0; i < size; i++) {
+        hwaddr a = offset + i;
+        uint8_t b;
+        switch (a) {
+        case 0x04: case 0x05:
+            b = 0;              /* command/trigger: always complete */
+            break;
+        case 0x06:
+            b = 1;              /* ready */
+            break;
+        case 0x07:
+            b = 0;
+            break;
+        case 0x22:
+            b = 5;              /* R/B#: ready + bit2 */
+            break;
+        case 0x23:
+            b = 0;
+            break;
+        case 0x40: case 0x41:
+        case 0x42: case 0x43:
+            b = 0;              /* ready, no error */
+            break;
+        case 0x6c:
+            b = 1;              /* capability: channel 1 */
+            break;
+        case 0x6d:
+            b = 0;
+            break;
+        default:
+            b = s->nand_regs[a];
+            break;
+        }
+        v |= (uint32_t)b << (8 * i);
+    }
+    return v;
+}
+
+static void pvc03v_nand_write(void *opaque, hwaddr offset,
+                              uint64_t value, unsigned size)
+{
+    PVC03VState *s = opaque;
+    unsigned i;
+
+    if (offset + size > 0x1000) {
+        return;
+    }
+    for (i = 0; i < size; i++) {
+        hwaddr a = offset + i;
+        if (a == 0x04 || a == 0x05) {
+            continue;           /* command register self-clears */
+        }
+        s->nand_regs[a] = (value >> (8 * i)) & 0xff;
+    }
+}
+
+static const MemoryRegionOps pvc03v_nand_ops = {
+    .read = pvc03v_nand_read,
+    .write = pvc03v_nand_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+static void pvc03v_reset(void *opaque)
+{
+    PVC03VState *s = opaque;
+    int i;
+
+    /* All four cores enter the boot image at its link address.  loader3
+     * dispatches cores from there; loader1 does the same via MPIDR. */
+    if (s->kernel_loaded) {
+        static const uint32_t nand_probe_ok = 0x47702000; /* movs r0,#0; bx lr */
+        /*
+         * Direct loader3 boot shortcut: loader1/loader2 normally leave the
+         * per-core "present" bits and the delay-engine table in low RAM.
+         * Seed both so loader3 can run without the full NAND chain.
+         */
+        uint8_t *low = memory_region_get_ram_ptr(&s->low_ram);
+        uint8_t *sram = memory_region_get_ram_ptr(&s->sram);
+
+        memset(s->nand_regs, 0, sizeof(s->nand_regs));
+        s->nand_regs[0x1c] = 0xff;
+        s->nand_regs[0x1d] = 0xff;
+
+        *(uint32_t *)(low + 0x6FF8) = (uint32_t)(PVC03V_TICK_BASE - 4);
+        *(uint32_t *)(low + 0x6FFC) = (uint32_t)(PVC03V_TICK_BASE - 4);
+        *(uint32_t *)(sram + 0x29CF0) = 0x08080808;
+        /* Pre-publish the secondary-core entry so they do not race ahead of
+         * core0's mailbox writes, fall into WFI, and sleep forever. */
+        *(uint32_t *)(sram + 0x29CE0) = 0x00004770;  /* Thumb bx lr shim */
+        *(uint32_t *)(sram + 0x29CE4) = 0x00000330;
+        *(uint32_t *)(sram + 0x29CE8) = 0x00000330;
+        *(uint32_t *)(sram + 0x29CEC) = 0x00000330;
+
+        /* loader3's serial-channel pointer table (normally staged by the
+         * earlier boot stages from image3). */
+        for (i = 0; i < PVC03V_FWUART_COUNT; i++) {
+            *(uint32_t *)(low + 0x97F8 + i * 4) =
+                (uint32_t)(PVC03V_FWUART_BASE + i * PVC03V_FWUART_STRIDE);
+        }
+
+        /* Bring-up shim: loader3 probes the NAND part before dispatching the
+         * RTOS, and our NAND controller is not modeled yet.  Return "probe
+         * succeeded" so the rest of the boot chain can be exercised.  Set
+         * PVC03V_NAND_BYPASS=0 to disable once the NAND model lands. */
+        if (!getenv("PVC03V_NAND_BYPASS") ||
+            strcmp(getenv("PVC03V_NAND_BYPASS"), "0") != 0) {
+            address_space_write(&address_space_memory, 0x80005DC8,
+                                MEMTXATTRS_UNSPECIFIED,
+                                &nand_probe_ok, sizeof(nand_probe_ok));
+        }
+
+        /* The RTOS uses the SP804 second timer as a free-running 32-bit
+         * timebase (board table [0x06FF2A50][1] = 0x7F020020).  The full
+         * boot chain primes it; when booting program directly, start both
+         * counters of every SP804 block in free-running mode. */
+        for (i = 0; i < PVC03V_SP804_COUNT; i++) {
+            uint64_t base = PVC03V_SP804_BASE + i * PVC03V_SP804_STRIDE;
+            uint32_t ctrl = 0x82; /* ENABLE | 32BIT, free-running */
+
+            address_space_write(&address_space_memory, base + 0x0C,
+                                MEMTXATTRS_UNSPECIFIED, &ctrl, sizeof(ctrl));
+            address_space_write(&address_space_memory, base + 0x2C,
+                                MEMTXATTRS_UNSPECIFIED, &ctrl, sizeof(ctrl));
+        }
+
+        for (i = 0; i < s->num_cpus; i++) {
+            ARMCPU *cpu = &s->cpus[i];
+            CPUClass *cc = CPU_GET_CLASS(cpu);
+
+            /* The normal boot chain enables CP10/CP11 and FPEXC before the
+             * RTOS starts; when booting program directly, do it for it. */
+            cpu->env.cp15.cpacr_el1 = 0x00F00000;
+            cpu->env.vfp.xregs[ARM_VFP_FPEXC] = 0x40000000;
+
+            cc->set_pc(CPU(cpu), PVC03V_RAM_BASE);
+        }
+    }
+}
+
+static void pvc03v_unimp(MachineState *machine, const char *name,
+                         hwaddr base, hwaddr size)
+{
+    DeviceState *dev = qdev_new(TYPE_UNIMPLEMENTED_DEVICE);
+    SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
+
+    qdev_prop_set_string(dev, "name", name);
+    qdev_prop_set_uint64(dev, "size", size);
+    sysbus_realize_and_unref(sbd, &error_fatal);
+    sysbus_mmio_map(sbd, 0, base);
+}
+
+static void pvc03v_init(MachineState *machine)
+{
+    PVC03VState *s = PVC03V_MACHINE(machine);
+    MemoryRegion *sysmem = get_system_memory();
+    int i;
+
+    if (machine->ram_size != PVC03V_RAM_SIZE) {
+        error_report("pvc03v: RAM size must be %" PRIu64 " MiB",
+                     PVC03V_RAM_SIZE / MiB);
+        exit(1);
+    }
+
+    if (machine->smp.cpus < 1 || machine->smp.cpus > PVC03V_NUM_CPUS) {
+        error_report("pvc03v: unsupported CPU count %d", machine->smp.cpus);
+        exit(1);
+    }
+    s->num_cpus = machine->smp.cpus;
+
+    /* ---- CPU complex ------------------------------------------------ */
+    for (i = 0; i < s->num_cpus; i++) {
+        object_initialize_child(OBJECT(machine), "cpu[*]", &s->cpus[i],
+                                ARM_CPU_TYPE_NAME("cortex-a7"));
+        qdev_realize(DEVICE(&s->cpus[i]), NULL, &error_fatal);
+    }
+
+    /* ---- RAM -------------------------------------------------------- */
+    memory_region_add_subregion(sysmem, PVC03V_RAM_BASE, machine->ram);
+
+    /* The SoC exposes the first 256 MiB of DDR through a low alias at
+     * 0x00000000 (the firmware's page tables identity-map 0x06000000 and
+     * jumps to program at 0x06280004, while the same bytes also live at
+     * 0x86280000).  Add the alias first and let low_ram shadow the boot
+     * SRAM window at 0x0..0xFFFFF below. */
+    memory_region_init_alias(&s->low_alias, NULL, "pvc03v.low_alias",
+                             machine->ram, 0, 0x10000000);
+    memory_region_add_subregion(sysmem, 0, &s->low_alias);
+
+    memory_region_init_ram(&s->low_ram, NULL, "pvc03v.lowram",
+                           PVC03V_LOW_RAM_SIZE, &error_fatal);
+    memory_region_add_subregion(sysmem, PVC03V_LOW_RAM_BASE, &s->low_ram);
+
+    memory_region_init_ram(&s->sram, NULL, "pvc03v.sram",
+                           PVC03V_SRAM_SIZE, &error_fatal);
+    memory_region_add_subregion(sysmem, PVC03V_SRAM_BASE, &s->sram);
+
+    memory_region_init_ram(&s->sysctl, NULL, "pvc03v.sysctl",
+                           PVC03V_SYSCTL_SIZE, &error_fatal);
+    memory_region_add_subregion(sysmem, PVC03V_SYSCTL_BASE, &s->sysctl);
+
+    memory_region_init_ram(&s->periph, NULL, "pvc03v.periph",
+                           PVC03V_PERIPH_SIZE, &error_fatal);
+    memory_region_add_subregion(sysmem, PVC03V_PERIPH_BASE, &s->periph);
+
+    memory_region_init_io(&s->tick, NULL, &pvc03v_tick_ops, s,
+                          "pvc03v.tick", 0x1000);
+    memory_region_add_subregion(sysmem, PVC03V_TICK_BASE, &s->tick);
+
+    memory_region_init_io(&s->fwuart, NULL, &pvc03v_fwuart_ops, s,
+                          "pvc03v.fwuart",
+                          PVC03V_FWUART_COUNT * PVC03V_FWUART_STRIDE);
+    memory_region_add_subregion(sysmem, PVC03V_FWUART_BASE, &s->fwuart);
+
+    /* ---- GIC -------------------------------------------------------- */
+    s->gic = qdev_new(TYPE_ARM_GIC);
+    qdev_prop_set_uint32(s->gic, "num-cpu", s->num_cpus);
+    qdev_prop_set_uint32(s->gic, "num-irq", PVC03V_GIC_NUM_IRQ);
+    qdev_prop_set_uint32(s->gic, "revision", 2);
+    qdev_prop_set_bit(s->gic, "has-security-extensions", false);
+    qdev_prop_set_bit(s->gic, "has-virtualization-extensions", true);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(s->gic), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(s->gic), 0, PVC03V_GIC_DIST);
+
+    /*
+     * The GIC main CPU interface region uses the current CPU to select the
+     * banked state, so map it once per core at the architectural offset
+     * (0x70002000 + core * 0x8000) through aliases.
+     */
+    {
+        MemoryRegion *cpuif = sysbus_mmio_get_region(SYS_BUS_DEVICE(s->gic), 1);
+        static MemoryRegion cpuif_alias[PVC03V_NUM_CPUS];
+
+        for (i = 0; i < s->num_cpus; i++) {
+            memory_region_init_alias(&cpuif_alias[i], NULL, "gic_cpu_alias",
+                                     cpuif, 0, memory_region_size(cpuif));
+            memory_region_add_subregion(sysmem,
+                    PVC03V_GIC_CPUIF + i * PVC03V_GIC_CPU_STRIDE,
+                    &cpuif_alias[i]);
+        }
+    }
+
+    for (i = 0; i < s->num_cpus; i++) {
+        int ppibase = (PVC03V_GIC_NUM_IRQ - 32) + i * 32 + 16;
+
+        sysbus_connect_irq(SYS_BUS_DEVICE(s->gic), i,
+                           qdev_get_gpio_in(DEVICE(&s->cpus[i]), ARM_CPU_IRQ));
+        sysbus_connect_irq(SYS_BUS_DEVICE(s->gic), i + s->num_cpus,
+                           qdev_get_gpio_in(DEVICE(&s->cpus[i]), ARM_CPU_FIQ));
+        sysbus_connect_irq(SYS_BUS_DEVICE(s->gic), i + 2 * s->num_cpus,
+                           qdev_get_gpio_in(DEVICE(&s->cpus[i]), ARM_CPU_VIRQ));
+        sysbus_connect_irq(SYS_BUS_DEVICE(s->gic), i + 3 * s->num_cpus,
+                           qdev_get_gpio_in(DEVICE(&s->cpus[i]), ARM_CPU_VFIQ));
+
+        /* CPU generic timer PPIs: physical 30, virtual 27, hyp 26, sec 29. */
+        qdev_connect_gpio_out(DEVICE(&s->cpus[i]), GTIMER_PHYS,
+                              qdev_get_gpio_in(s->gic, ppibase + 14));
+        qdev_connect_gpio_out(DEVICE(&s->cpus[i]), GTIMER_VIRT,
+                              qdev_get_gpio_in(s->gic, ppibase + 11));
+        qdev_connect_gpio_out(DEVICE(&s->cpus[i]), GTIMER_HYP,
+                              qdev_get_gpio_in(s->gic, ppibase + 10));
+        qdev_connect_gpio_out(DEVICE(&s->cpus[i]), GTIMER_SEC,
+                              qdev_get_gpio_in(s->gic, ppibase + 13));
+    }
+
+    /* ---- SP804 timers (DTB: 13 blocks at 0x7f020000) ---------------- */
+    for (i = 0; i < PVC03V_SP804_COUNT; i++) {
+        DeviceState *dev = qdev_new(TYPE_SP804);
+        SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
+
+        qdev_prop_set_uint32(dev, "freq0", 1000000);
+        qdev_prop_set_uint32(dev, "freq1", 1000000);
+        sysbus_realize_and_unref(sbd, &error_fatal);
+        sysbus_mmio_map(sbd, 0, PVC03V_SP804_BASE + i * PVC03V_SP804_STRIDE);
+        if (i == 0) {
+            sysbus_connect_irq(sbd, 0,
+                               qdev_get_gpio_in(s->gic, PVC03V_IRQ_SP804));
+        }
+        s->timer[i] = dev;
+    }
+
+    /* ---- PL011 UARTs ------------------------------------------------ */
+    serial_mm_init(sysmem, PVC03V_UART_BASE + 0 * PVC03V_UART_STRIDE, 2,
+                   qdev_get_gpio_in(s->gic, PVC03V_IRQ_UART0),
+                   115200, serial_hd(0), DEVICE_NATIVE_ENDIAN);
+    serial_mm_init(sysmem, PVC03V_UART_BASE + 1 * PVC03V_UART_STRIDE, 2,
+                   qdev_get_gpio_in(s->gic, PVC03V_IRQ_UART1),
+                   115200, serial_hd(1), DEVICE_NATIVE_ENDIAN);
+    serial_mm_init(sysmem, PVC03V_UART_BASE + 2 * PVC03V_UART_STRIDE, 2,
+                   qdev_get_gpio_in(s->gic, PVC03V_IRQ_UART2),
+                   115200, serial_hd(2), DEVICE_NATIVE_ENDIAN);
+    serial_mm_init(sysmem, PVC03V_UART_BASE + 3 * PVC03V_UART_STRIDE, 2,
+                   qdev_get_gpio_in(s->gic, PVC03V_IRQ_UART3),
+                   115200, serial_hd(3), DEVICE_NATIVE_ENDIAN);
+    serial_mm_init(sysmem, PVC03V_UART_BASE + 4 * PVC03V_UART_STRIDE, 2,
+                   qdev_get_gpio_in(s->gic, PVC03V_IRQ_UART4),
+                   115200, serial_hd(4), DEVICE_NATIVE_ENDIAN);
+
+    /* ---- NAND controller ------------------------------------------- */
+    /* Placeholder until the loader1 NAND protocol is modeled.  The range
+     * is kept writable so probe code sees stable values. */
+    memory_region_init_io(&s->nand, NULL, &pvc03v_nand_ops, s,
+                          "pvc03v.nand", 0x1000);
+    memory_region_add_subregion(sysmem, 0x70021000, &s->nand);
+
+    /* ---- Unmodeled platform blocks --------------------------------- */
+    pvc03v_unimp(machine, "pvc03v.gpio", 0x7F039000, 0x1000);
+    pvc03v_unimp(machine, "pvc03v.i2c", 0x7F038000, 0x1000);
+
+    /* ---- Kernel / boot image --------------------------------------- */
+    if (machine->kernel_filename) {
+        hwaddr entry = PVC03V_RAM_BASE;
+        ssize_t size;
+
+        size = load_image_targphys(machine->kernel_filename, entry,
+                                   machine->ram_size);
+        if (size < 0) {
+            error_report("pvc03v: could not load kernel '%s'",
+                         machine->kernel_filename);
+            exit(1);
+        }
+        s->kernel_loaded = true;
+        qemu_register_reset(pvc03v_reset, s);
+        /* set_pc for the initial (pre-reset) boot too */
+        pvc03v_reset(s);
+    }
+
+    if (machine->ram_size < 512 * MiB) {
+        error_report("pvc03v: insufficient RAM");
+        exit(1);
+    }
+}
+
+static void pvc03v_machine_class_init(ObjectClass *oc, void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    mc->desc = "Panasonic LUMIX DC-S5 (pvc03v)";
+    mc->init = pvc03v_init;
+    mc->default_cpus = PVC03V_NUM_CPUS;
+    mc->min_cpus = 1;
+    mc->max_cpus = PVC03V_NUM_CPUS;
+    mc->default_ram_size = PVC03V_RAM_SIZE;
+    mc->default_ram_id = "pvc03v.ram";
+    mc->no_parallel = 1;
+    mc->no_floppy = 1;
+    mc->no_cdrom = 1;
+}
+
+static const TypeInfo pvc03v_machine_info = {
+    .name = TYPE_PVC03V_MACHINE,
+    .parent = TYPE_MACHINE,
+    .instance_size = sizeof(PVC03VState),
+    .class_init = pvc03v_machine_class_init,
+};
+
+static void pvc03v_machine_register_types(void)
+{
+    type_register_static(&pvc03v_machine_info);
+}
+
+type_init(pvc03v_machine_register_types)

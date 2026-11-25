@@ -24,7 +24,7 @@
 
 ## 2. 当前状态（一句话）
 
-相机健康、2.90、签名开关 0、未刷 flash；服务 USB + RAM 代码执行实证；**V29 容器 AES key 已恢复（槽 0x88AB4E88 + 5 轮 AES），全 48 分区明文落地 output/decrypted/（47/47 SHA 复验）**；SD 侧载改为 **exFAT-only**（RE_EXFAT.md，固件原生 exFAT 驱动已实证，等用户 exFAT 卡实测轮）；psm 线等联网轮。
+相机健康、2.90、签名开关 0、未刷 flash；服务 USB + RAM 代码执行实证；**V29 容器 AES key 已恢复（槽 0x88AB4E88 + 5 轮 AES），全 48 分区明文落地 output/decrypted/（47/47 SHA 复验）**；SD 侧载改为 **exFAT-only**（RE_EXFAT.md，固件原生 exFAT 驱动已实证，等用户 exFAT 卡实测轮）；**QEMU `pvc03v` 已能运行官方 program.bin 至 RTOS idle（QEMU.md，少量 bring-up 补丁）**；psm 线等联网轮。
 
 ---
 
@@ -44,6 +44,7 @@
 | `notes/RE_PROGRAM.md` | **主固件 program 逆向**（字面量池消费链方法论/更新器主函数 0686749e 四阶段全解：验签开关真身 0x06318000+0x1A+五项集齐门+三步 flash 编程/音效链 FUN_06479E5E/koutei 解析器 FUN_06771864/按键事件表 129 项/key 模板搬运者负结果） |
 | `notes/RE_VMLINUX.md` | **Linux 内核逆向**（kallsyms 关键符号/pvc 板级三破案：map_desc 3 项静态映射+从核释放向量页 fe000000/smp 与 RTOS bring-up 对照） |
 | `notes/RE_EXFAT.md` | **SD 侧载 exFAT 方案**（固件 0x0642xxxx 原生 exFAT 驱动：VBR 校验/主备引导挂载/字段解析；exfat_load.c 1.5 KiB：MBR+superfloppy/128 KiB 簇/无簇缓冲目录扫描/FAT 链+NoFatChain；Unicorn 7 用例全 PASS；runbook v3.0） |
+| `notes/QEMU.md` | **QEMU `pvc03v` 机器模型**（4×Cortex-A7/GIC-400/SP804/PL011/私有 UART/NAND stub；官方 program.bin 已运行至 RTOS idle；启动链/低地址别名/bring-up 补丁/调试方法/下一步） |
 | `src/README.md` | **重建源码树导航（14 模块）**：等效源码+中文注释+地址保真（boot/updater/sound/storage/koutei/input/psm/upnp/transfer/sysutil/platform/coproc/system/map） |
 | `notes/INDEX.md` | 本索引 |
 
@@ -162,8 +163,9 @@ SHA compress            0x068C32FA
 
 ## 9. 下一步
 
-1. **SD 侧载闭环轮**（等用户任意 exFAT 卡，无需 FAT32）：exfat_load.bin + LUMIX.BIN（RUNBOOK v3.0 仪式）；成功后再换 exfat_load_sfx.bin + LUMIX_SFX.BIN 做自定义对焦音。
-2. **psm 遥控 API 实测**（需用户 NORMAL+网络）：0x4ef50 已判负（RE_PSM_CGI.md），psm 重定性为 238 类型遥控 API——先只读 getstate 探测，验证协议模型。
-3. 解密产物深挖：RE 主干已全部收官——更新器主函数四阶段全解（RE_PROGRAM.md §3）、按键事件表 129 项（§5）、key 模板搬运者静态负结果（§7）、vmlinux pvc 板级破案（RE_VMLINUX.md）、协处理器容器家族判定（结构化私有流、非裸 Thumb、编码未解；5 seed 已导出；hm_d_nw=CDNN 权重最现实自定义入口）。重建源码树 /work/src 已 10/10 模块全部完成（见 src/README.md）。剩余 RE 待办 = psm 类型处理器全量 grep/POST multipart/装机对拍、postboot 压缩算法、协处理器编码破解。
-4. `koutei.dyc`/LUT 攻击面按需推进（零 flash 备选）。
-5. 把 `tools/` 按风险分级并补 README。
+1. **QEMU 全链**（无人值守主线）：在 `pvc03v` 上补 NAND 页模型，跑通 loader1→loader2→loader3→program 无补丁链；再补 CPU3 邮箱、SDHCI/SD 卡、传感器/PMIC/显示/USB，让固件走出 idle。构建/运行见 `qemu/README.md`，细节见 `notes/QEMU.md`。
+2. **SD 侧载闭环轮**（等用户任意 exFAT 卡，无需 FAT32）：exfat_load.bin + LUMIX.BIN（RUNBOOK v3.0 仪式）；成功后再换 exfat_load_sfx.bin + LUMIX_SFX.BIN 做自定义对焦音。
+3. **psm 遥控 API 实测**（需用户 NORMAL+网络）：0x4ef50 已判负（RE_PSM_CGI.md），psm 重定性为 238 类型遥控 API——先只读 getstate 探测，验证协议模型。
+4. 解密产物深挖：RE 主干已全部收官——更新器主函数四阶段全解（RE_PROGRAM.md §3）、按键事件表 129 项（§5）、key 模板搬运者静态负结果（§7）、vmlinux pvc 板级破案（RE_VMLINUX.md）、协处理器容器家族判定（结构化私有流、非裸 Thumb、编码未解；5 seed 已导出；hm_d_nw=CDNN 权重最现实自定义入口）。重建源码树 /work/src 已 10/10 模块全部完成（见 src/README.md）。剩余 RE 待办 = psm 类型处理器全量 grep/POST multipart/装机对拍、postboot 压缩算法、协处理器编码破解。
+5. `koutei.dyc`/LUT 攻击面按需推进（零 flash 备选）。
+6. 把 `tools/` 按风险分级并补 README。
