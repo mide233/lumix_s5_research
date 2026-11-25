@@ -137,6 +137,11 @@ timeout 30 qemu/run_full.sh /tmp/s5-full.uart
 - `program.bin` 由 QEMU 预载到物理 `0x86280000`（见 §4）；image3 目前
   不负责从 NAND 读取 program，这是与真机 boot 的已知差异。
 
+> 2026-11-26 更新：per-core GIC distributor 别名 + 两段式资源助手 stub +
+> 媒体状态窗口 stub 后，全链（`PVC03V_RTOS_TICKLE=0`）UART 达 **207 字节**，
+> 资源 stage 处理器运行到 phase-3 的 32 通道轮询循环；无 UDEF/Data Abort，
+> uiTSK001 保持 READY。tick-init/tickdesc 仍未到达（见 §7）。
+
 ## 4. Bring-up 补丁
 
 ### 4.1 全链 flash 补丁（`qemu/mk_flash_full.py`）
@@ -284,18 +289,41 @@ SPI 中断源，idle 核不会被定时器唤醒。
 从未被 dump（当时 RTOS payload 只取了前 2 MB + program 区）。合成资源 overlay
 （`qemu/mk_flash_full.py`，env `PVC03V_SYNTH_RESOURCE=1`，标记的 bring-up shim）
 以每页数据头 `"LOAD"+28 零字节`、五处提取行 spare 字段 {0,36,37,100,101}
-填充合成区，使五段拷贝全部读到有效 blob 并通过 cookie。当前瓶颈（已定位到
-调用链，机制未完全解码）：五段完成后系统在 stage4 上下文的 DMA 包装等待
-（`0x640c2ea` → `0x65b3984` → `0x65763a4` case-2 路径）中被调度器挂起
-（TCB +0xec=0x10 阻塞码，状态寄存器 `[0x7F000110]` 读 0 本应使等待退出，
-但 GDB 证明线程在状态读取之前即被阻塞）——tick-init（`0x63bad8a` →
-`0x64a8ec6` 写 GIC ISENABLER）与 UI/OSD 位于该门之后。
+填充合成区，使五段拷贝全部读到有效 blob 并通过 cookie。
+
+- **调度器跨核投递（2026-11-26，GDB/QMP 实测）**：固件用
+  `SGI 0`（`0x68e8134 → 0x68e7f0c(intid=0, targets=0xf, filter=1) →
+  GICD_SGIR @0x70001F00`）作为跨核重调度 IPI。真机每核按
+  `0x70001F00 + MPIDR*0x8000` 访问 distributor；原模型只映射了
+  `0x70001000` 一份，导致 core1..3 的 IPI 落进 SRAM。**已加 per-core
+  distributor 别名**（0x70009000/0x70011000/0x70019000）——之后不启用
+  任何心跳，固件自身的 IPI 即可把资源装载推进到 UART **207 字节**。
+- **缺资源助手 blob（L=108 / sector 0x6C00，0x1800 字节）**：stage 处理器
+  在 `0x644f9be` 把 `0x8C98940` 的 0x1800 字节拷到 SRAM `0x70028000`
+  并调用 `0x70028001`。合成 flash 的该块读回 0xff，模型用
+  **两段式 SRAM 助手 stub**（`PVC03V_SRAM_HELPER_STUB=0` 可关）顶替：
+  第一次调用保持 SRAM 栈让续体读 OUT 参数，第二次调用恢复调用者栈
+  （0x099b5f40，= TCB+8 + 0x108）后返回 0x63c88ab。
+- **媒体通道完成状态（0x7C160000 窗口）**：phase-3 的 stage 处理器
+  （`0x644ee40`）轮询 32 个通道的状态字（描述符表 `0x06fefaa0`，
+  状态指针 0x7C160000/0x14..0x98，控制指针 0x7C1600C0..0x124），
+  等待 bit0..3；控制寄存器写后需 bit4/bit8 置位。模型新增
+  `PVC03V_STAGE_STATUS_STUB`（默认开）：RTOS 向量就位后状态读返回
+  0x0F、控制回读 OR 0x110。轮询已放行，但系统仍停在同一 stage 处理
+  循环（UART 207），说明后续还缺真实资源 blob 的处理结果或媒体通道事件。
+
+当前瓶颈（已定位到寄存器/调用链）：**资源助手缺失导致的 stage 处理器空转**
+——控制器状态被 stub 置为完成，但真实 0x1800 助手 blob 未运行、其 OUT
+参数与后续媒体处理没有产生，uiTSK001 在 phase-3 的通道循环中反复轮询；
+tick-init（`0x63bad8a` → `0x64a8ec6` 写 GIC ISENABLER）与 UI/OSD 位于其后。
 
 待做：
 
-1. **资源装载后 IPC 挂起**（当前主线）：定位阻塞码 0x10 的写入者
-   （调度器/IPC 等待原语），解码 `0x65763a4` case-2 路径中真正的调度器
-   调用点；解除后应自然到达 tick-init → GIC ISENABLER → tick → UI/OSD。
+1. **stage 处理器空转（当前主线）**：媒体通道状态 stub 已放行 32 个通道
+   的轮询，但 0x1800 资源助手（真实 blob）未运行，OUT 参数与后续媒体
+   处理结果缺失，uiTSK001 在 phase-3 通道循环中反复轮询。需真实资源
+   分区 dump（#2）或按 blob 的 OUT 契约补一个更完整的 bring-up 实现；
+   解除后应自然到达 tick-init → GIC ISENABLER → tick → UI/OSD。
 2. **资源分区真机 dump（忠实路径）**：用现有 NAND 读原语（`ll 0x86407618`）
    从真机 dump 物理行 9344..~23039（约 14.6 MB），替换合成 overlay；
    需要用户 + 相机。

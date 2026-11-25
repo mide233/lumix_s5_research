@@ -47,9 +47,9 @@
 #define PVC03V_LOW_RAM_BASE    0x00000000ULL
 #define PVC03V_LOW_RAM_SIZE    (1 * MiB)
 #define PVC03V_SRAM_BASE       0x70000000ULL
-#define PVC03V_SRAM_SIZE       (256 * KiB)
+#define PVC03V_SRAM_SIZE       (4 * MiB)  /* bring-up: RTOS message ring at 0x70100Axx */
 #define PVC03V_SYSCTL_BASE     0x7C000000ULL
-#define PVC03V_SYSCTL_SIZE     (2 * MiB)
+#define PVC03V_SYSCTL_SIZE     (4 * MiB)  /* bring-up: per-mode context save banks at 0x7C3C/0x7C3E */
 #define PVC03V_PERIPH_BASE     0x7F000000ULL
 #define PVC03V_PERIPH_SIZE     (2 * MiB)
 
@@ -134,7 +134,10 @@ typedef struct PVC03VState {
     MemoryRegion low_alias;
     MemoryRegion sram;
     MemoryRegion sram_window;
+    /* Bring-up: entry stub for the resource-partition SRAM helper. */
+    MemoryRegion sram_helper;
     MemoryRegion sysctl;
+    MemoryRegion stage_status;
     MemoryRegion sysctl_ddr;
     MemoryRegion bootwin;
     MemoryRegion dram_low;
@@ -191,6 +194,9 @@ typedef struct PVC03VState {
     QemuInputHandlerState *key_handler;
     QemuConsole *osd_con;
     QEMUTimer *osd_timer;
+    /* Bring-up: periodic SGI-0 to all cores (see the timer setup in
+     * pvc03v_machine_init). */
+    QEMUTimer *sched_timer;
     uint8_t *osd_ptr;
     bool kernel_loaded;
     bool boot_loader1;
@@ -215,6 +221,167 @@ static void pvc03v_tick_write(void *opaque, hwaddr offset,
 static const MemoryRegionOps pvc03v_tick_ops = {
     .read = pvc03v_tick_read,
     .write = pvc03v_tick_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+/*
+ * Bring-up shim: SRAM helper entry stub (PVC03V_SRAM_HELPER_STUB,
+ * default enabled, =0 to disable).
+ *
+ * After the five staged resource files complete, the RTOS loads a
+ * 0x1800-byte helper routine from the resource partition (sector
+ * 0x100 onward) into a RAM buffer at 0x8c98940, copies it to
+ * SRAM+0x28000 and calls it (blx 0x70028001).  This emulator's
+ * resource partition beyond the five staged files is synthetic, so
+ * the loader's lookup returns 0xffff, the helper buffer is filled
+ * with 0xff, and executing it as Thumb raises an undefined-instruction
+ * exception that ends in the firmware's fatal fault logger (which
+ * itself faults in its literal pool and spins on cpu0).  Until the
+ * real resource dump is available, replace the helper entry with a
+ * minimal Thumb routine that restores the caller's pre-switch stack
+ * and returns.  The loader pivots SP to SRAM+0x2a3f0 before the call
+ * (0x68e8040 = "mov sp,r0; bx lr") and expects the helper to put SP
+ * back on the caller's frame before returning: the continuation
+ * 0x644fae8 reads its locals through SP.  A plain "bx lr" leaves
+ * SP on the SRAM stack, so the caller's epilogue pops zeroes and
+ * cpu0 restarts from the reset vector, re-running the SMP
+ * rendezvous and wedging the boot.  The stub below is:
+ *
+ *   ldr r0, =0x099b5f40
+ *   ldr r1, =0x0644fc25
+ *   cmp lr, r1
+ *   bne 1f
+ *   mov sp, r0
+ * 1: bx lr
+ *
+ * The loader calls the helper twice.  The first call (lr=0x644fabd)
+ * must leave SP on the SRAM frame so the continuation reads the
+ * helper's OUT parameters (zeroed here); the second call
+ * (lr=0x644fc25) must restore SP to the caller's frame so the
+ * epilogue at 0x644fc24 pops the real continuation (0x63c88ab).
+ * 0x099b5f40 is the caller's frame base measured at the pivot
+ * (SP before 0x68e8040); it is 0x108 above the thread's saved
+ * dispatch SP (TCB+8 = 0x099b5e38 in the same run).  Only the
+ * uiTSK001 resource-loader path reaches this call, so the fixed
+ * value is stable for the current bring-up; replace it with the
+ * real blob when the resource partition is dumped.
+ *
+ * The overlay is transparent while SRAM holds real content (boot
+ * loads through this very address): only when the entry word reads
+ * back as 0xffffffff (the failed resource fill) does it answer the
+ * stub.  Writes always pass through to SRAM.
+ */
+static uint64_t pvc03v_sram_helper_read(void *opaque, hwaddr offset,
+                                        unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint8_t *p = memory_region_get_ram_ptr(&s->sram) + 0x28000;
+    static const uint8_t stub[20] = {
+        0x02, 0x48,             /* ldr r0, [pc, #8]  */
+        0x03, 0x49,             /* ldr r1, [pc, #12] */
+        0x8e, 0x45,             /* cmp lr, r1        */
+        0x00, 0xd1,             /* bne 1f            */
+        0x85, 0x46,             /* mov sp, r0        */
+        0x70, 0x47,             /* 1: bx lr          */
+        0x40, 0x5f, 0x9b, 0x09, /* 0x099b5f40        */
+        0x25, 0xfc, 0x44, 0x06, /* 0x0644fc25        */
+    };
+    uint32_t word;
+    uint64_t v = 0;
+    unsigned i;
+
+    memcpy(&word, p, 4);
+    if (word == 0xffffffffu && offset < sizeof(stub)) {
+        for (i = 0; i < size && offset + i < sizeof(stub); i++) {
+            v |= (uint64_t)stub[offset + i] << (8 * i);
+        }
+        return v;
+    }
+    memcpy(&v, p + offset, size);
+    return v;
+}
+
+static void pvc03v_sram_helper_write(void *opaque, hwaddr offset,
+                                     uint64_t value, unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint8_t *p = memory_region_get_ram_ptr(&s->sram) + 0x28000 + offset;
+
+    memcpy(p, &value, size);
+}
+
+static const MemoryRegionOps pvc03v_sram_helper_ops = {
+    .read = pvc03v_sram_helper_read,
+    .write = pvc03v_sram_helper_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+/*
+ * Bring-up: resource-stage completion status.
+ *
+ * The RTOS phase-3 stage processor polls a status word at 0x7c160000
+ * (descriptor table entry 0 at 0x06fefaa0: status pointer 0x7c160000,
+ * control pointer 0x7c1600c0; the poll loop is at 0x644f1b0 and exits
+ * when bit0 and bit1 are set).  The word sits in the sysctl RAM
+ * window, so plain RAM reads stay zero forever.  On real hardware the
+ * resource-partition helper -- the 0x1800-byte blob at L=108 that is
+ * absent from our synthetic flash image -- signals completion through
+ * these bits.  Until the real resource partition can be dumped,
+ * report the completion bits once the RTOS exception vectors are
+ * live; boot code is unaffected because the gate fails there.
+ * PVC03V_STAGE_STATUS_STUB=0 disables.
+ */
+#define PVC03V_STAGE_STATUS_ADDR     0x7C160000ULL
+#define PVC03V_STAGE_STATUS_RAM_OFF  0x160000
+
+static uint64_t pvc03v_stage_status_read(void *opaque, hwaddr offset,
+                                         unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint8_t *p = memory_region_get_ram_ptr(&s->sysctl) +
+                 PVC03V_STAGE_STATUS_RAM_OFF;
+    uint32_t vec = 0;
+    uint64_t v = 0;
+
+    address_space_read(&address_space_memory, 0x448,
+                       MEMTXATTRS_UNSPECIFIED, &vec, 4);
+    memcpy(&v, p + offset, size);
+    if (vec == 0x06280000u) {
+        if (offset == 0 ||
+            (offset >= 0x14 && offset <= 0x5c && (offset & 3) == 0) ||
+            (offset >= 0x6c && offset <= 0x78 && (offset & 3) == 0) ||
+            (offset >= 0x7c && offset <= 0x98 && (offset & 3) == 0)) {
+            /* bit0..bit3: request complete / stage done.  The poll
+             * loop waits on bit0+bit1 first, then (for the r6==1
+             * descriptor) on bit2+bit3 after writing control bits. */
+            return 0x0fu;
+        }
+        if (offset >= 0xc0 && offset < 0x140) {
+            /* Command registers: after the guest sets start (bit0),
+             * the hardware reports accepted/done in bits 4 and 8.
+             * Plain RAM never sets them, so the write-then-poll
+             * sequences at 0x644eeea would spin forever. */
+            return v | 0x110u;
+        }
+    }
+    return v;
+}
+
+static void pvc03v_stage_status_write(void *opaque, hwaddr offset,
+                                      uint64_t value, unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint8_t *p = memory_region_get_ram_ptr(&s->sysctl) +
+                 PVC03V_STAGE_STATUS_RAM_OFF + offset;
+
+    memcpy(p, &value, size);
+}
+
+static const MemoryRegionOps pvc03v_stage_status_ops = {
+    .read = pvc03v_stage_status_read,
+    .write = pvc03v_stage_status_write,
     .endianness = DEVICE_NATIVE_ENDIAN,
     .valid = { .min_access_size = 1, .max_access_size = 4 },
 };
@@ -1048,6 +1215,236 @@ static void pvc03v_osd_timer(void *opaque)
               qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 100);
 }
 
+/*
+ * Bring-up shim (PVC03V_RTOS_TICKLE, default enabled, =0 to disable).
+ *
+ * The RTOS defers cross-core reschedules when the waking core holds the
+ * scheduler lock: it arms the target core's should-run cell and sends SGI-0
+ * to every core except itself, expecting the target to consume the
+ * handoff at its next interrupt.  On real hardware device interrupts keep
+ * flowing at this stage, so the deferred handoff is always consumed.  In
+ * this emulator the pre-tick world has no interrupt sources yet (the tick
+ * itself is what the handoff would enable), so a core that already idles
+ * in WFI never wakes and the handoff starves: the resource-staging thread
+ * uiTSK001 stays READY+QUEUED forever.  This timer periodically writes
+ * GICD_SGIR (SGI 0, target list = all cores), which is exactly the
+ * firmware's own reschedule IPI -- the scheduler's IRQ entry/exit then
+ * preempts to the picker and dispatches whatever handoff is pending.
+ */
+static void pvc03v_sched_tickle(void *opaque)
+{
+    PVC03VState *s = opaque;
+    uint32_t vec = 0;
+    uint32_t currents[4] = { 0, 0, 0, 0 };
+    uint32_t shouldrun[4] = { 0, 0, 0, 0 };
+    uint32_t queues[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+    int c, p;
+
+    /* Gate on the RTOS's own vector install: the IRQ vector at PA 0x18
+     * loads its target from PA 0x448, and program.bin's low-RAM vector
+     * table stores 0x06280000 there once the RTOS exception entry is
+     * live.  A blind heartbeat before that point leaves SGI-0 pending
+     * on cores that have not yet installed handlers, and the deferred
+     * delivery derails the boot. */
+    address_space_read(&address_space_memory, 0x448,
+                        MEMTXATTRS_UNSPECIFIED, &vec, 4);
+    if (vec != 0x06280000u) {
+        goto out;
+    }
+
+    /* Real-controller modelling, starvation-typed: the RTOS scheduler
+     * parks a handoff for core C in the should-run cell
+     * [0x2004c + C*4] and expects an SGI-0 reschedule IPI to make C
+     * preempt to the picker, which adopts the cell's thread.  The
+     * firmware's assigner (0x6477f4c) runs only inside wake paths
+     * (event-group set-bits), and on real hardware device interrupts
+     * keep firing, so every queued ready thread soon gets its
+     * assigner pass.  QEMU's pre-tick world is quiet: a thread that
+     * is READY, linked in its priority queue, no longer any core's
+     * current and absent from every should-run cell can never be
+     * dispatched (the picker only reads the cells; the SGI-0 handler
+     * table entry is NULL).  Detect exactly that state and perform
+     * the assigner's own handoff (the same writes its tail sync loop
+     * does: [0x20900+core] and [0x2004c+core] = TCB, plus its
+     * per-core IPI), so the firmware's own preempt/picker machinery
+     * dispatches the thread.  The dispatch happens through the
+     * firmware's own code path -- only the missing interrupt
+     * traffic's side effect is modelled. */
+    address_space_read(&address_space_memory, 0x20040,
+                        MEMTXATTRS_UNSPECIFIED, currents, 16);
+    address_space_read(&address_space_memory, 0x2004c,
+                        MEMTXATTRS_UNSPECIFIED, shouldrun, 16);
+    address_space_read(&address_space_memory, 0x200d8,
+                        MEMTXATTRS_UNSPECIFIED, queues, 32);
+    for (p = 0; p < 8; p++) {
+        uint32_t tcb = queues[p];
+        uint32_t word = 0, prio = 0xffffffffu, worst = 0;
+        bool cell_has_it = false, cur_has_it = false;
+        int core = -1, d;
+
+        if (tcb == 0) {
+            continue;
+        }
+        /* Plausibility: a TCB from the firmware's thread heap. */
+        if (tcb < 0x08000000u || tcb >= 0x0a000000u || (tcb & 7)) {
+            continue;
+        }
+        /* Only READY threads with a scheduler-saved context (the
+         * 0x8000 park mark) can be adopted by the picker. */
+        address_space_read(&address_space_memory, tcb + 0x98,
+                            MEMTXATTRS_UNSPECIFIED, &word, 4);
+        if (pvc03v_nand_trace_enabled() && word & 0x8000u) {
+            fprintf(stderr, "pvc03v.tickle: p=%d tcb=%#x mark=%#x\n",
+                    p, tcb, word);
+        }
+        if (!(word & 0x8000u)) {
+            continue;
+        }
+        address_space_read(&address_space_memory, tcb + 0xec,
+                            MEMTXATTRS_UNSPECIFIED, &word, 4);
+        for (d = 0; d < 4; d++) {
+            if (shouldrun[d] == tcb) {
+                cell_has_it = true;
+            }
+            if (currents[d] == tcb) {
+                cur_has_it = true;
+            }
+        }
+        if (pvc03v_nand_trace_enabled() && (word & 0xff) == 2) {
+            fprintf(stderr,
+                    "pvc03v.tickle: p=%d tcb=%#x ec=%#x cell=%d cur=%d\n",
+                    p, tcb, word, cell_has_it, cur_has_it);
+        }
+        /* Only a READY thread no core is already running may be
+         * handed off (never double-run).  A cell that still points
+         * at it while its core runs something else is an UNCONSUMED
+         * handoff -- re-issue the IPI (exactly what the firmware's
+         * deferred reschedule executor does) instead of skipping. */
+        if ((word & 0xff) != 2 || cur_has_it) {
+            continue;
+        }
+
+        /* Starved.  Pick the target core: prefer one whose current
+         * thread has TERMINATED (+0xec == 0x10) -- preempting a dead
+         * thread's spin harms nothing and that core sits in an
+         * interrupt-enabled loop, so it reliably consumes the IPI.
+         * Otherwise take the core whose current has the worst
+         * priority. */
+        for (d = 0; d < 4; d++) {
+            uint32_t cprio = 0xffffffffu;
+            uint32_t st = 0;
+
+            if (currents[d] != 0) {
+                address_space_read(&address_space_memory,
+                                   currents[d] + 0xec,
+                                   MEMTXATTRS_UNSPECIFIED, &st, 4);
+                if ((st & 0xff) == 0x10u) {
+                    core = d;
+                    break;
+                }
+                address_space_read(&address_space_memory,
+                                   currents[d] + 0x3c,
+                                   MEMTXATTRS_UNSPECIFIED,
+                                   &cprio, 4);
+                cprio &= 0xff;
+            }
+            if (cprio >= worst) {
+                worst = cprio;
+                core = d;
+            }
+        }
+        if (core < 0) {
+            continue;
+        }
+        /* Priority sanity: never preempt a better-prio current. */
+        address_space_read(&address_space_memory, tcb + 0x3c,
+                           MEMTXATTRS_UNSPECIFIED, &prio, 4);
+        prio &= 0xff;
+        if (pvc03v_nand_trace_enabled()) {
+            fprintf(stderr,
+                    "pvc03v.tickle: p=%d tcb=%#x core=%d prio=%#x "
+                    "worst=%#x -> %s\n",
+                    p, tcb, core, prio, worst,
+                    prio < worst ? "FIRE" : "skip(prio)");
+        }
+        if (prio >= worst) {
+            continue;
+        }
+
+        /* The assigner's handoff writes (0x6478148-style bookkeeping
+         * plus the 0x6478214 cell copy), then its per-core IPI. */
+        word = core;
+        address_space_write(&address_space_memory, tcb + 0x94,
+                             MEMTXATTRS_UNSPECIFIED, &word, 4);
+        address_space_write(&address_space_memory, 0x20900 + core * 4,
+                             MEMTXATTRS_UNSPECIFIED, &tcb, 4);
+        address_space_write(&address_space_memory, 0x2004c + core * 4,
+                             MEMTXATTRS_UNSPECIFIED, &tcb, 4);
+
+        /* If the target core's current thread has already TERMINATED,
+         * complete the first half of the firmware's own preempt path
+         * (0x68f9b40): mark the outgoing context and clear the
+         * per-core current cell.  The next IRQ on that core then
+         * takes the "no current thread" exit route (0x68f9bf4) into
+         * the picker, which adopts the handoff written above --
+         * exactly what happens on real hardware after a thread exits
+         * when the next device interrupt arrives.  Without this the
+         * exit path compares current vs handoff, and the model's IRQ
+         * exits were observed never to preempt a terminated thread,
+         * so the handoff would sit unconsumed forever. */
+        if (currents[core] != 0) {
+            uint32_t st = 0, mark = 0;
+
+            address_space_read(&address_space_memory,
+                               currents[core] + 0xec,
+                               MEMTXATTRS_UNSPECIFIED, &st, 4);
+            if ((st & 0xff) == 0x10u) {
+                address_space_read(&address_space_memory,
+                                   currents[core] + 0x98,
+                                   MEMTXATTRS_UNSPECIFIED, &mark, 4);
+                mark |= 0x8000u;
+                address_space_write(&address_space_memory,
+                                    currents[core] + 0x98,
+                                    MEMTXATTRS_UNSPECIFIED, &mark, 4);
+                mark = 0;
+                address_space_write(&address_space_memory,
+                                    0x20040 + core * 4,
+                                    MEMTXATTRS_UNSPECIFIED, &mark, 4);
+            }
+        }
+
+        {
+            /* SGI 0 in the firmware's own format (filter 1 =
+             * all-except-self, as its reschedule IPIs use; from the
+             * borrowed cpu-0 identity that reaches cores 1..3).
+             * The target-list (filter 0) format proved undeliverable
+             * in this GIC configuration; the firmware's own SGIs
+             * always use filter 1 and are always taken. */
+            uint32_t sgir = 0x01000000u;
+            CPUState *saved = current_cpu;
+
+            /* QEMU's SGIR handler derives the sender core from
+             * current_cpu -- a thread-local that is NULL in the
+             * iothread (this is a timer callback, not a vCPU), and
+             * the handler dereferences it unconditionally when
+             * num_cpu > 1.  Borrow cpu 0's identity for the length
+             * of the write: the thread-local is private to the
+             * iothread, so no vCPU observes the change, and a
+             * nominal sender of 0 only affects the sgi_pending
+             * bookkeeping. */
+            current_cpu = first_cpu;
+            address_space_write(&address_space_memory,
+                                PVC03V_GIC_DIST + 0xf00,
+                                MEMTXATTRS_UNSPECIFIED, &sgir, 4);
+            current_cpu = saved;
+        }
+        break;
+    }
+out:
+    timer_mod(s->sched_timer,
+              qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 50);
+}
+
 static void pvc03v_gfx_update(void *opaque)
 {
     pvc03v_osd_refresh(opaque);
@@ -1247,6 +1644,16 @@ static void pvc03v_init(MachineState *machine)
                            PVC03V_SRAM_SIZE, &error_fatal);
     memory_region_add_subregion(sysmem, PVC03V_SRAM_BASE, &s->sram);
 
+    /* Bring-up shim: see pvc03v_sram_helper_ops. */
+    if (getenv("PVC03V_SRAM_HELPER_STUB") == NULL ||
+        strcmp(getenv("PVC03V_SRAM_HELPER_STUB"), "0") != 0) {
+        memory_region_init_io(&s->sram_helper, NULL,
+                              &pvc03v_sram_helper_ops, s,
+                              "pvc03v.sram_helper", 20);
+        memory_region_add_subregion_overlap(sysmem, 0x70028000,
+                                            &s->sram_helper, 2);
+    }
+
     /* Boot window alias: loader1 remaps the low VA window onto
      * SRAM+0x28000 so it can execute the loader2 header.  It is disabled
      * until the firmware writes 0x102 to 0x7c148000. */
@@ -1301,6 +1708,16 @@ static void pvc03v_init(MachineState *machine)
                            PVC03V_SYSCTL_SIZE, &error_fatal);
     memory_region_add_subregion(sysmem, PVC03V_SYSCTL_BASE, &s->sysctl);
 
+    /* Bring-up: stage-completion bits (see pvc03v_stage_status_read). */
+    if (getenv("PVC03V_STAGE_STATUS_STUB") == NULL ||
+        strcmp(getenv("PVC03V_STAGE_STATUS_STUB"), "0") != 0) {
+        memory_region_init_io(&s->stage_status, NULL,
+                              &pvc03v_stage_status_ops, s,
+                              "pvc03v.stage_status", 0x140);
+        memory_region_add_subregion_overlap(sysmem, PVC03V_STAGE_STATUS_ADDR,
+                                            &s->stage_status, 2);
+    }
+
     memory_region_init_ram(&s->periph, NULL, "pvc03v.periph",
                            PVC03V_PERIPH_SIZE, &error_fatal);
     memory_region_add_subregion(sysmem, PVC03V_PERIPH_BASE, &s->periph);
@@ -1342,6 +1759,29 @@ static void pvc03v_init(MachineState *machine)
         }
     }
 
+    /*
+     * The firmware addresses the distributor's SGI registers per core:
+     * SGIR at 0x70001F00 + MPIDR*0x8000 and SPENDSGIR at
+     * 0x70001F10 + MPIDR*0x8000 (see program.bin 0x68e7f0c and the
+     * low-RAM secondary-core idle loop at 0x2d8).  This SoC therefore
+     * aliases the whole 4 KiB distributor block once per core, in the
+     * same 0x8000 stride as the CPU interfaces.  Without the aliases,
+     * IPIs and SGI acknowledgements issued by cores 1..3 land in SRAM
+     * and the cross-core scheduler never sees them.
+     */
+    {
+        MemoryRegion *dist = sysbus_mmio_get_region(SYS_BUS_DEVICE(s->gic), 0);
+        static MemoryRegion dist_alias[PVC03V_NUM_CPUS];
+
+        for (i = 1; i < s->num_cpus; i++) {
+            memory_region_init_alias(&dist_alias[i], NULL, "gic_dist_alias",
+                                     dist, 0, memory_region_size(dist));
+            memory_region_add_subregion(sysmem,
+                    PVC03V_GIC_DIST + i * PVC03V_GIC_CPU_STRIDE,
+                    &dist_alias[i]);
+        }
+    }
+
     for (i = 0; i < s->num_cpus; i++) {
         int ppibase = (PVC03V_GIC_NUM_IRQ - 32) + i * 32 + 16;
 
@@ -1378,6 +1818,22 @@ static void pvc03v_init(MachineState *machine)
                                 pvc03v_osd_timer, s);
     timer_mod(s->osd_timer,
               qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 100);
+
+    /* Bring-up shim (see pvc03v_sched_tickle): periodic SGI-0 heartbeat.
+     * The first arm is deliberately LATE: during boot and the RTOS's
+     * per-core bring-up a spurious SGI is poison (cores vector before
+     * their stacks/GICC/scheduler cells are ready, and a pended SGI
+     * fires the moment a GICC enables).  By +30 s of virtual time the
+     * four-core scheduler is fully live and the firmware itself is
+     * issuing SGI-0 reschedule IPIs, so a duplicate is always handled
+     * benignly by the IRQ exit path. */
+    if (getenv("PVC03V_RTOS_TICKLE") == NULL ||
+        strcmp(getenv("PVC03V_RTOS_TICKLE"), "0") != 0) {
+        s->sched_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL,
+                                      pvc03v_sched_tickle, s);
+        timer_mod(s->sched_timer,
+                  qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 30000);
+    }
 
     /* ---- virtual key controller ------------------------------------- */
     memory_region_init_io(&s->key, NULL, &pvc03v_key_ops, s,

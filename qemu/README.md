@@ -147,33 +147,46 @@ program is preloaded at its physical address.  The rest of the chain
 
 - RAM 512 MiB at `0x80000000`; low 256 MiB alias at `0x00000000` (VA
   `0x06280000` → PA `0x86280000`).
-- Low 1 MiB SRAM at `0` for loader1/reset; 256 KiB SRAM at `0x70000000` for
-  loader trampolines, mailboxes and the boot window.
+- Low 1 MiB SRAM at `0` for loader1/reset; 4 MiB SRAM at `0x70000000` for
+  loader trampolines, mailboxes, the boot window and the RTOS message ring
+  (0x70100Axx access observed during phase 3; the earlier 256 KiB model
+  bus-faulted there).
 - NAND controller at `0x70021000` with a 2112-byte physical page layout
   (`512+22 / 512+14 / 512+14 / 512+14`) and a double-buffered block FIFO.
   Pages 0..255 come from `s5_flash_A_0_2MB.bin`; program pages are synthesized
   from `program.bin`.
 - Boot window at `0x7C148000` (`0x102`/`0x104`), DDR handshake at
-  `0x7C015210`, DDR PHY stub at `0x7C3C0000`.
+  `0x7C015210`, DDR PHY stub at `0x7C3C0000`; the sysctl window
+  `0x7C000000..0x7C400000` is 4 MiB of RAM (the RTOS per-mode context save
+  uses 0x7C3C8300/0x7C3E8300).
 - 7-channel private firmware UART at `0x7F040000`; 5 PL011s, 13 SP804s and
-  a GICv2 are modelled.
+  a GICv2 are modelled, with per-core distributor aliases at
+  `0x70009000/0x70011000/0x70019000` (the firmware addresses SGIR as
+  `0x70001F00 + MPIDR*0x8000`).
+- Bring-up env switches: `PVC03V_RTOS_TICKLE=0` disables the optional
+  SGI-0 heartbeat; `PVC03V_SRAM_HELPER_STUB=0` disables the two-call
+  resource-helper stub; `PVC03V_STAGE_STATUS_STUB=0` disables the media
+  status window emulation.
 
 ## Known limitations
 
 - Full chain currently needs the three flash patches above, a preloaded
   `program.bin`, and (for the resource staging) the synthetic overlay
   below.
-- **Resource staging passes; post-staging IPC hang (2026-11-25,
-  GDB-proven)**: with the clearly-marked synthetic resource overlay
-  (`PVC03V_SYNTH_RESOURCE=1`, every synthetic page head = "LOAD"+zero
-  fields, five offset-table feed pages), all five official staging jobs
-  pass their "LOAD" cookie and the stage machine runs to completion
-  (group 125 SET-ALL lands). The firmware then blocks in a channel wait
-  inside stage4's DMA-wrapper context (block code 0x10) before its status
-  register read — tick-init/GIC-enable/UI sit downstream of this hang.
-  Completion requires either decoding that IPC mechanism or replacing the
-  overlay with the real resource dump (~14.6 MB via the existing RTOS
-  read primitive), which may change the flow.
+- **Resource staging passes; stage-processor loop (2026-11-26,
+  GDB-proven)**: all five official staging jobs pass their "LOAD" cookie.
+  The per-core GIC distributor aliases (0x70009000/0x70011000/0x70019000)
+  let the firmware's own SGI-0 reschedule IPIs work, so no heartbeat is
+  needed; UART reaches 207 bytes and uiTSK001 runs the phase-3 body. The
+  0x1800-byte resource helper blob (L=108 / sector 0x6C00) is absent from
+  the synthetic image, so a two-call SRAM stub
+  (`PVC03V_SRAM_HELPER_STUB=0` disables) restores the caller stack and
+  returns. The media-channel status window at 0x7C160000 is emulated by
+  `PVC03V_STAGE_STATUS_STUB` (default on): status reads report 0x0F and
+  control readbacks OR 0x110. The stage processor loops through its 32
+  channels without the real helper results; tick-init/GIC-enable/UI sit
+  downstream. The faithful completion is the real resource-partition dump
+  (~14.6 MB via the existing RTOS read primitive).
 - The RTOS NAND probe passes with clearly-marked bring-up models in the
   controller stub: a fabricated chip ID latch (`0x8006` trigger serves
   `0xd398`; real ID never recorded — override with `PVC03V_NAND_ID`), an
