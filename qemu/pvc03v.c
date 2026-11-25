@@ -38,6 +38,8 @@
 #include "sysemu/sysemu.h"
 #include "qemu/timer.h"
 #include "net/net.h"
+#include "ui/console.h"
+#include "ui/input.h"
 
 #define PVC03V_NUM_CPUS        4
 #define PVC03V_RAM_BASE        0x80000000ULL
@@ -94,9 +96,30 @@
 #define PVC03V_IRQ_UART2       262
 #define PVC03V_IRQ_UART3       263
 #define PVC03V_IRQ_UART4       264
+#define PVC03V_IRQ_KEY         100
 
 /* Enough lines for UART4 (264) plus the internal 32. */
 #define PVC03V_GIC_NUM_IRQ     544
+
+/* OSD scanout: two 1024x768 BGRA planes in DDR (stride 4096).  The
+ * firmware/service payloads write pixels directly; the machine model
+ * scans plane A into the QEMU console. */
+#define PVC03V_OSD_A_BASE      0x8DC00000ULL
+#define PVC03V_OSD_WIDTH       1024
+#define PVC03V_OSD_HEIGHT      768
+#define PVC03V_OSD_STRIDE      4096
+#define PVC03V_OSD_RAM_OFFSET  (PVC03V_OSD_A_BASE - PVC03V_RAM_BASE)
+
+/* Virtual key controller used by the QEMU keyboard and test payloads.
+ * Register layout (32-bit):
+ *   +0x00 pressed bitmap      (RO)
+ *   +0x04 press-event latch   (W1C)
+ *   +0x08 IRQ enable mask     (RW)
+ *   +0x0c IRQ status / ack    (RO / W1C)
+ * The bitmap uses the firmware's keyevent codes (LEFT=2, RIGHT=0x10,
+ * UP=8, DOWN=1, CENTER=0x20, Q_MENU=0x4000, ...). */
+#define PVC03V_KEY_BASE        0x7F03F000ULL
+#define PVC03V_DEMO_BASE       0x88000000ULL
 
 typedef struct PVC03VState {
     MachineState parent_obj;
@@ -143,8 +166,18 @@ typedef struct PVC03VState {
     uint8_t fwuart_rx[PVC03V_FWUART_COUNT][64];
     uint8_t fwuart_rx_head[PVC03V_FWUART_COUNT];
     uint8_t fwuart_rx_tail[PVC03V_FWUART_COUNT];
+    MemoryRegion key;
+    qemu_irq key_irq;
+    uint32_t key_state;
+    uint32_t key_latch;
+    uint32_t key_irq_enable;
+    QemuInputHandlerState *key_handler;
+    QemuConsole *osd_con;
+    QEMUTimer *osd_timer;
+    uint8_t *osd_ptr;
     bool kernel_loaded;
     bool boot_loader1;
+    bool demo_mode;
 } PVC03VState;
 
 #define TYPE_PVC03V_MACHINE "pvc03v-machine"
@@ -567,10 +600,202 @@ static const MemoryRegionOps pvc03v_ddr_phy_ops = {
     .valid = { .min_access_size = 4, .max_access_size = 4 },
 };
 
+/* ------------------------------------------------------------------ */
+/* OSD scanout and virtual key controller                              */
+/* ------------------------------------------------------------------ */
+
+static uint32_t pvc03v_key_bit(QKeyCode q)
+{
+    switch (q) {
+    case Q_KEY_CODE_UP:      return 0x00000008; /* KEY_UP */
+    case Q_KEY_CODE_DOWN:    return 0x00000001; /* DOWN */
+    case Q_KEY_CODE_LEFT:    return 0x00000002; /* LEFT */
+    case Q_KEY_CODE_RIGHT:   return 0x00000010; /* RIGHT */
+    case Q_KEY_CODE_RET:     return 0x00000020; /* CENTER */
+    case Q_KEY_CODE_ESC:     return 0x00004000; /* Q_MENU */
+    case Q_KEY_CODE_SPC:     return 0x00000800; /* SHUTTER_FULL */
+    case Q_KEY_CODE_TAB:     return 0x00000400; /* MOVIE */
+    case Q_KEY_CODE_A:       return 0x00000200; /* SHUTTER_HALF */
+    case Q_KEY_CODE_D:       return 0x00000080; /* DISPLAY */
+    case Q_KEY_CODE_P:       return 0x00000040; /* PLAY */
+    case Q_KEY_CODE_F:       return 0x00002000; /* AF_AE_LOCK */
+    default:                 return 0;
+    }
+}
+
+static void pvc03v_key_update_irq(PVC03VState *s)
+{
+    if (!s->key_irq) {
+        return;
+    }
+    if (s->key_latch & s->key_irq_enable) {
+        qemu_irq_raise(s->key_irq);
+    } else {
+        qemu_irq_lower(s->key_irq);
+    }
+}
+
+static void pvc03v_key_event(DeviceState *dev, QemuConsole *src,
+                             InputEvent *evt)
+{
+    PVC03VState *s = PVC03V_MACHINE(qdev_get_machine());
+    InputKeyEvent *ke;
+    uint32_t bit;
+
+    if (evt->type != INPUT_EVENT_KIND_KEY || !evt->u.key.data) {
+        return;
+    }
+    ke = evt->u.key.data;
+    if (!ke->key || ke->key->type != KEY_VALUE_KIND_QCODE) {
+        return;
+    }
+    bit = pvc03v_key_bit(ke->key->u.qcode.data);
+    if (!bit) {
+        return;
+    }
+    if (ke->down) {
+        s->key_state |= bit;
+        s->key_latch |= bit;
+    } else {
+        s->key_state &= ~bit;
+    }
+    pvc03v_key_update_irq(s);
+}
+
+static const QemuInputHandler pvc03v_key_handler = {
+    .name = "pvc03v-key",
+    .mask = INPUT_EVENT_MASK_KEY,
+    .event = pvc03v_key_event,
+};
+
+static uint64_t pvc03v_key_read(void *opaque, hwaddr offset, unsigned size)
+{
+    PVC03VState *s = opaque;
+
+    switch (offset) {
+    case 0x00:
+        return s->key_state;
+    case 0x04:
+        return s->key_latch;
+    case 0x08:
+        return s->key_irq_enable;
+    case 0x0c:
+        return s->key_latch & s->key_irq_enable;
+    default:
+        return 0;
+    }
+}
+
+static void pvc03v_key_write(void *opaque, hwaddr offset,
+                             uint64_t value, unsigned size)
+{
+    PVC03VState *s = opaque;
+
+    switch (offset) {
+    case 0x04:
+        s->key_latch &= ~(uint32_t)value;
+        break;
+    case 0x08:
+        s->key_irq_enable = value;
+        break;
+    case 0x0c:
+        s->key_latch &= ~(uint32_t)value;
+        break;
+    default:
+        return;
+    }
+    pvc03v_key_update_irq(s);
+}
+
+static const MemoryRegionOps pvc03v_key_ops = {
+    .read = pvc03v_key_read,
+    .write = pvc03v_key_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+static void pvc03v_osd_refresh(PVC03VState *s)
+{
+    DisplaySurface *surface;
+    uint8_t *dst;
+    int stride, w, h, x, y;
+
+    if (!s->osd_con) {
+        return;
+    }
+    surface = qemu_console_surface(s->osd_con);
+    if (!surface) {
+        return;
+    }
+    dst = surface_data(surface);
+    stride = surface_stride(surface);
+    w = MIN(surface_width(surface), PVC03V_OSD_WIDTH);
+    h = MIN(surface_height(surface), 720);
+
+    for (y = 0; y < h; y++) {
+        const uint8_t *src = s->osd_ptr + y * PVC03V_OSD_STRIDE;
+        uint32_t *line = (uint32_t *)(dst + y * stride);
+
+        for (x = 0; x < w; x++) {
+            uint8_t a = src[0];
+            uint8_t b = src[1];
+            uint8_t g = src[2];
+            uint8_t r = src[3];
+            uint8_t bg = ((x >> 5) ^ (y >> 5)) & 1 ? 24 : 28;
+
+            if (a == 0) {
+                r = g = b = bg;
+            } else if (a != 255) {
+                r = (r * a + bg * (255 - a)) / 255;
+                g = (g * a + (bg + 2) * (255 - a)) / 255;
+                b = (b * a + (bg + 4) * (255 - a)) / 255;
+            }
+            line[x] = (uint32_t)r << 16 | (uint32_t)g << 8 | b;
+            src += 4;
+        }
+    }
+    dpy_gfx_update(s->osd_con, 0, 0, w, h);
+}
+
+static void pvc03v_osd_timer(void *opaque)
+{
+    PVC03VState *s = opaque;
+
+    pvc03v_osd_refresh(s);
+    timer_mod(s->osd_timer,
+              qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 100);
+}
+
+static void pvc03v_gfx_update(void *opaque)
+{
+    pvc03v_osd_refresh(opaque);
+}
+
+static const GraphicHwOps pvc03v_gfx_ops = {
+    .gfx_update = pvc03v_gfx_update,
+};
+
 static void pvc03v_reset(void *opaque)
 {
     PVC03VState *s = opaque;
     int i;
+
+    s->key_state = 0;
+    s->key_latch = 0;
+    s->key_irq_enable = 0;
+    pvc03v_key_update_irq(s);
+
+    if (s->demo_mode) {
+        for (i = 0; i < s->num_cpus; i++) {
+            ARMCPU *cpu = &s->cpus[i];
+            CPUClass *cc = CPU_GET_CLASS(cpu);
+
+            cpu->env.cp15.cpacr_el1 = 0x00F00000;
+            cpu->env.vfp.xregs[ARM_VFP_FPEXC] = 0x40000000;
+            cc->set_pc(CPU(cpu), PVC03V_DEMO_BASE);
+        }
+        return;
+    }
 
     /* All four cores enter the boot image at its link address.  loader3
      * dispatches cores from there; loader1 does the same via MPIDR. */
@@ -696,6 +921,8 @@ static void pvc03v_init(MachineState *machine)
     s->num_cpus = machine->smp.cpus;
     s->boot_loader1 = getenv("PVC03V_BOOT") &&
                       !strcmp(getenv("PVC03V_BOOT"), "loader1");
+    s->demo_mode = getenv("PVC03V_DEMO") &&
+                   strcmp(getenv("PVC03V_DEMO"), "0");
 
     /* ---- CPU complex ------------------------------------------------ */
     for (i = 0; i < s->num_cpus; i++) {
@@ -837,6 +1064,30 @@ static void pvc03v_init(MachineState *machine)
                               qdev_get_gpio_in(s->gic, ppibase + 13));
     }
 
+    /* ---- OSD scanout ------------------------------------------------ */
+    s->osd_ptr = memory_region_get_ram_ptr(machine->ram) +
+                 PVC03V_OSD_RAM_OFFSET;
+    s->osd_con = graphic_console_init(NULL, 0, &pvc03v_gfx_ops, s);
+    {
+        DisplaySurface *surface =
+            qemu_create_displaysurface(PVC03V_OSD_WIDTH, 720);
+        dpy_gfx_replace_surface(s->osd_con, surface);
+    }
+    s->osd_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL,
+                                pvc03v_osd_timer, s);
+    timer_mod(s->osd_timer,
+              qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 100);
+
+    /* ---- virtual key controller ------------------------------------- */
+    memory_region_init_io(&s->key, NULL, &pvc03v_key_ops, s,
+                          "pvc03v.key", 0x1000);
+    memory_region_add_subregion_overlap(sysmem, PVC03V_KEY_BASE,
+                                        &s->key, 1);
+    s->key_irq = qdev_get_gpio_in(s->gic, PVC03V_IRQ_KEY);
+    s->key_handler = qemu_input_handler_register(NULL,
+                                                 &pvc03v_key_handler);
+    qemu_input_handler_activate(s->key_handler);
+
     /* ---- SP804 timers (DTB: 13 blocks at 0x7f020000) ---------------- */
     for (i = 0; i < PVC03V_SP804_COUNT; i++) {
         DeviceState *dev = qdev_new(TYPE_SP804);
@@ -895,6 +1146,8 @@ static void pvc03v_init(MachineState *machine)
             exit(1);
         }
         s->kernel_loaded = true;
+    }
+    if (s->kernel_loaded || s->demo_mode) {
         qemu_register_reset(pvc03v_reset, s);
         /* set_pc for the initial (pre-reset) boot too */
         pvc03v_reset(s);

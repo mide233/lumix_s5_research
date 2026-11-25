@@ -53,6 +53,56 @@ Expected result:
 There is no ASCII console output; the firmware's private UART is not the
 Linux `ttyAMA`.
 
+## Display and keys
+
+The machine models the two OSD planes as a QEMU console.  Plane A is at
+`0x8DC00000`, 1024 pixels wide, row stride 4096, pixels are 32-bit with
+memory bytes `[A, B, G, R]`; the visible area is 1024x720.  The machine
+refreshes the console from plane A at 10 Hz, so `screendump`, VNC and any
+QEMU display backend show live OSD content.
+
+### Interactive self-test
+
+```sh
+./qemu/run_demo.sh
+# VNC on 127.0.0.1:5901 (port 5901 for display :1)
+./qemu/screen.py /tmp/demo.png
+./qemu/keys.py right --hold 600
+```
+
+`run_demo.sh` loads `qemu/demo/keydemo.c` at `0x88000000` and starts it
+instead of the camera firmware.  It draws a 1024x720 test UI and responds to
+arrows / Enter / Space / Esc.  This is an emulator self-test, not the camera
+firmware UI.
+
+### Key controller
+
+The virtual key controller is at `0x7F03F000`:
+
+| Offset | Access | Meaning |
+|---|---|---|
+| `+0x00` | RO | pressed bitmap |
+| `+0x04` | W1C | press-event latch |
+| `+0x08` | RW | IRQ enable mask |
+| `+0x0c` | RO/W1C | IRQ status |
+
+Bits follow the firmware keyevent codes: `UP=0x8`, `DOWN=0x1`, `LEFT=0x2`,
+`RIGHT=0x10`, `CENTER=0x20`, `PLAY=0x40`, `DISPLAY=0x80`,
+`SHUTTER_HALF=0x200`, `MOVIE=0x400`, `SHUTTER_FULL=0x800`,
+`AF_AE_LOCK=0x2000`, `Q_MENU=0x4000`.
+
+`keys.py` sends QMP `input-send-event`; a VNC viewer can send the same keys
+directly.  The controller raises GIC line 100 when an enabled press latches.
+
+### Firmware UI status
+
+The official firmware does **not** draw to the OSD planes in the current
+model: both planes are all-zero at RTOS idle.  program contains the
+`avio_lcd_*` / EVF / backlight stack, but the AVIO/IPU display path and the
+RTOS tick are not modelled yet, so no UI task reaches the point of writing
+pixels.  The scanout and key controller are ready for that work; the demo
+proves the end-to-end path.
+
 ## Legacy direct-loader3 path
 
 Kept as a quick regression path and as a fallback if the flash model changes:

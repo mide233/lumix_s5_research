@@ -36,13 +36,19 @@ apply_if_missing CONFIG_PVC03V 0001-hw-arm-register-pvc03v.patch hw/arm/meson.bu
 apply_if_missing 'config PVC03V' 0002-hw-arm-kconfig-pvc03v.patch hw/arm/Kconfig
 apply_if_missing 'pvc03v bring-up' 0003-hw-timer-sp804-virtual-counter.patch hw/timer/arm_timer.c
 
+need_config=0
 if [ ! -f "$build/Makefile" ]; then
+    need_config=1
+elif ! grep -q '^CONFIG_VNC=y' "$build/config-host.mak" 2>/dev/null; then
+    need_config=1
+fi
+if [ "$need_config" = 1 ]; then
     echo "==> configuring in $build"
     mkdir -p "$build"
     (cd "$build" && "$src/configure" \
         --target-list=arm-softmmu \
         --disable-werror --disable-docs --disable-gtk --disable-sdl \
-        --disable-vnc --disable-opengl --disable-spice \
+        --enable-vnc --disable-opengl --disable-spice \
         --disable-guest-agent --disable-tools --disable-tcg-interpreter)
 fi
 

@@ -161,7 +161,54 @@ RAM 中滑行。
 | program | `0x1CFABA` / `0x1CFC22` | `blx r6` → `nop` |
 | program | `0x130136` | `cmp/bne` → 两个 `nop` |
 
-## 5. 调试方法
+## 5. OSD 显示与按键输入
+
+### 5.1 OSD 扫描输出
+
+- OSD 平面 A/B：物理 `0x8DC00000` / `0x8DF00000`，宽 1024，行 stride
+  `4096`，每像素 32-bit，内存字节序 `[A, B, G, R]`；可见高度 720。
+- 机器模型把平面 A 扫描到 QEMU console（1024×720，10 Hz 刷新）。
+  `-display none` 下也可以用 QMP `screendump`；启用 VNC 后可直接看窗口。
+- 透明像素（A=0）用深色棋盘背景显示，便于区分“未绘制”和“黑色”。
+
+```sh
+./qemu/run_demo.sh                    # 自检 demo + VNC 127.0.0.1:5901
+./qemu/screen.py /tmp/demo.png        # 截图（QMP screendump -> PNG）
+./qemu/keys.py right --hold 600       # 注入按键
+```
+
+`run_demo.sh` 加载 `qemu/demo/keydemo.c` 到 `0x88000000` 并直接启动，
+不跑相机固件；画面有彩条、可移动方块、按键状态灯。它是显示/按键通路
+自检，不是相机 UI。截图见 `qemu/demo/screenshot.png`。
+
+### 5.2 虚拟按键控制器
+
+`0x7F03F000`，32-bit 寄存器：
+
+| 偏移 | 访问 | 含义 |
+|---|---|---|
+| `+0x00` | RO | 当前按下位图 |
+| `+0x04` | W1C | 按下事件锁存 |
+| `+0x08` | RW | 中断使能掩码 |
+| `+0x0c` | RO/W1C | 中断状态 |
+
+位定义沿用固件 keyevent 码：`UP=0x8`、`DOWN=0x1`、`LEFT=0x2`、
+`RIGHT=0x10`、`CENTER=0x20`、`PLAY=0x40`、`DISPLAY=0x80`、
+`SHUTTER_HALF=0x200`、`MOVIE=0x400`、`SHUTTER_FULL=0x800`、
+`AF_AE_LOCK=0x2000`、`Q_MENU=0x4000`。使能后事件会拉高 GIC line 100。
+
+QEMU 键盘（VNC 或 QMP `input-send-event`）由 `ui/input.h` 的 handler
+映射到该控制器；`qemu/keys.py` 是命令行封装。
+
+### 5.3 官方固件 UI 现状
+
+- 全链到 RTOS idle 时 OSD A/B 均为全 0，固件没有画任何东西。
+- program 里有完整的 `avio_lcd_*` / EVF / backlight 栈，但 AVIO/IPU
+  显示通路和 RTOS tick 尚未建模，UI 任务没有运行到写 OSD 的阶段。
+- 显示扫描和按键控制器已就绪；等 AVIO/IPU/tick 补齐后，固件写入
+  `0x8DC00000` 即可直接显示，按键也可由同一控制器注入。
+
+## 6. 调试方法
 
 ### QMP（推荐；HMP monitor 断开连接会带走 QEMU）
 
@@ -192,7 +239,7 @@ SPI 中断源，idle 核不会被定时器唤醒。
 
 ---
 
-## 6. 已知边界与下一步
+## 7. 已知边界与下一步
 
 已解决：
 
@@ -202,6 +249,8 @@ SPI 中断源，idle 核不会被定时器唤醒。
   DDR PHY `0x7C3C0000`、SP804 虚拟递减计数、固件私有 UART 全双工。
 - 官方 loader1 → loader2 → image3 → program 全链；program 3 核进入 RTOS idle，
   UART 129 B，30 秒稳定。
+- OSD 平面 A 扫描输出（QEMU console/VNC/screendump）、虚拟按键控制器
+  `0x7F03F000`、QEMU 键盘映射、`run_demo.sh` 端到端自检。
 
 待做：
 
@@ -211,10 +260,12 @@ SPI 中断源，idle 核不会被定时器唤醒。
    让第 4 核参与或明确保持 Linux 预留。
 3. SDHCI/SD 卡、传感器/PMIC/显示/USB 模型，让固件走出 idle。
 4. 中断/tick：目前固件未使能 SPI；后续需要再补 SP804→GIC 与 ISENABLER。
-5. 逐步消除 3 个全链 flash 补丁，实现官方镜像零修改启动。
-6. Linux zImage / DTB 启动（可选）。
+5. **AVIO/IPU 显示通路 + RTOS tick**：让官方 UI 任务运行并写 OSD；
+   当前固件 OSD 全 0、按键也未接入官方 key 驱动。
+6. 逐步消除 3 个全链 flash 补丁，实现官方镜像零修改启动。
+7. Linux zImage / DTB 启动（可选）。
 
-## 7. 相关文件
+## 8. 相关文件
 
 | 路径 | 内容 |
 |---|---|
@@ -225,7 +276,9 @@ SPI 中断源，idle 核不会被定时器唤醒。
 | `qemu/mk_flash_full.py` | 生成全链 patched `flash_full.bin`（3 个 shim） |
 | `qemu/run_full.sh` | 全链启动（loader1 + program 预载 + patched flash） |
 | `qemu/mk_shims.py` / `qemu/run.sh` | 旧 loader3 直启路径（保留对照） |
-| `qemu/README.md` | 快速上手与补丁表 |
+| `qemu/run_demo.sh` / `qemu/demo/` | OSD/按键自检 payload 与启动脚本 |
+| `qemu/screen.py` / `qemu/keys.py` | QMP 截图与按键注入工具 |
+| `qemu/README.md` | 快速上手、补丁表、显示/按键说明 |
 | `output/qemu/flash_full.bin` | 生成产物（不入库） |
 | `tools_re/qemu-build/qemu-system-arm` | 本地 QEMU 构建产物（不入库） |
 

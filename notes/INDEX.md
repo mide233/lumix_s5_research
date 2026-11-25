@@ -24,7 +24,7 @@
 
 ## 2. 当前状态（一句话）
 
-相机健康、2.90、签名开关 0、未刷 flash；服务 USB + RAM 代码执行实证；**V29 容器 AES key 已恢复（槽 0x88AB4E88 + 5 轮 AES），全 48 分区明文落地 output/decrypted/（47/47 SHA 复验）**；SD 侧载改为 **exFAT-only**（RE_EXFAT.md，固件原生 exFAT 驱动已实证，等用户 exFAT 卡实测轮）；**QEMU `pvc03v` 已能运行官方 program.bin 至 RTOS idle（QEMU.md，少量 bring-up 补丁）**；psm 线等联网轮。
+相机健康、2.90、签名开关 0、未刷 flash；服务 USB + RAM 代码执行实证；**V29 容器 AES key 已恢复（槽 0x88AB4E88 + 5 轮 AES），全 48 分区明文落地 output/decrypted/（47/47 SHA 复验）**；SD 侧载改为 **exFAT-only**（RE_EXFAT.md，固件原生 exFAT 驱动已实证，等用户 exFAT 卡实测轮）；**QEMU `pvc03v` 已能运行官方 program.bin 至 RTOS idle（QEMU.md，少量 bring-up 补丁）；OSD 扫描/VNC/截图与虚拟按键已实现，附交互自检 demo**；psm 线等联网轮。
 
 ---
 

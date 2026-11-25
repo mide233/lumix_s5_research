@@ -36,6 +36,15 @@ else
     monitor_arg=""
 fi
 
+qmp=${PVC03V_QMP:-/tmp/pvc03v.qmp}
+if [ "$qmp" != "0" ]; then
+    monitor_arg="$monitor_arg -qmp unix:$qmp,server,nowait"
+fi
+vnc=${PVC03V_VNC:-0}
+if [ "$vnc" != "0" ]; then
+    monitor_arg="$monitor_arg -vnc $vnc"
+fi
+
 PVC03V_BOOT=loader1 PVC03V_FLASH="$FLASH" \
 exec "$QEMU" \
     -M pvc03v -smp 4 \
