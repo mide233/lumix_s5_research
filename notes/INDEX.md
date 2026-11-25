@@ -164,6 +164,12 @@ SHA compress            0x068C32FA
 ## 9. 下一步
 
 1. **QEMU 全链**（无人值守主线）：在 `pvc03v` 上补 NAND 页模型，跑通 loader1→loader2→loader3→program 无补丁链；再补 CPU3 邮箱、SDHCI/SD 卡、传感器/PMIC/显示/USB，让固件走出 idle。构建/运行见 `qemu/README.md`，细节见 `notes/QEMU.md`。
+   - 2026-11-25 里程碑：官方固件 RTOS 侧 NAND 探针**全通过**（ID/几何/备区链/全盘扫描，
+     GDB 逐字节验证；syscon 模型 + 数据口 + ECC 尾屏蔽 + 越界 0xff，全部标记 bring-up）。
+     固件推进到**资源装载门**：worker 254 从媒体窗 0x40000000+（物理行 9344+，
+     约 14.6 MB 资源分区，从未 dump）五段拷贝 blob 并校验 "LOAD" 魔数——
+     缺内容则 park，tick/GIC/UI 全在其下游。两条路：真机补 dump 资源分区（忠实），
+     或解码 region 表 0x6405874 后构造最小合成 overlay（推进观察）。
 2. **SD 侧载闭环轮**（等用户任意 exFAT 卡，无需 FAT32）：exfat_load.bin + LUMIX.BIN（RUNBOOK v3.0 仪式）；成功后再换 exfat_load_sfx.bin + LUMIX_SFX.BIN 做自定义对焦音。
 3. **psm 遥控 API 实测**（需用户 NORMAL+网络）：0x4ef50 已判负（RE_PSM_CGI.md），psm 重定性为 238 类型遥控 API——先只读 getstate 探测，验证协议模型。
 4. 解密产物深挖：RE 主干已全部收官——更新器主函数四阶段全解（RE_PROGRAM.md §3）、按键事件表 129 项（§5）、key 模板搬运者静态负结果（§7）、vmlinux pvc 板级破案（RE_VMLINUX.md）、协处理器容器家族判定（结构化私有流、非裸 Thumb、编码未解；5 seed 已导出；hm_d_nw=CDNN 权重最现实自定义入口）。重建源码树 /work/src 已 10/10 模块全部完成（见 src/README.md）。剩余 RE 待办 = psm 类型处理器全量 grep/POST multipart/装机对拍、postboot 压缩算法、协处理器编码破解。

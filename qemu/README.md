@@ -162,6 +162,21 @@ program is preloaded at its physical address.  The rest of the chain
 
 - Full chain currently needs the three flash patches above and a preloaded
   `program.bin`.
+- **Resource-staging gate (2026-11-25, GDB-proven)**: the RTOS resource
+  loader (worker 254, job executor 0x6549440) copies five ~13.4 MB blobs from
+  the media window at `0x40000000+X` (physical NAND rows 9344+, never captured
+  in our dump) and validates the copied content's magic
+  (`*(u32*)dest == "LOAD"`). The copy therefore degrades to 0xFF fills and the
+  stage fails; tick/GIC-enable/UI are downstream of this gate. Completion
+  requires dumping the resource partition from the real camera (~14.6 MB via
+  the existing NAND read primitive) or a clearly-marked synthetic overlay.
+- The RTOS NAND probe passes with two clearly-marked bring-up models in the
+  controller stub: a fabricated chip ID latch (`0x8006` trigger serves
+  `0xd398`; real ID never recorded — override with `PVC03V_NAND_ID`) and an
+  ECC-tail mask (the 8th spare byte of data blocks 1..3 reads as 0xFF, since
+  the real controller does not expose BCH parity in the 520-byte data
+  stream). Reads beyond the loaded image return 0xFF (erased-flash
+  semantics).
 - CPU3 waits on `0x80128000`; the fourth-core next stage (Linux) is not
   modelled.
 - NAND data is page-accurate for the boot images but the controller is a

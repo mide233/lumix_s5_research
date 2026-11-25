@@ -32,7 +32,8 @@
 | 自由运行计数器 | `0x7F02F000` | 1 MHz，`qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)/1000` |
 | 固件私有 UART ×7 | `0x7F040000 + i*0x1000` | 状态 `+0xC`、数据 `+0x8`、控制 `+0x4` |
 | PL011 ×5 | `0x7F050000 + i*0x1000` | IRQ 53/54/262/263/264，115200 |
-| GPIO / I2C | `0x7F039000` / `0x7F038000` | unimp |
+| GPIO | `0x7F039000` | unimp |
+| 系统控制器 | `0x7F038000`，4 KiB | 读写存储模型：`+0x78`→0xf、`+0x7c`→3（Linux `pvc_init_early` 版本/配置）、`+0x32c`→bit9 恒 1（PLL ready）；boot 阶段 loader1 写入 `0xffffffff` 于 `+0x000..0x0ec`、0 于 `+0x2a0/+0x2b0`（GDB 实测）；`PVC03V_SYSCON_TRACE=1` 可跟踪 |
 
 ### 1.2 CPU
 
@@ -245,21 +246,51 @@ SPI 中断源，idle 核不会被定时器唤醒。
 
 - 完整 NAND FIFO 模型（2112 B 物理页、四块 512 B 数据 + 元数据、命令流水、
   probe 与大批量读），loader1/loader2 可正确读出 loader2 头、本体与 image3。
-- bootwin `0x7C148000`（0x102/0x104 切换）、DDR 握手 `0x7C015210`、
-  DDR PHY `0x7C3C0000`、SP804 虚拟递减计数、固件私有 UART 全双工。
-- 官方 loader1 → loader2 → image3 → program 全链；program 3 核进入 RTOS idle，
-  UART 129 B，30 秒稳定。
-- OSD 平面 A 扫描输出（QEMU console/VNC/screendump）、虚拟按键控制器
-  `0x7F03F000`、QEMU 键盘映射、`run_demo.sh` 端到端自检。
+- **RTOS NAND 驱动适配（bring-up 模型，已 GDB 逐字节验证）**：
+  - 数据口 `+0x1c/0x1d` 同时服务 boot 与 RTOS 驱动（520 B = 512 数据 + 8 用户 spare）；
+  - ID 锁存 shim：`0x8006` 触发后 `[+8]` 返回 `0xd398`（Toshiba 0x98 / device 0xD3，
+    `PVC03V_NAND_ID` 可覆盖）——真机 ID 未记录，属标记的 bring-up 伪造；
+  - ECC 尾屏蔽：块 1..3 的第 8 个 spare 字节强制 0xff（真机控制器不在 520 B 数据流中
+    透出 BCH 校验尾；固件 fn2 页校验 `0x6403bca` 要求 `buffer[chunk+519]==0xff`）；
+  - 越界 0xff：flash 偏移 ≥ 实际加载镜像长度时按擦除态返回 0xff（`nand_flash_len`）。
+- **官方固件 RTOS 侧 NAND 探针全通过**（ID/几何/备区链/全盘坏块扫描，
+  mirror `bit6`=DEVICE READY、err=0），随后执行 PLL/clock 任务 0x12..0x16，
+  系统控制器模型参与并通过。
+- bootwin、DDR 握手、DDR PHY、SP804、固件私有 UART、OSD 扫描输出、虚拟按键
+  （同前）。
+
+关键发现链（GDB/跟踪实测，2026-11-25）：固件 boot 完成后，资源装载器
+（worker 254 `uiTSK254`，任务执行器 `0x6549440`）从媒体窗 `0x40000000+X`
+（stage 表 `0x06F52BB0`，5 段共 13.4 MB）分五段拷贝资源 blob 到
+`0x07267000+X`，再校验 `*(u32*)dest == "LOAD"（0x44414F4C）` 并按
+`{bss 区间, 拷贝目标, 源区间}`（blob +4/+8/+0xc/+0x14/+0x18）装载模块。
+媒体窗映射到物理行 9344+，**该资源分区（约 6900 页 ≈ 14.6 MB）从未被
+dump**（当时 RTOS payload 只取了前 2 MB + program 区），偏移表
+`0x08CDFD38`（逻辑页→物理块，键 = 每页 spare `[+0x202..0x203]` 字段）
+因此全 0xffff，拷贝退化为全 0xff 填充 → cookie 校验失败 →
+worker 254 park → group 125 事件位 2 不置位 → uiTSK001 五掩码等待
+（`0x653eff6`，位集 {0x2,0x10,0x80,0x400,0x2000}）阻塞 → phase-3
+（`0x63c88fe` 起步，含大启动走查 `0x63c7db6`）→ worker 284 tick-init
+（`0x63bad8a` → `0x64a8ec6` 写 GIC ISENABLER）→ tick/UI 全部无法到达。
 
 待做：
 
-1. **program NAND 加载**：目前由 QEMU 预载；需定位 image3/loader3 读取
+1. **资源分区 dump（忠实路径）**：用现有 NAND 读原语（`ll 0x86407618`）
+   从真机 dump 物理行 9344..~23039（约 14.6 MB），扩展 flash_full.bin；
+   这是 tick/UI 的硬内容需求（cookie 校验读的是拷贝内容本身）。
+2. **或合成资源 overlay（bring-up 路径）**：region 表 `0x6405874` 语义
+   待解码（媒体窗→物理行的区域映射，与偏移表配合），然后构造
+   `"LOAD"+全零字段` 的最小 blob 页（块 0 数据 + 带 `[0x202..0x203]`
+   逻辑页字段的 spare），让五段拷贝真实读 flash 并通过 cookie。
+   注意：blob 内部字段全零时解析路径为优雅空操作（bss/copy 循环零长度），
+   但装载的"模块"内容为空，下游 worker 可能异常——仅用于推进观察。
+3. **program NAND 加载**：目前由 QEMU 预载；需定位 image3/loader3 读取
    NAND page 256+ 的条件，去掉 `-device loader`。
-2. **CPU3 / core3**：查清 `0x80128000` 邮箱应填什么（Linux 入口？），
+4. **CPU3 / core3**：查清 `0x80128000` 邮箱应填什么（Linux 入口？），
    让第 4 核参与或明确保持 Linux 预留。
-3. SDHCI/SD 卡、传感器/PMIC/显示/USB 模型，让固件走出 idle。
-4. 中断/tick：目前固件未使能 SPI；后续需要再补 SP804→GIC 与 ISENABLER。
+5. SDHCI/SD 卡、传感器/PMIC/显示/USB 模型。
+6. 中断/tick：固件自身的 tick-init（worker 284 handler `0x63bad8a`）
+   会写 GIC ISENABLER——资源门通过后应自然到达，再补 SP804→GIC 需要时。
 5. **AVIO/IPU 显示通路 + RTOS tick**：让官方 UI 任务运行并写 OSD；
    当前固件 OSD 全 0、按键也未接入官方 key 驱动。
 6. 逐步消除 3 个全链 flash 补丁，实现官方镜像零修改启动。

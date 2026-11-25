@@ -139,7 +139,12 @@ typedef struct PVC03VState {
     MemoryRegion periph;
     MemoryRegion nand;
     MemoryRegion nand_flash;
+    /* Length of the NAND image actually loaded into nand_flash (bytes).
+     * Reads beyond this return erased-flash 0xFF semantics, matching real
+     * NAND behaviour for pages never captured in our dump. */
+    uint64_t nand_flash_len;
     uint8_t nand_regs[0x1000];
+    uint16_t nand_id;       /* bring-up: fabricated chip ID (see write) */
     uint32_t nand_addr;
     uint32_t nand_page;
     uint32_t nand_block;
@@ -166,6 +171,13 @@ typedef struct PVC03VState {
     uint8_t fwuart_rx[PVC03V_FWUART_COUNT][64];
     uint8_t fwuart_rx_head[PVC03V_FWUART_COUNT];
     uint8_t fwuart_rx_tail[PVC03V_FWUART_COUNT];
+    /* Minimal system-controller model at 0x7F038000.  The firmware
+     * writes 0xffffffff across +0x000..0x0ec (clock/PLL defaults) and
+     * then polls +0x32c bit 9 as "PLL ready" with a 90-unit timeout
+     * (driver at program VA 0x6499042).  Linux pvc_init_early reads
+     * +0x78 (=0xf) and +0x7c (=3) as version/config fields. */
+    MemoryRegion syscon;
+    uint32_t syscon_regs[0x1000 / 4];
     MemoryRegion key;
     qemu_irq key_irq;
     uint32_t key_state;
@@ -334,6 +346,33 @@ static void pvc03v_nand_end_block(PVC03VState *s)
     s->nand_blk_pos = 0;
 }
 
+/* Debug aid (PVC03V_NAND_TRACE=1): log every controller MMIO access with
+ * the PC of the accessing instruction.  Bring-up only, off by default. */
+static bool pvc03v_nand_trace_enabled(void)
+{
+    static int cached = -1;
+
+    if (cached < 0) {
+        cached = getenv("PVC03V_NAND_TRACE") != NULL;
+    }
+    return cached;
+}
+
+static void pvc03v_nand_trace(const char *dir, hwaddr offset,
+                              uint64_t value, unsigned size)
+{
+    CPUState *cs = current_cpu;
+
+    if (!cs) {
+        fprintf(stderr, "pvc03v.nand: %s off=%#x size=%u val=%#x (no cpu)\n",
+                dir, (int)offset, size, (uint32_t)value);
+        return;
+    }
+    fprintf(stderr, "pvc03v.nand: cpu%d pc=%#x %s%#x size=%u val=%#x\n",
+            cs->cpu_index, (uint32_t)ARM_CPU(cs)->env.regs[15],
+            dir, (int)offset, size, (uint32_t)value);
+}
+
 static uint64_t pvc03v_nand_read(void *opaque, hwaddr offset, unsigned size)
 {
     PVC03VState *s = opaque;
@@ -346,9 +385,29 @@ static uint64_t pvc03v_nand_read(void *opaque, hwaddr offset, unsigned size)
 
     /* The data port streams 512-byte blocks in command order.  Page-start
      * blocks are followed by their spare area, where byte 0 is the 0xC9
-     * magic checked by the loader. */
-    if ((offset == 0x1c || offset == 0x1d) && s->boot_loader1) {
+     * magic checked by both the boot loader and the RTOS driver's probe
+     * (0x6404688 spare-chain search).  Bring-up: the same FIFO serves the
+     * boot-loader1 path and the RTOS driver; both issue the 0x78e-class
+     * page triggers and 520-byte (512 data + 8 spare) transfers. */
+    if (offset == 0x1c || offset == 0x1d) {
         uint8_t *flash = memory_region_get_ram_ptr(&s->nand_flash);
+
+        /* Bring-up diagnostic: FIFO boundary snapshot on data-port reads
+         * taken while no block is being streamed.  Catches which flash
+         * bytes the RTOS "spare check" reads (8 bytes after the 0x100
+         * trigger at 0x6405b0e) actually come from. */
+        if (pvc03v_nand_trace_enabled() && !s->nand_blk_active) {
+            CPUState *cs = current_cpu;
+            fprintf(stderr,
+                    "pvc03v.nfifo: cpu%d pc=%#x RD0x%02x size=%u cnt=%u "
+                    "head=%u off=%#x pos=%u meta=%u mpos=%u\n",
+                    cs ? cs->cpu_index : -1,
+                    cs ? ARM_CPU(cs)->env.regs[15] : 0,
+                    (unsigned)offset, size,
+                    s->nand_fifo_count, s->nand_fifo_head,
+                    s->nand_blk_off, s->nand_blk_pos,
+                    s->nand_meta_active, s->nand_meta_pos);
+        }
 
         for (i = 0; i < size; i++) {
             uint8_t b = 0xff;
@@ -367,15 +426,36 @@ static uint64_t pvc03v_nand_read(void *opaque, hwaddr offset, unsigned size)
             }
             if (s->nand_meta_active) {
                 uint32_t p = s->nand_blk_off + 512 + s->nand_meta_pos;
-                if (p < PVC03V_NAND_FLASH_SIZE) {
+                /* Out-of-image offsets keep b = 0xff (erased-flash
+                 * semantics): our dump never captured the resource
+                 * partition rows, and the zero-initialised backing RAM
+                 * would otherwise leak 0x00 bytes into reads (which the
+                 * RTOS per-sector spare check at 0x6405b32 rejects). */
+                if (p < s->nand_flash_len) {
                     b = flash[p];
+                }
+                /* Real-controller modelling: the die gap after data
+                 * blocks 1..3 ends with the block's BCH parity tail,
+                 * which the real NAND controller does not expose in the
+                 * 520-byte data stream -- on hardware the 8th served
+                 * spare byte of those blocks reads 0xff.  The RTOS fn2
+                 * page validator (0x6403bca, called via fn_B 0x6403e34
+                 * from the probe's 0x6404688) requires exactly that
+                 * (buffer[chunk + 519] == 0xff), and the real camera
+                 * boots with the same die bytes we serve here, so the
+                 * parity tail must be filtered.  Block 0's gap is the
+                 * 8-byte user-spare area carrying the 0xC9/0xBB boot
+                 * chain, which does pass through unfiltered. */
+                if (s->nand_meta_pos == 7 &&
+                    s->nand_blk_off % PVC03V_NAND_PAGE_SIZE != 0) {
+                    b = 0xff;
                 }
                 s->nand_meta_pos++;
                 if (s->nand_meta_pos >= 8) {
                     pvc03v_nand_end_block(s);
                 }
             } else {
-                if (s->nand_blk_off + s->nand_blk_pos < PVC03V_NAND_FLASH_SIZE) {
+                if (s->nand_blk_off + s->nand_blk_pos < s->nand_flash_len) {
                     b = flash[s->nand_blk_off + s->nand_blk_pos];
                 }
                 s->nand_blk_pos++;
@@ -424,6 +504,9 @@ static uint64_t pvc03v_nand_read(void *opaque, hwaddr offset, unsigned size)
         }
         v |= (uint32_t)b << (8 * i);
     }
+    if (pvc03v_nand_trace_enabled() && offset != 0x1c && offset != 0x1d) {
+        pvc03v_nand_trace("R", offset, v, size);
+    }
     return v;
 }
 
@@ -433,6 +516,10 @@ static void pvc03v_nand_write(void *opaque, hwaddr offset,
     PVC03VState *s = opaque;
     unsigned i;
 
+    if (pvc03v_nand_trace_enabled() && offset != 0x1c && offset != 0x1d) {
+        pvc03v_nand_trace("W", offset, value, size);
+    }
+
     if (offset + size > 0x1000) {
         return;
     }
@@ -440,17 +527,25 @@ static void pvc03v_nand_write(void *opaque, hwaddr offset,
     if (offset == 0x04 || offset == 0x05) {
         uint32_t cmd = value & 0xffff;
 
+        /* Bring-up shim (see pvc03v_reset): the RTOS driver's read-ID
+         * trigger latches the fabricated chip ID at +0x08. */
+        if (cmd == 0x8006) {
+            s->nand_regs[0x08] = s->nand_id & 0xff;
+            s->nand_regs[0x09] = (s->nand_id >> 8) & 0xff;
+        }
+
         /* 0x78e | variant (0x30 on channel 1) loads the page whose address
          * was written to +0x14/+0x16.  0x700 advances to the next 512-byte
          * block inside the same page. */
         if ((cmd & 0x78e) == 0x78e) {
-            uint32_t page = s->nand_addr & ~0x40u;
+            /* The boot loader ORs a spare-learned 0x40 "extra" into +0x14
+             * (plane/read-mode flag, not part of the page index).  The RTOS
+             * driver (0x6403794) writes plain page rows, so only the boot
+             * path may drop that bit. */
+            uint32_t page = s->boot_loader1 ? (s->nand_addr & ~0x40u)
+                                            : s->nand_addr;
             uint32_t prev_page = s->nand_page;
             bool sequential = page == prev_page + 1;
-            /* The firmware learns an address "extra" byte from the spare
-             * area (0x40 on this unit) and ORs it into +0x14.  It is a
-             * plane/read-mode flag, not part of the page index in our
-             * linear flash image. */
             pvc03v_nand_end_block(s);
             if (!sequential) {
                 pvc03v_nand_fifo_clear(s);
@@ -598,6 +693,92 @@ static const MemoryRegionOps pvc03v_ddr_phy_ops = {
     .write = pvc03v_ddr_phy_write,
     .endianness = DEVICE_NATIVE_ENDIAN,
     .valid = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+/* ------------------------------------------------------------------ */
+/* System controller at 0x7F038000                                     */
+/* ------------------------------------------------------------------ */
+
+/* Debug aid (PVC03V_SYSCON_TRACE=1): log every register access with the
+ * PC of the accessing instruction.  Brings-up only, off by default. */
+static bool pvc03v_syscon_trace_enabled(void)
+{
+    static int cached = -1;
+
+    if (cached < 0) {
+        cached = getenv("PVC03V_SYSCON_TRACE") != NULL;
+    }
+    return cached;
+}
+
+static void pvc03v_syscon_trace(const char *dir, hwaddr offset,
+                                uint64_t value, unsigned size)
+{
+    CPUState *cs = current_cpu;
+
+    if (!cs) {
+        fprintf(stderr, "pvc03v.syscon: %s off=%#x size=%u val=%#x (no cpu)\n",
+                dir, (int)offset, size, (uint32_t)value);
+        return;
+    }
+    fprintf(stderr, "pvc03v.syscon: cpu%d pc=%#x %s%#x size=%u val=%#x\n",
+            cs->cpu_index, (uint32_t)ARM_CPU(cs)->env.regs[15],
+            dir, (int)offset, size, (uint32_t)value);
+}
+
+static uint64_t pvc03v_syscon_read(void *opaque, hwaddr offset,
+                                   unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint32_t v;
+
+    switch (offset) {
+    case 0x78:      /* version/config, per Linux pvc_init_early */
+        v = 0xf;
+        break;
+    case 0x7c:
+        v = 3;
+        break;
+    case 0x32c:     /* PLL/clock status: bit 9 = ready */
+        v = s->syscon_regs[offset / 4] | 0x200;
+        break;
+    default:
+        v = s->syscon_regs[offset / 4];
+        break;
+    }
+    if (pvc03v_syscon_trace_enabled()) {
+        pvc03v_syscon_trace("r", offset, v, size);
+    }
+    return v;
+}
+
+static void pvc03v_syscon_write(void *opaque, hwaddr offset,
+                                uint64_t value, unsigned size)
+{
+    PVC03VState *s = opaque;
+    int idx = offset / 4;
+
+    if (pvc03v_syscon_trace_enabled()) {
+        pvc03v_syscon_trace("w", offset, value, size);
+    }
+    if (idx >= ARRAY_SIZE(s->syscon_regs)) {
+        return;
+    }
+    if (size == 4) {
+        s->syscon_regs[idx] = value;
+    } else {
+        uint32_t mask = (1ull << (size * 8)) - 1;
+        int shift = (offset & 3) * 8;
+        s->syscon_regs[idx] = (s->syscon_regs[idx] & ~(mask << shift)) |
+                              (((uint32_t)value & mask) << shift);
+    }
+}
+
+static const MemoryRegionOps pvc03v_syscon_ops = {
+    .read = pvc03v_syscon_read,
+    .write = pvc03v_syscon_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
 };
 
 /* ------------------------------------------------------------------ */
@@ -813,6 +994,20 @@ static void pvc03v_reset(void *opaque)
         memset(s->nand_regs, 0, sizeof(s->nand_regs));
         s->nand_regs[0x1c] = 0xff;
         s->nand_regs[0x1d] = 0xff;
+        /* Bring-up shim: the official RTOS NAND driver probes the chip by
+         * issuing the 0x8006 "read ID" trigger and reading the ID halfword
+         * at +0x08.  The real camera's chip ID is not otherwise modeled;
+         * fabricate a Toshiba 0x98:0xD3 pair (the driver accepts makers
+         * {0xad,0x01,0x2c,0x98,0xec,0xef} and this device family) so the
+         * probe succeeds.  Override with PVC03V_NAND_ID=0xXXXX. */
+        s->nand_id = 0xd398;
+        {
+            const char *idenv = getenv("PVC03V_NAND_ID");
+
+            if (idenv && idenv[0]) {
+                s->nand_id = (uint32_t)strtoul(idenv, NULL, 0) & 0xffff;
+            }
+        }
         s->nand_addr = 0;
         s->nand_page = 0;
         s->nand_block = 0;
@@ -973,6 +1168,11 @@ static void pvc03v_init(MachineState *machine)
                          getenv("PVC03V_FLASH"));
             exit(1);
         }
+        s->nand_flash_len = n;
+    } else {
+        /* No image file: trust the whole backing window (e.g. filled
+         * through other loader devices). */
+        s->nand_flash_len = PVC03V_NAND_FLASH_SIZE;
     }
 
     /* loader2 body executes at 0x7b100000, which is DDR+0x0b000000. */
@@ -1130,7 +1330,14 @@ static void pvc03v_init(MachineState *machine)
 
     /* ---- Unmodeled platform blocks --------------------------------- */
     pvc03v_unimp(machine, "pvc03v.gpio", 0x7F039000, 0x1000);
-    pvc03v_unimp(machine, "pvc03v.i2c", 0x7F038000, 0x1000);
+
+    /* ---- System controller at 0x7F038000 ---------------------------- */
+    /* Minimal bring-up model: stores writes for read-back, reports the
+     * version/config fields Linux pvc_init_early expects (+0x78=0xf,
+     * +0x7c=3) and PLL-ready at +0x32c bit 9. */
+    memory_region_init_io(&s->syscon, NULL, &pvc03v_syscon_ops, s,
+                          "pvc03v.syscon", 0x1000);
+    memory_region_add_subregion(sysmem, 0x7F038000, &s->syscon);
 
     /* ---- Kernel / boot image --------------------------------------- */
     if (machine->kernel_filename) {
