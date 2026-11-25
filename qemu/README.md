@@ -160,23 +160,29 @@ program is preloaded at its physical address.  The rest of the chain
 
 ## Known limitations
 
-- Full chain currently needs the three flash patches above and a preloaded
-  `program.bin`.
-- **Resource-staging gate (2026-11-25, GDB-proven)**: the RTOS resource
-  loader (worker 254, job executor 0x6549440) copies five ~13.4 MB blobs from
-  the media window at `0x40000000+X` (physical NAND rows 9344+, never captured
-  in our dump) and validates the copied content's magic
-  (`*(u32*)dest == "LOAD"`). The copy therefore degrades to 0xFF fills and the
-  stage fails; tick/GIC-enable/UI are downstream of this gate. Completion
-  requires dumping the resource partition from the real camera (~14.6 MB via
-  the existing NAND read primitive) or a clearly-marked synthetic overlay.
-- The RTOS NAND probe passes with two clearly-marked bring-up models in the
+- Full chain currently needs the three flash patches above, a preloaded
+  `program.bin`, and (for the resource staging) the synthetic overlay
+  below.
+- **Resource staging passes; post-staging IPC hang (2026-11-25,
+  GDB-proven)**: with the clearly-marked synthetic resource overlay
+  (`PVC03V_SYNTH_RESOURCE=1`, every synthetic page head = "LOAD"+zero
+  fields, five offset-table feed pages), all five official staging jobs
+  pass their "LOAD" cookie and the stage machine runs to completion
+  (group 125 SET-ALL lands). The firmware then blocks in a channel wait
+  inside stage4's DMA-wrapper context (block code 0x10) before its status
+  register read — tick-init/GIC-enable/UI sit downstream of this hang.
+  Completion requires either decoding that IPC mechanism or replacing the
+  overlay with the real resource dump (~14.6 MB via the existing RTOS
+  read primitive), which may change the flow.
+- The RTOS NAND probe passes with clearly-marked bring-up models in the
   controller stub: a fabricated chip ID latch (`0x8006` trigger serves
-  `0xd398`; real ID never recorded — override with `PVC03V_NAND_ID`) and an
-  ECC-tail mask (the 8th spare byte of data blocks 1..3 reads as 0xFF, since
-  the real controller does not expose BCH parity in the 520-byte data
-  stream). Reads beyond the loaded image return 0xFF (erased-flash
-  semantics).
+  `0xd398`; real ID never recorded — override with `PVC03V_NAND_ID`), an
+  ECC-tail mask (the 8th spare byte of data blocks 1..3 reads as 0xFF),
+  out-of-image reads returning 0xFF (erased-flash semantics), a
+  stored-value status register at +0x6 (the driver arms bit4 as a
+  per-quarter valid flag), a consumer-typed block-advance prune, and a
+  DMA emulation for the stage copies (the driver routes stage data
+  through a controller DMA window at [0x06F165EC], not the data port).
 - CPU3 waits on `0x80128000`; the fourth-core next stage (Linux) is not
   modelled.
 - NAND data is page-accurate for the boot images but the controller is a
@@ -186,8 +192,8 @@ program is preloaded at its physical address.  The rest of the chain
   byte back causes an init retry storm.
 - SP804 counters are virtualised when `ENABLE` is clear; the firmware uses
   them as free-running time bases with only the interrupt-enable bit set.
-- No sensor/PMIC/display/USB models, so the firmware reaches idle rather than
-  a visible UI.
+- No sensor/PMIC/display/USB models, so the firmware does not reach a
+  visible UI.
 
 See `notes/QEMU.md` for the memory map, device list, debug recipes and the
 next modelling steps.

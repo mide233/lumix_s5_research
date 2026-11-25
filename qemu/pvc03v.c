@@ -69,11 +69,13 @@
  * loader3 reads [0x6ff8] as a pointer and then [ptr + 4] as the counter,
  * so the table is programmed with (counter_base - 4). */
 #define PVC03V_TICK_BASE       0x7F02F000ULL
-/* 32 MiB backing store for the NAND part.  The boot chain addresses it
+/* Backing store for the NAND part.  The boot chain addresses it
  * through the controller at 0x70021000; the RAM itself is mapped at
- * 0x30000000 so it can be filled with -device loader or PVC03V_FLASH. */
+ * 0x30000000 so it can be filled with -device loader or PVC03V_FLASH.
+ * Bring-up: 64 MiB so the synthetic resource region (physical rows
+ * 9344..16255, ~34.3 MB of 2112-byte pages) fits inside the window. */
 #define PVC03V_NAND_FLASH_BASE 0x30000000ULL
-#define PVC03V_NAND_FLASH_SIZE (32 * MiB)
+#define PVC03V_NAND_FLASH_SIZE (64 * MiB)
 #define PVC03V_NAND_PAGE_SIZE  2112
 /* Boot window switch (loader1 writes 0x102, loader2 writes 0x104). */
 #define PVC03V_BOOTWIN_BASE    0x7C148000ULL
@@ -153,6 +155,9 @@ typedef struct PVC03VState {
      * blocks before draining the data port, so the controller behaves
      * like a command FIFO whose entries are consumed in issue order. */
     uint32_t nand_fifo[64];
+    uint32_t nand_adv_pushed;
+    uint32_t nand_spare_off;      /* RTOS copy DMA: user-spare window base */
+    uint8_t nand_spare_left;      /* and how many bytes remain in it */
     uint32_t nand_fifo_head;
     uint32_t nand_fifo_tail;
     uint32_t nand_fifo_count;
@@ -319,9 +324,12 @@ static uint32_t pvc03v_nand_block_offset(uint32_t block)
  * command order: a small FIFO of block offsets. */
 static void pvc03v_nand_fifo_clear(PVC03VState *s)
 {
+    memset(s->nand_fifo, 0, sizeof(s->nand_fifo));
     s->nand_fifo_head = 0;
     s->nand_fifo_tail = 0;
     s->nand_fifo_count = 0;
+    s->nand_adv_pushed = 0;
+    s->nand_spare_left = 0;
     s->nand_blk_active = false;
     s->nand_meta_active = false;
     s->nand_meta_pos = 0;
@@ -391,6 +399,23 @@ static uint64_t pvc03v_nand_read(void *opaque, hwaddr offset, unsigned size)
      * page triggers and 520-byte (512 data + 8 spare) transfers. */
     if (offset == 0x1c || offset == 0x1d) {
         uint8_t *flash = memory_region_get_ram_ptr(&s->nand_flash);
+
+        /* RTOS media-copy spare window: the copy's DMA path (see the
+         * 0x78e handler) positioned the port at the page's 8-byte user
+         * spare; serve it without touching the block ring. */
+        if (s->nand_spare_left) {
+            unsigned i;
+            for (i = 0; i < size; i++) {
+                uint32_t p = s->nand_spare_off + (8 - s->nand_spare_left);
+                uint8_t b = 0xff;
+                if (p < s->nand_flash_len) {
+                    b = flash[p];
+                }
+                v |= (uint32_t)b << (8 * i);
+                s->nand_spare_left--;
+            }
+            return v;
+        }
 
         /* Bring-up diagnostic: FIFO boundary snapshot on data-port reads
          * taken while no block is being streamed.  Catches which flash
@@ -477,7 +502,15 @@ static uint64_t pvc03v_nand_read(void *opaque, hwaddr offset, unsigned size)
             b = 0;              /* command/trigger: always complete */
             break;
         case 0x06:
-            b = 1;              /* ready */
+            /* Ready (bit0, as before) plus the driver-armed status bits.
+             * Real-controller modelling: the RTOS scan (0x6404d90 block
+             * walk) arms [0x6] |= 0x10 before each quarter read and reads
+             * it back afterwards as that quarter's data-valid flag
+             * (0x6404f20 collects [0x6] & 0x10).  A hardcoded 1 discards
+             * the arm and the scan judges every quarter invalid, so no
+             * page ever enters the logical->physical offset table.  Bit0
+             * stays set for the boot chain's "ready" probes. */
+            b = s->nand_regs[0x06] | 1;
             break;
         case 0x07:
             b = 0;
@@ -549,9 +582,76 @@ static void pvc03v_nand_write(void *opaque, hwaddr offset,
             pvc03v_nand_end_block(s);
             if (!sequential) {
                 pvc03v_nand_fifo_clear(s);
+            } else if (s->nand_adv_pushed &&
+                       s->nand_fifo_count <= s->nand_adv_pushed) {
+                /* Real-controller modelling, consumer-typed: the boot
+                 * readers push several pages ahead and drain them in
+                 * command order (the ring still holds an unconsumed
+                 * block-0 entry, so no prune here).  The RTOS media copy
+                 * (0x6405xxx) consumes each page's block 0 immediately
+                 * and never drains the three 0x700 block-advance hints;
+                 * when its next page command arrives the ring holds
+                 * ONLY those stale advances -- on real hardware they
+                 * expose no data, so drop them (they sit at the tail)
+                 * before queueing the new block 0. */
+                uint32_t n = s->nand_adv_pushed;
+                if (n > s->nand_fifo_count) {
+                    n = s->nand_fifo_count;
+                }
+                while (n--) {
+                    s->nand_fifo_tail =
+                        (s->nand_fifo_tail + 64 - 1) % 64;
+                    s->nand_fifo_count--;
+                }
             }
+            s->nand_adv_pushed = 0;
             s->nand_page = page;
             s->nand_block = 0;
+            /* Real-controller modelling: the RTOS media copy's per-sector
+             * path (0x6405b6a, region flag == 1) never reads the 512 data
+             * bytes through the port -- it writes the destination into a
+             * controller DMA window (fn 0x640c2ea, shadow registers at
+             * [0x06F165EC]) and the controller DMAs the data itself; the
+             * port is then positioned at the page's 8-byte user spare,
+             * which the driver reads at 0x6405b12..26.  When the guest's
+             * per-sector destination (state struct +8, fixed guest
+             * address 0x88CDEC2C) points into the resource staging
+             * window, emulate that DMA directly and arm the spare
+             * window.  Gated to 0x07000000..0x08000000 so the boot, the
+             * probe and the scan (whose buffers live elsewhere) keep
+             * the ring-based port model. */
+            {
+                uint32_t copy_dest = 0;
+                address_space_read(&address_space_memory, 0x88CDEC2C,
+                                   MEMTXATTRS_UNSPECIFIED,
+                                   &copy_dest, 4);
+                if (copy_dest >= 0x07000000u && copy_dest < 0x08000000u &&
+                    (copy_dest & 7) == 0) {
+                    uint8_t *flash =
+                        memory_region_get_ram_ptr(&s->nand_flash);
+                    uint8_t data[512];
+                    uint32_t src = page * PVC03V_NAND_PAGE_SIZE;
+
+                    memset(data, 0xff, sizeof(data));
+                    if (src + 512 <= s->nand_flash_len) {
+                        memcpy(data, flash + src, 512);
+                    }
+                    address_space_write(&address_space_memory,
+                                        copy_dest | 0x80000000u,
+                                        MEMTXATTRS_UNSPECIFIED,
+                                        data, 512);
+                    s->nand_spare_off = src + 512;
+                    s->nand_spare_left = 8;
+                    if (pvc03v_nand_trace_enabled()) {
+                        fprintf(stderr,
+                                "pvc03v.nand: cpu%d DMA page=%u dest=%#x\n",
+                                current_cpu ?
+                                    current_cpu->cpu_index : -1,
+                                page, copy_dest);
+                    }
+                    return;
+                }
+            }
             pvc03v_nand_fifo_push(s, page * PVC03V_NAND_PAGE_SIZE +
                                      pvc03v_nand_block_offset(0));
         } else if (cmd == 0x700) {
@@ -563,6 +663,7 @@ static void pvc03v_nand_write(void *opaque, hwaddr offset,
             off = s->nand_page * PVC03V_NAND_PAGE_SIZE +
                   pvc03v_nand_block_offset(s->nand_block);
             pvc03v_nand_fifo_push(s, off);
+            s->nand_adv_pushed++;
         }
         return;
     }

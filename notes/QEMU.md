@@ -252,38 +252,53 @@ SPI 中断源，idle 核不会被定时器唤醒。
     `PVC03V_NAND_ID` 可覆盖）——真机 ID 未记录，属标记的 bring-up 伪造；
   - ECC 尾屏蔽：块 1..3 的第 8 个 spare 字节强制 0xff（真机控制器不在 520 B 数据流中
     透出 BCH 校验尾；固件 fn2 页校验 `0x6403bca` 要求 `buffer[chunk+519]==0xff`）；
-  - 越界 0xff：flash 偏移 ≥ 实际加载镜像长度时按擦除态返回 0xff（`nand_flash_len`）。
+  - 越界 0xff：flash 偏移 ≥ 实际加载镜像长度时按擦除态返回 0xff（`nand_flash_len`）；
+  - `[+6]` = 存储值|1（RTOS 扫描在 `0x6404dca` 预置 bit4、`0x6404f20` 读回作
+    quarter 有效标志——原硬编码 1 会吞掉该位，导致扫描判全部无效、偏移表永不填充）；
+  - 消费者类型化的 0x700 剪枝（顺序页推送且环内只剩 advance 时丢弃尾部；
+    boot 的批量预推不受影响）；
+  - **资源拷贝 DMA 模型**：stage 拷贝的每扇区路径（`0x6405b6a`，region flag==1）
+    从不经过端口读数据——固件把目标地址写入控制器 DMA 影子寄存器
+    （`0x640c2ea`，P=`[0x06F165EC]`），控制器自行 DMA；随后端口定位在页的
+    8 字节用户 spare（`0x6405b12..26` 读取）。当 guest 的每扇区目标
+    （状态结构 +8，固定 guest 地址 `0x88CDEC2C`）落在 `0x07000000..0x08000000`
+    窗口内时，stub 直接完成该 DMA 并启用 8 字节 spare 窗口。
 - **官方固件 RTOS 侧 NAND 探针全通过**（ID/几何/备区链/全盘坏块扫描，
-  mirror `bit6`=DEVICE READY、err=0），随后执行 PLL/clock 任务 0x12..0x16，
-  系统控制器模型参与并通过。
+  mirror `bit6`=DEVICE READY、err=0）。
+- **资源装载五段全通过（2026-11-25，GDB/QMP 验证）**：固件 worker 254
+  （`uiTSK254`，执行器 `0x6549440`）从媒体窗 `0x40000000+X` 分五段
+  （stage 表 `0x06F52BB0`，共 13.4 MB）拷贝资源 blob 到
+  `0x07267000+X` 并校验 `*(u32*)dest == "LOAD"`——五段全部通过，
+  group 125 置满 `0x7fffffff`，uiTSK001 的五掩码等待
+  （`0x653eff6`，位集 {0x2,0x10,0x80,0x400,0x2000}）消费完成。
+  - **偏移表粒度（关键发现）**：查找页 = `sector>>8`（128 KB 超页，
+    `[mirror+0x11]=6` 移位、`[mirror+0x10]=0x3f` 掩码）；
+    行 = `table[L]<<6 + (sector&63)`；`table[L]==0xffff` → 512×0xff 填充（无 MMIO）。
+    五段的起始扇区 {0, 9216, 9472, 25600, 25856} → L = {0, 36, 37, 100, 101}。
+  - 扫描的提取缓冲（`[mirror+0x38]=0x08CDF4B8`）稳定持有扫描块基行
+    +256 文件行的页——偏移表项即从该页 spare 字段（gap0[2..3] 大端）取得。
 - bootwin、DDR 握手、DDR PHY、SP804、固件私有 UART、OSD 扫描输出、虚拟按键
   （同前）。
 
-关键发现链（GDB/跟踪实测，2026-11-25）：固件 boot 完成后，资源装载器
-（worker 254 `uiTSK254`，任务执行器 `0x6549440`）从媒体窗 `0x40000000+X`
-（stage 表 `0x06F52BB0`，5 段共 13.4 MB）分五段拷贝资源 blob 到
-`0x07267000+X`，再校验 `*(u32*)dest == "LOAD"（0x44414F4C）` 并按
-`{bss 区间, 拷贝目标, 源区间}`（blob +4/+8/+0xc/+0x14/+0x18）装载模块。
-媒体窗映射到物理行 9344+，**该资源分区（约 6900 页 ≈ 14.6 MB）从未被
-dump**（当时 RTOS payload 只取了前 2 MB + program 区），偏移表
-`0x08CDFD38`（逻辑页→物理块，键 = 每页 spare `[+0x202..0x203]` 字段）
-因此全 0xffff，拷贝退化为全 0xff 填充 → cookie 校验失败 →
-worker 254 park → group 125 事件位 2 不置位 → uiTSK001 五掩码等待
-（`0x653eff6`，位集 {0x2,0x10,0x80,0x400,0x2000}）阻塞 → phase-3
-（`0x63c88fe` 起步，含大启动走查 `0x63c7db6`）→ worker 284 tick-init
-（`0x63bad8a` → `0x64a8ec6` 写 GIC ISENABLER）→ tick/UI 全部无法到达。
+关键发现链（GDB/跟踪实测）：资源分区的物理行 9344+（约 6900 页 ≈ 14.6 MB）
+从未被 dump（当时 RTOS payload 只取了前 2 MB + program 区）。合成资源 overlay
+（`qemu/mk_flash_full.py`，env `PVC03V_SYNTH_RESOURCE=1`，标记的 bring-up shim）
+以每页数据头 `"LOAD"+28 零字节`、五处提取行 spare 字段 {0,36,37,100,101}
+填充合成区，使五段拷贝全部读到有效 blob 并通过 cookie。当前瓶颈（已定位到
+调用链，机制未完全解码）：五段完成后系统在 stage4 上下文的 DMA 包装等待
+（`0x640c2ea` → `0x65b3984` → `0x65763a4` case-2 路径）中被调度器挂起
+（TCB +0xec=0x10 阻塞码，状态寄存器 `[0x7F000110]` 读 0 本应使等待退出，
+但 GDB 证明线程在状态读取之前即被阻塞）——tick-init（`0x63bad8a` →
+`0x64a8ec6` 写 GIC ISENABLER）与 UI/OSD 位于该门之后。
 
 待做：
 
-1. **资源分区 dump（忠实路径）**：用现有 NAND 读原语（`ll 0x86407618`）
-   从真机 dump 物理行 9344..~23039（约 14.6 MB），扩展 flash_full.bin；
-   这是 tick/UI 的硬内容需求（cookie 校验读的是拷贝内容本身）。
-2. **或合成资源 overlay（bring-up 路径）**：region 表 `0x6405874` 语义
-   待解码（媒体窗→物理行的区域映射，与偏移表配合），然后构造
-   `"LOAD"+全零字段` 的最小 blob 页（块 0 数据 + 带 `[0x202..0x203]`
-   逻辑页字段的 spare），让五段拷贝真实读 flash 并通过 cookie。
-   注意：blob 内部字段全零时解析路径为优雅空操作（bss/copy 循环零长度），
-   但装载的"模块"内容为空，下游 worker 可能异常——仅用于推进观察。
+1. **资源装载后 IPC 挂起**（当前主线）：定位阻塞码 0x10 的写入者
+   （调度器/IPC 等待原语），解码 `0x65763a4` case-2 路径中真正的调度器
+   调用点；解除后应自然到达 tick-init → GIC ISENABLER → tick → UI/OSD。
+2. **资源分区真机 dump（忠实路径）**：用现有 NAND 读原语（`ll 0x86407618`）
+   从真机 dump 物理行 9344..~23039（约 14.6 MB），替换合成 overlay；
+   需要用户 + 相机。
 3. **program NAND 加载**：目前由 QEMU 预载；需定位 image3/loader3 读取
    NAND page 256+ 的条件，去掉 `-device loader`。
 4. **CPU3 / core3**：查清 `0x80128000` 邮箱应填什么（Linux 入口？），

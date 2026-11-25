@@ -35,6 +35,85 @@ PATCHES = [
      "image3: NAND probe -> movs r0,#0; bx lr"),
 ]
 
+# Synthetic resource partition (bring-up shim, env PVC03V_SYNTH_RESOURCE=1).
+#
+# The RTOS resource-staging stages (driver fn 0x6549440, stage table
+# 0x06F52BB0) copy five media blobs from the resource partition into RAM
+# and require each staged blob to begin with the magic "LOAD"
+# (0x44414F4C).  The real resource partition (physical rows 9344+) was
+# never captured in our 2 MB dump, so this shim synthesises one that
+# satisfies the gate:
+#
+#  * The RTOS boot scan fills the logical->physical offset table
+#    (0x08CDFD38) from the spare field (gap0[2..3], big-endian) of the
+#    page held in its extraction buffer.  Empirically (GDB hbreak at the
+#    table write 0x640467e, re-confirmed after the copy-side FIFO fix),
+#    while the scan processes block B (row register R = B*64) that
+#    buffer holds the page 256 rows ahead of R (a stable artifact of
+#    the scan's own command pipeline, which leaves unconsumed entries
+#    in the controller FIFO between block reads).
+#  * STAGE_MAP below assigns five (scan block, stage start logical page)
+#    pairs so the scan maps each stage's starting logical page L to a
+#    block B, with a "LOAD" descriptor on the page the stage cookie
+#    actually reads (row = (L & 63) + B*64).  The descriptor's fields
+#    are all zero: the cookie's bss-clear and copy loops degenerate to
+#    no-ops and the stage returns success.
+#  * Every other synthetic page is all-0xff: its spare field reads
+#    0xffff, which the driver's range check (bound 7854 = [mirror+0x2c])
+#    rejects, so no accidental offset-table entries appear.
+#
+# The faithful completion remains dumping the real resource partition
+# (physical rows 9344..~23039 via the RTOS read primitive) and merging
+# it here instead of the synthetic pages.
+SYNTH_ROW_BASE = 9344          # resource partition base (capacity 0x3dee blocks)
+SYNTH_ROWS = 6912              # 5 stages x media 0x40000000..0x40D80000
+GAP0_OFF = 512                 # user spare lives at page bytes 512..533
+BUF_LAG = 256                  # scan extraction buffer lag (stable, see below)
+
+# (scan block B, stage start L): the scan writes table[L] = B; the
+# stage cookie reads the page at (L & 63) + B*64.
+#
+# L is the driver's page index = stage_start_sector >> 8 (the read
+# setup 0x640564e computes page = (sector>>2)>>shift with
+# [mirror+0x11] = 6, i.e. a 128 KiB "super-page"; row = (L & 63) +
+# table[L] << 6 with mask [mirror+0x10] = 0x3f).  GDB evidence: at
+# stage1's cookie check [mirror+0x18] (the page field) held 0x24 for
+# sector 0x2400.  The stage start sectors are {0, 9216, 9472, 25600,
+# 25856} (media offsets /512), so L = {0, 36, 37, 100, 101}.
+STAGE_MAP = [
+    (146, 0),      # stage0: L=0,  cookie row (0&63)+146*64  = 9344
+    (148, 36),     # stage1: L=36, cookie row 36+148*64        = 9508
+    (150, 37),     # stage2: L=37, cookie row 37+150*64        = 9637
+    (152, 100),    # stage3: L=100, cookie row (100&63)+152*64 = 9764
+    (154, 101),    # stage4: L=101, cookie row 37+154*64       = 9893
+]
+
+LOAD_BLOB = b"LOAD" + b"\x00" * 28   # magic + zero bss/copy fields -> no-op
+
+
+def synth_resource_pages():
+    pages = bytearray(b"\xff" * (mk_flash.PAGE_PHYS * SYNTH_ROWS))
+
+    def page_off(row):
+        if not (SYNTH_ROW_BASE <= row < SYNTH_ROW_BASE + SYNTH_ROWS):
+            raise ValueError(f"row {row} outside the synthetic region")
+        return (row - SYNTH_ROW_BASE) * mk_flash.PAGE_PHYS
+
+    for blk, logical in STAGE_MAP:
+        # Offset-table feed: the extraction buffer holds this page while
+        # the scan processes block `blk`; its spare field = `logical`.
+        ext_off = page_off(blk * 64 + BUF_LAG)
+        pages[ext_off + GAP0_OFF + 2] = (logical >> 8) & 0xff
+        pages[ext_off + GAP0_OFF + 3] = logical & 0xff
+    # Stage cookie robustness: the copy's page commands land with a
+    # one-slot lag (empirically the DMA for row R writes the dest slot
+    # of R-1), so whichever page ends up at a stage's dest[0] must carry
+    # the descriptor.  Put "LOAD"+zero fields at EVERY synthetic page's
+    # data head; the extraction pages' gap fields above are unaffected.
+    for off in range(0, len(pages), mk_flash.PAGE_PHYS):
+        pages[off:off + len(LOAD_BLOB)] = LOAD_BLOB
+    return pages
+
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
@@ -60,6 +139,19 @@ def main():
     for page in range(pages):
         out += mk_flash.program_phys_page(program, page)
 
+    # Bring-up shim #4 (env-gated): synthetic resource partition with
+    # "LOAD" stage descriptors.  See the comment above
+    # synth_resource_pages() for the rationale.  The pages are placed at
+    # FILE positions == driver rows, so pad the erased gap between the
+    # program region end and the resource partition base first.
+    synth = os.environ.get("PVC03V_SYNTH_RESOURCE") == "1"
+    if synth:
+        pad_rows = SYNTH_ROW_BASE - (len(out) // mk_flash.PAGE_PHYS)
+        if pad_rows < 0:
+            raise SystemExit("flash image larger than SYNTH_ROW_BASE")
+        out += b"\xff" * (pad_rows * mk_flash.PAGE_PHYS)
+        out += synth_resource_pages()
+
     for off, value, desc in PATCHES:
         if off + len(value) > len(out):
             raise SystemExit(f"patch out of range: {desc} @ {off:#x}")
@@ -73,6 +165,10 @@ def main():
           f"{len(out) // mk_flash.PAGE_PHYS} physical pages")
     print(f"  loader1 pages 0..7, loader2 8..26, image3 27..50, "
           f"program {mk_flash.PROGRAM_PAGE}..")
+    if synth:
+        print(f"  synthetic resource rows {SYNTH_ROW_BASE}.."
+              f"{SYNTH_ROW_BASE + SYNTH_ROWS - 1} "
+              f"(stage map: {STAGE_MAP})")
     for off, value, desc in PATCHES:
         print(f"  patch {off:#08x}: {value.hex()}  {desc}")
 
