@@ -135,7 +135,16 @@ the OSD planes with 0xA5/0x5A as an observation aid.
 `PVC03V_SVC=1` attaches the out-of-band service protocol to a chardev (default id
 `pvc03v-svc`); for example `tools/s5_qemu_run.py --tag svc --seconds 45
 --svc /tmp/pvc03v-svc.sock`, then run `S5_SVC_BACKEND=qemu
-S5_QEMU_SVC=/tmp/pvc03v-svc.sock python3 tools/s5_status.py`. See
+S5_QEMU_SVC=/tmp/pvc03v-svc.sock python3 tools/s5_status.py`.
+
+`PVC03V_NAND_BOOT=1` enables the M4a boot-ROM assist: at machine init it reads
+`PVC03V_FLASH` directly, extracts the `0xFE7000`-byte program payload starting
+at NAND physical page 256 (`PVC03V_NAND_BOOT_PAGE` overrides; `_SIZE` must be a
+multiple of 2048), and writes it linearly to `0x86280000`. This lets
+`--no-program-loader` boots run the real image3 NAND scan and still reach the
+UI. `tools/nand_boot_selftest.py` restores image3's original probe bytes in a
+private flash copy and validates this path. Update/rollback cold boot (M4b) is
+still blocked on M1d activation/resource staging. See
 `notes/QEMU_FIDELITY_ROADMAP.md` for the full M1/M2 acceptance record.
 
 Audio capture is opt-in: `PVC03V_AUDIO_CAPTURE=/tmp/out.wav` overlays the

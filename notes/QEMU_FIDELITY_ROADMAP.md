@@ -39,7 +39,7 @@
 | **M3a** | 完整输入矩阵/拨盘/快门/卡门/电池 | ✅ 完成 | `tools/input_selftest.py`：时区/时钟/弹窗/主菜单导航；新增 ISO/Fn1/Fn5/摇杆键位；模式/驱动拨盘、电池、AUX、卡门、电源杆 ADC/GPIO 全部可读写 |
 | **M3b** | 音频捕获 | ✅ 完成 | `tools/audio_selftest.py`：官方 UI 音效队列消息（{id=1,variant=1}）→ 队列 #17 → 消费线程 → 声音表 → AVIO/DMA，捕获 44.1 kHz 单声道 s16le WAV（14,464 帧，非零样本 4,957）；PCM 音频覆盖层与基线保护通过。首次开机向导本身不产生提示音，故测试注入 UI 事件同款队列消息 |
 | **M3c** | 电源/休眠/掉电 | ✅ 完成 | `tools/power_selftest.py`：QMP stop/cont 休眠/唤醒（帧缓冲与 UART 冻结、服务仍可读、唤醒后按键继续）；虚拟电源杆 bit1 触发固件关机（960×640 黑屏、QEMU 保持存活）；新进程冷上电回到向导；`--nand` 复跑写入中 SIGKILL 掉电测试，断言不落盘、无假成功 |
-| **M4** | 无 `-device loader` 的冷启动 | ⏳ 待开始 | 仅靠 NAND 启动到 UI；更新/回滚后仍可启动 |
+| **M4** | 无 `-device loader` 的冷启动 | ⚠️ 部分完成 | M4a 基线通过：`PVC03V_NAND_BOOT=1` 从 NAND page 256 预载 program，并恢复 image3 真实 NAND 扫描；`tools/nand_boot_selftest.py` 无 host loader 启动到 960×640 UI；M4b 更新/回滚镜像仍被 M1d 的 program 槽激活/资源 staging 阻塞 |
 | **M5** | Live View 帧注入与 Linux/Core-3 | ⏳ 待开始 | 测试图进入取景；Linux 启动与 IPC（非 M1-M4 阻塞项） |
 
 状态图例：✅ 完成；🚧 进行中；⏳ 待开始；⚠️ 有已知限制；❌ 失败/回退。
@@ -108,10 +108,17 @@
 
 ### M4 冷启动
 
-- 移除 `-device loader,file=program.bin`。
-- 让 `image3` 从 NAND 读取 `program`（当前 bring-up shim 要逐步删除）。
-- 冷启动只给 `loader1 + NAND`。
-- 更新后冷启动、回滚后冷启动都通过。
+- M4a 基线：移除 `-device loader,file=program.bin`，只给 `loader1 + NAND`。
+  - 真实硬件由 boot ROM 把 `program` 预置到 DDR，image3 只负责扫描/校验并跳转；
+    QEMU 用 `PVC03V_NAND_BOOT=1` 模拟这一步：从 NAND page 256 按
+    `4×(512+8)` 解包 `0xFE7000` 字节到 `0x86280000`。
+  - 同时恢复 image3 的原始 NAND probe 入口（当前 bring-up shim 是
+    flash `0x13F6C` 的 `00207047`，测试在私有副本中还原 `2de9f041`），
+    让 image3 真实扫描路径运行。
+  - 验收：`python3 tools/nand_boot_selftest.py`，无 host loader 到
+    960×640/20 色时区向导，UART 129,689 B，基线哈希不变。
+- M4b 更新/回滚冷启动：依赖 M1d 的 program 槽激活、真实资源分区 staging；
+  当前更新镜像仍不能启动到 UI，未通过前 M4 总体保持“部分完成”。
 
 ### M5 长期
 
@@ -153,6 +160,9 @@ python3 tools/audio_selftest.py
 
 # 休眠/唤醒、关机/上电与写入中掉电（M3c）
 python3 tools/power_selftest.py --nand
+
+# 无 host program loader 的 NAND 冷启动（M4a）
+python3 tools/nand_boot_selftest.py
 ```
 
 新增测试脚本统一放在 `tools/`，命名 `s5_qemu_*.py`，输出 JSON 到 `output/qemu/` 或 `/tmp`，并在本文档登记。
@@ -351,6 +361,32 @@ QEMU 中产生音频请求。音频捕获链路本身已由官方队列消息打
 ```bash
 python3 tools/power_selftest.py          # 休眠/唤醒 + 关机/上电
 python3 tools/power_selftest.py --nand   # 追加写入中掉电测试
+```
+
+### 2026-11-27 — M4a 完成（无 host loader 的 NAND 冷启动）
+
+QEMU 之前的基线启动用 `-device loader,file=program.bin` 把 program 放进
+`0x86280000`。真实 boot ROM 负责这件事，image3 只做 NAND 扫描/校验后跳转。
+M4a 用机器内的 boot-ROM assist 替代 host loader：
+
+- 新增 `pvc03v_nand_preload_program()`，由 `PVC03V_NAND_BOOT=1` 开启。
+  它直接读取 `PVC03V_FLASH` 主机文件（不能读 NAND MR：`load_image_targphys()`
+  通过 `rom_add_file_fixed_as()` 注册，机器 init 阶段 MR 仍是 `0xFF`），从
+  物理 page 256 起按 `4×(512+8)` 解包 `0xFE7000` 字节，写到 guest
+  `0x86280000`；`PVC03V_NAND_BOOT_PAGE` / `_SIZE` 可覆盖。
+- 测试在私有 flash 副本中把 image3 的 bring-up stub（flash `0x13F6C` 的
+  `00207047`）还原为原始 `2de9f041`，让 image3 的真实 NAND 扫描路径执行；
+  基线文件本身不动。
+- 验收 **PASS**：`tools/nand_boot_selftest.py` 无 `-device loader` 启动，
+  UART 129,689 B，截图 960×640、20 色（时区向导），stderr 仅
+  `preloaded program ... page 256`，QEMU `rc=0`，基线 SHA256 不变。
+- 边界：M4a 只覆盖基线。更新/回滚镜像（M4b）仍依赖 M1d 的 program 槽激活
+  与真实资源分区 staging，当前更新镜像不能启动到 UI，故 M4 总体仍为部分完成。
+
+测试命令：
+
+```bash
+python3 tools/nand_boot_selftest.py
 ```
 
 ---

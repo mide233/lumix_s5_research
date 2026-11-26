@@ -15,6 +15,7 @@ All scripts are executable directly (`./tools/<script>`) or via `/opt/venv/bin/p
 | `input_selftest.py` | M3a acceptance: navigates the official wizard → timezone → clock → popup → main menu, injects ISO/Fn1/Fn5/joystick keys, and verifies mode/drive dials, battery, AUX, card-door, and power lever through the service protocol. |
 | `audio_payload.S` / `audio_selftest.py` | M3b acceptance: posts the official UI sound message `{type=0,id=1,variant=1}` to queue #17 after boot, then validates the captured 44.1 kHz mono s16le WAV (queue → consumer → sound table → AVIO/DMA). |
 | `power_selftest.py` | M3c acceptance: QMP stop/cont sleep/wake, virtual power-lever shutdown (black screen, process alive), cold power-on in a fresh process, optional NAND write-in-flight SIGKILL power-loss check. |
+| `nand_boot_selftest.py` | M4a acceptance: restores image3's real NAND probe in a private flash copy, boots without `-device loader`, and verifies the `PVC03V_NAND_BOOT` boot-ROM assist loads program from NAND page 256 into `0x86280000` and reaches the 960×640 UI. |
 | `run_gdb.sh` | Starts `pvc03v` halted at reset (`-S -gdb tcp::1234`) with the standard full-chain UI environment for `gdb-multiarch`. |
 | `parse_feed_all.py` | Decodes the real camera `L -> P` resource block map in `output/qemu/feed_all.bin`. |
 | `fnlookup.py` | Looks up VA/function entries in a local Ghidra decompilation `_index.csv` (if generated under `output/decompiled/program/`). |

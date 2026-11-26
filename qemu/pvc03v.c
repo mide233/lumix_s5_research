@@ -4460,6 +4460,62 @@ static void pvc03v_unimp(MachineState *machine, const char *name,
     sysbus_mmio_map(sbd, 0, base);
 }
 
+/* M4 boot-ROM assist: the real boot ROM leaves the program payload in DDR
+ * before image3 starts.  QEMU previously supplied it with -device loader;
+ * this optional model reads it from the NAND program slot instead. */
+static void pvc03v_nand_preload_program(PVC03VState *s)
+{
+    const char *enable = getenv("PVC03V_NAND_BOOT");
+    const char *page_env = getenv("PVC03V_NAND_BOOT_PAGE");
+    const char *size_env = getenv("PVC03V_NAND_BOOT_SIZE");
+    const char *path = getenv("PVC03V_FLASH");
+    static const uint32_t qoff[4] = { 0, 534, 1060, 1586 };
+    uint32_t page = page_env ? strtoul(page_env, NULL, 0) : 256;
+    uint32_t size = size_env ? strtoul(size_env, NULL, 0) : 0x00fe7000;
+    uint32_t pages, p, q;
+    uint64_t base;
+    gchar *data = NULL;
+    gsize data_len = 0;
+    uint8_t *dst;
+
+    if (!enable || !strcmp(enable, "0")) {
+        return;
+    }
+    if (size == 0 || (size & 0x7ff)) {
+        error_report("pvc03v: PVC03V_NAND_BOOT_SIZE must be a nonzero "
+                     "multiple of 2048");
+        exit(1);
+    }
+    if (!path || !g_file_get_contents(path, &data, &data_len, NULL)) {
+        error_report("pvc03v: PVC03V_NAND_BOOT requires a readable "
+                     "PVC03V_FLASH image");
+        exit(1);
+    }
+    pages = size / 2048;
+    base = (uint64_t)page * PVC03V_NAND_PAGE_SIZE;
+    if (base + (uint64_t)pages * PVC03V_NAND_PAGE_SIZE > data_len) {
+        error_report("pvc03v: NAND boot program pages %u..%u exceed flash "
+                     "length %zu", page, page + pages - 1, data_len);
+        exit(1);
+    }
+
+    dst = g_malloc(size);
+    memset(dst, 0xff, size);
+    for (p = 0; p < pages; p++) {
+        for (q = 0; q < 4; q++) {
+            memcpy(dst + (size_t)p * 2048 + q * 512,
+                   data + base + (size_t)p * PVC03V_NAND_PAGE_SIZE + qoff[q],
+                   512);
+        }
+    }
+    address_space_write(&address_space_memory, 0x86280000,
+                        MEMTXATTRS_UNSPECIFIED, dst, size);
+    error_report("pvc03v.nand: preloaded program %u bytes from NAND page %u "
+                 "to 0x86280000", size, page);
+    g_free(dst);
+    g_free(data);
+}
+
 static void pvc03v_init(MachineState *machine)
 {
     PVC03VState *s = PVC03V_MACHINE(machine);
@@ -5135,6 +5191,9 @@ static void pvc03v_init(MachineState *machine)
         }
         s->kernel_loaded = true;
     }
+    /* Keep this after all RAM/window setup so later init steps cannot
+     * overwrite the boot-ROM program image. */
+    pvc03v_nand_preload_program(s);
     if (s->kernel_loaded || s->demo_mode) {
         qemu_register_reset(pvc03v_reset, s);
         /* set_pc for the initial (pre-reset) boot too */
