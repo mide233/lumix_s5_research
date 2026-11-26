@@ -32,7 +32,7 @@
 |---|---|---|---|
 | **M0** | 基线、分支、计划文档 | ✅ 完成 | 分支建立；基线回归可复现 |
 | **M1a** | NAND 可写/可擦/持久化 | ✅ 完成 | `tools/nand_selftest.py`：擦除全 `0xFF`、写页回读一致、干净退出保存后冷进程仍在；基线哈希不变 |
-| **M1b** | NAND 坏块/OOB/ECC/掉电语义 | ⏳ 待开始 | 擦除态 `0xFF`；坏块标记；写中断后状态可检测 |
+| **M1b** | NAND 坏块/OOB/ECC/掉电语义 | ✅ 完成 | `tools/nand_selftest.py`：坏块 `0x00` 标记擦除后保留；spare/OOB 可写回读；ECC 不可纠正位；SIGKILL 后不落盘 |
 | **M1c** | SDHCI + 虚拟 SD 卡 | ⏳ 待开始 | 固件识别卡；FAT32 可挂载；能读到 `.upd` |
 | **M1d** | 官方更新闭环 | ⚠️ 部分完成 | `s5_upd_main` 已能跑完并返回 0，45 项完整写入；但更新后镜像仍不能启动到 UI（见进度日志），冷启动/激活映射与 M4 相邻 |
 | **M2** | QEMU 服务 USB / 调试传输 | ⏳ 待开始 | 现有 `s5_status.py`/`s5_load_program.py` 协议可通；QMP 辅助可用 |
@@ -179,6 +179,15 @@ python3 tools/nand_selftest.py
 - Run20 中 program 页 `9920..` 先被写入，随后又被 boot/更新器的块回收擦除；保存镜像中 `70f09fe5`（program 入口）不存在。控制器已尝试在 q0 spare 为空时生成 `59 ff 00 00`，但仍被后续 erase 覆盖，说明更新器的 program 槽/资源槽分配与我们的线性页映射不一致。
 - 更新器写入的真实资源分区位于物理页 `141184+`，spare 为 `dd ff L_hi L_lo`，L=0 页以 `LOAD` 开头；但 QEMU 的 RTOS resource-staging shim 依赖基线合成资源分区的 `LOAD`/扫描表布局，真实资源分区尚未被 shim 正确消费。
 - 结论：M1d 的“更新器执行 + 全量数据落盘”已证明；“更新后可启动 + 激活/回滚”仍需实现 program 槽激活与真实资源分区 staging（与 M4 无 loader 冷启动一起做）。
+
+### 2026-11-27 — M1b 完成
+
+- 擦除时保留工厂坏块标记：仅当页 0 spare byte 0 为 `0x00` 时保留；`dd ff` 等资源元数据仍按真实擦除清成 `0xFF`。
+- OOB/spare 走既有 4×520 打包流：写入/回读已覆盖每个 quarter 的 8 字节 spare（BCH 尾字节按控制器行为屏蔽）。
+- `PVC03V_NAND_ECC=1`：页编程时对前 2080 字节计算 CRC32C 并写入物理页尾 `2108..2111`；读页时校验，错误在状态 `+0x08` bit1 和日志中标记。默认关闭，避免改变基线时序。
+- 掉电语义：`PVC03V_FLASH_SAVE` 只在干净退出/显式 `+0x74` 时落盘；SIGKILL 不产生保存文件。
+- `tools/nand_selftest.py` 新增：坏块擦除保留、掉电不落盘、ECC 注入损坏后状态 `0xc2`/结果 `0x4e535531`；全套 PASS，基线 SHA256 不变。
+- 测试命令：`python3 tools/nand_selftest.py`（默认工作目录 `/tmp/nand_selftest`）。
 
 ---
 

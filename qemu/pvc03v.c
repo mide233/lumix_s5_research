@@ -39,6 +39,7 @@
 #include "sysemu/runstate.h"
 #include "qemu/notify.h"
 #include "qemu/timer.h"
+#include "qemu/crc32c.h"
 #include "net/net.h"
 #include "ui/console.h"
 #include "ui/input.h"
@@ -284,6 +285,8 @@ typedef struct PVC03VState {
      * clean QEMU exit only.  The input flash image is never written in place. */
     bool nand_writable;
     bool nand_write_deferred;
+    bool nand_ecc_enabled;
+    bool nand_ecc_error;
     bool nand_wr_active;
     bool nand_status_fail;
     uint32_t nand_wr_pos;
@@ -1818,6 +1821,29 @@ static void pvc03v_nand_wr_reset(PVC03VState *s)
  * maps to physical offsets 0, 534, 1060 and 1586 (512 data + 8 user spare).
  * The final 32 bytes of the driver's 2112-byte buffer are BCH/ECC tail and
  * are not exposed by the read path, so they are intentionally ignored. */
+static void pvc03v_nand_ecc_check(PVC03VState *s, uint32_t page)
+{
+    uint8_t *flash = memory_region_get_ram_ptr(&s->nand_flash);
+    uint64_t base = (uint64_t)page * PVC03V_NAND_PAGE_SIZE;
+    uint32_t stored, calc;
+
+    s->nand_ecc_error = false;
+    if (!s->nand_ecc_enabled ||
+        base + PVC03V_NAND_PAGE_SIZE > s->nand_flash_len) {
+        return;
+    }
+    memcpy(&stored, flash + base + 2108, sizeof(stored));
+    if (stored == 0xffffffffu) {
+        return;                 /* page not written with ECC metadata */
+    }
+    calc = crc32c(0xffffffffu, flash + base, 2080);
+    if (calc != stored) {
+        s->nand_ecc_error = true;
+        fprintf(stderr, "pvc03v.nand: ECC error page=%u stored=%08x "
+                "calc=%08x\n", page, stored, calc);
+    }
+}
+
 static void pvc03v_nand_commit_page(PVC03VState *s)
 {
     static const uint32_t qoff[4] = { 0, 534, 1060, 1586 };
@@ -1875,6 +1901,11 @@ static void pvc03v_nand_commit_page(PVC03VState *s)
         flash[base + 514] = 0x00;
         flash[base + 515] = 0x00;
     }
+    if (s->nand_ecc_enabled) {
+        uint32_t crc = crc32c(0xffffffffu, flash + base, 2080);
+
+        memcpy(flash + base + 2108, &crc, sizeof(crc));
+    }
     if (pvc03v_nand_trace_enabled() || getenv("PVC03V_NAND_LOG_PROGRAM")) {
         fprintf(stderr, "pvc03v.nand: PROGRAM page=%u bytes=%u\n",
                 page, s->nand_wr_pos);
@@ -1917,7 +1948,9 @@ static void pvc03v_nand_erase_block(PVC03VState *s)
         uint8_t bad = flash[base + 512];
 
         memset(flash + base, 0xff, len);
-        if (bad != 0xff) {
+        /* 0x00 is the factory bad-block marker; other non-FF spare bytes
+         * belong to resource metadata and are cleared by a real erase. */
+        if (bad == 0x00) {
             flash[base + 512] = bad;
         }
     }
@@ -2240,7 +2273,8 @@ static void pvc03v_nand_write(void *opaque, hwaddr offset,
                 pvc03v_nand_commit_page(s);
                 pvc03v_nand_wr_reset(s);
             }
-            s->nand_regs[0x08] = 0xc0 | (s->nand_status_fail ? 1 : 0);
+            s->nand_regs[0x08] = 0xc0 | (s->nand_status_fail ? 1 : 0) |
+                                 (s->nand_ecc_error ? 2 : 0);
             s->nand_regs[0x09] = 0x00;
         } else if ((cmd & 0x7800) == 0x7800) {
             /* 0x7830: finalize the four-chunk RMW page write. */
@@ -2259,8 +2293,11 @@ static void pvc03v_nand_write(void *opaque, hwaddr offset,
              * (block * 64 pages), matching 0x64052e8's shifted address.
              * Mask bits 1..8 so read triggers such as 0x3be cannot be
              * mistaken for an erase. */
-            fprintf(stderr, "pvc03v.nand: erase cmd=0x%x page=%u\n",
-                    cmd, s->nand_addr);
+            if (pvc03v_nand_trace_enabled() ||
+                getenv("PVC03V_NAND_LOG_ERASE")) {
+                fprintf(stderr, "pvc03v.nand: erase cmd=0x%x page=%u\n",
+                        cmd, s->nand_addr);
+            }
             pvc03v_nand_erase_block(s);
             pvc03v_nand_wr_reset(s);
         }
@@ -2292,6 +2329,7 @@ static void pvc03v_nand_write(void *opaque, hwaddr offset,
                    : s->nand_addr;
             s->nand_page = page;
             s->nand_block = pvc03v_nand_col_to_block(col);
+            pvc03v_nand_ecc_check(s, page);
             pvc03v_nand_fifo_push(s, page * PVC03V_NAND_PAGE_SIZE +
                                      pvc03v_nand_block_offset(s->nand_block));
         } else if (cmd == 0x700) {
@@ -3883,6 +3921,7 @@ static void pvc03v_reset(void *opaque)
         pvc03v_nand_fifo_clear(s);
         pvc03v_nand_wr_reset(s);
         s->nand_status_fail = false;
+        s->nand_ecc_error = false;
         s->nand_fifo_head = 0;
         s->nand_fifo_tail = 0;
         s->nand_fifo_count = 0;
@@ -4067,6 +4106,10 @@ static void pvc03v_init(MachineState *machine)
 
     bool allow_write = getenv("PVC03V_FLASH_ALLOW_WRITE") != NULL &&
                        strcmp(getenv("PVC03V_FLASH_ALLOW_WRITE"), "0") != 0;
+
+    s->nand_ecc_enabled = getenv("PVC03V_NAND_ECC") != NULL &&
+                          strcmp(getenv("PVC03V_NAND_ECC"), "0") != 0;
+    s->nand_ecc_error = false;
 
     /* Deferred mode ignores writes until the guest arms the controller by
      * writing PVC03V_NAND_ARM_MAGIC to +0x70.  Firmware boot performs many

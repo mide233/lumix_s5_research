@@ -24,6 +24,7 @@
 #define R_ERASE_FF  0x00000002
 #define R_PROG_OK   0x00000004
 #define R_READBACK  0x00000008
+#define R_ECC_ERR   0x00000100
 
     .syntax unified
     .arm
@@ -103,6 +104,13 @@ _start:
     ldr     r1, =2079
     cmp     r8, r1
     beq     3f
+#ifdef IGNORE_BAD_MARKER
+    /* Bad-block test: spare byte 0 (stream offset 512) is the factory
+     * marker and must survive erase, so do not require it to be 0xff. */
+    mov     r1, #512
+    cmp     r8, r1
+    beq     3f
+#endif
     ldrb    r1, [r7, r8]
     cmp     r1, #0xff
     beq     3f
@@ -195,6 +203,15 @@ _start:
     ldr     r10, =READ_BUF
     ldr     r7, =DATA_BUF
     bl      read_page
+#ifdef VERIFY_ONLY
+    /* ECC/read-status check: bit 1 marks an uncorrectable page. */
+    mov     r1, #0x8002
+    strh    r1, [r0, #0x04]
+    ldrh    r1, [r0, #0x08]
+    str     r1, [r11, #8]
+    tst     r1, #2
+    orrne   r9, r9, #R_ECC_ERR
+#endif
     mov     r8, #0
     mov     r5, #0
     mov     r6, #0xffffffff
