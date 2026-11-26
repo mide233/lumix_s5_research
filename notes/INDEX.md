@@ -45,7 +45,7 @@
 | `notes/RE_VMLINUX.md` | **Linux 内核逆向**（kallsyms 关键符号/pvc 板级三破案：map_desc 3 项静态映射+从核释放向量页 fe000000/smp 与 RTOS bring-up 对照） |
 | `notes/RE_EXFAT.md` | **SD 侧载 exFAT 方案**（固件 0x0642xxxx 原生 exFAT 驱动：VBR 校验/主备引导挂载/字段解析；exfat_load.c 1.5 KiB：MBR+superfloppy/128 KiB 簇/无簇缓冲目录扫描/FAT 链+NoFatChain；Unicorn 7 用例全 PASS；runbook v3.0） |
 | `HANDOFF.md` | **当前交接总览**（目标/已完成/仍开放/关键地址/运行与构建/约束/下一步/可复用经验），新会话先读此文件 |
-| `notes/QEMU.md` | **QEMU `pvc03v` 机器模型**（4×Cortex-A7/GIC-400/SP804/PL011/私有 UART/NAND；官方 loader1→loader2→image3→program 全链与 567 个资源块；UI 初始化；VD 事件 shim；§7.1 官方 OSD 自检画面点亮；调试方法与剩余缺口） |
+| `notes/QEMU.md` | **QEMU `pvc03v` 机器模型**（4×Cortex-A7/GIC-400/SP804/PL011/私有 UART/NAND；官方 loader1→loader2→image3→program 全链与 567 个资源块；UI 初始化；VD 事件 shim；§7.1 官方 OSD 自检画面点亮；§7.2 DMP GPU 执行器、正常 UI 渲染与硬件按键链路；调试方法与剩余缺口） |
 | `src/README.md` | **重建源码树导航（14 模块）**：等效源码+中文注释+地址保真（boot/updater/sound/storage/koutei/input/psm/upnp/transfer/sysutil/platform/coproc/system/map） |
 | `notes/INDEX.md` | 本索引 |
 
@@ -164,7 +164,7 @@ SHA compress            0x068C32FA
 
 ## 9. 下一步
 
-1. **QEMU 全链**（无人值守主线）：官方 `loader1→loader2→image3→program`、真实资源分区 567 块与 UI 初始化均已完成；官方 OSD 自检画面已点亮（`notes/QEMU.md` §7.1，截图 `output/qemu/osd_final.png`）。下一步：正常 UI 的显示引擎（`0x7C168000`）、VD/引擎中断层与子 MCU 输入邮箱；再补 CPU3 邮箱、SDHCI/SD 卡、传感器/PMIC/USB。构建/运行见 `qemu/README.md`，细节见 `notes/QEMU.md`，交接见 `HANDOFF.md`。
+1. **QEMU 全链**（无人值守主线）：官方 `loader1→loader2→image3→program`、真实资源分区 567 块与 UI 初始化均已完成；官方 OSD 自检画面已点亮（`notes/QEMU.md` §7.1）；**2026-11-26 正常官方 UI 已渲染**（DMP SMAPH-H GPU 命令列表执行器 + 2 GiB DDR + 26 路 SP804 + VD 中断 + 硬件 ADC/GPIO 按键矩阵，`notes/QEMU.md` §7.2，截图 `output/qemu/ui_normal_boot.png`）。下一步：跟踪按 MENU/SET 后的界面转换（时区→拍摄主界面→菜单/回放）、`0x001c`/`0x0c18` 路径；再补 CPU3 邮箱、SDHCI/SD 卡、传感器/PMIC/USB。构建/运行见 `qemu/README.md`，细节见 `notes/QEMU.md`，交接见 `HANDOFF.md`。
    - 历史里程碑：2026-11-25 RTOS 侧 NAND 探针**全通过**（ID/几何/备区链/全盘扫描，GDB 逐字节验证）；资源装载门由真机只读 dump 解决（`L=0..566` 全量写入 132 MiB flash 镜像），不再使用合成 overlay。
 2. **SD 侧载闭环轮**（等用户任意 exFAT 卡，无需 FAT32）：exfat_load.bin + LUMIX.BIN（RUNBOOK v3.0 仪式）；成功后再换 exfat_load_sfx.bin + LUMIX_SFX.BIN 做自定义对焦音。
 3. **psm 遥控 API 实测**（需用户 NORMAL+网络）：0x4ef50 已判负（RE_PSM_CGI.md），psm 重定性为 238 类型遥控 API——先只读 getstate 探测，验证协议模型。

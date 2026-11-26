@@ -40,10 +40,11 @@
 #include "net/net.h"
 #include "ui/console.h"
 #include "ui/input.h"
+#include <math.h>
 
 #define PVC03V_NUM_CPUS        4
 #define PVC03V_RAM_BASE        0x80000000ULL
-#define PVC03V_RAM_SIZE        (512 * MiB)
+#define PVC03V_RAM_SIZE        (2 * GiB)
 #define PVC03V_LOW_RAM_BASE    0x00000000ULL
 #define PVC03V_LOW_RAM_SIZE    (1 * MiB)
 #define PVC03V_SRAM_BASE       0x70000000ULL
@@ -61,6 +62,7 @@
 #define PVC03V_SP804_BASE      0x7F020000ULL
 #define PVC03V_SP804_STRIDE    0x1000ULL
 #define PVC03V_SP804_COUNT     13
+#define PVC03V_SP804_CHANNELS  (PVC03V_SP804_COUNT * 2)
 /* Firmware-private serial channels (loader3 table at low RAM 0x97f8). */
 #define PVC03V_FWUART_BASE     0x7F040000ULL
 #define PVC03V_FWUART_STRIDE   0x1000ULL
@@ -70,11 +72,12 @@
  * so the table is programmed with (counter_base - 4). */
 #define PVC03V_TICK_BASE       0x7F02F000ULL
 /* Backing store for the NAND part.  The boot chain addresses it
- * through the controller at 0x70021000; the RAM itself is mapped at
- * 0x30000000 so it can be filled with -device loader or PVC03V_FLASH.
+ * through the controller at 0x70021000; mapped above the 32-bit ARM
+ * address space at 0x100000000 so it never collides with DDR Bank 0/1
+ * aliases (0x00000000..0x6FFFFFFF).
  * 65536 physical pages of 2112 bytes (132 MiB) covers all 1024 eraseblocks
  * (blocks 0..1023) of the 1 Gbit NAND part. */
-#define PVC03V_NAND_FLASH_BASE 0x30000000ULL
+#define PVC03V_NAND_FLASH_BASE 0x100000000ULL
 #define PVC03V_NAND_PAGE_SIZE  2112
 #define PVC03V_NAND_FLASH_SIZE (65536ULL * PVC03V_NAND_PAGE_SIZE)
 /* Boot window switch (loader1 writes 0x102, loader2 writes 0x104). */
@@ -175,21 +178,71 @@ typedef struct PVC03VGicCpuWin {
     int cpu;
 } PVC03VGicCpuWin;
 
+typedef struct PVC03VAdcCtx {
+    void *s;
+    int block;
+} PVC03VAdcCtx;
+
+typedef struct PVC03VBtnGpioCtx {
+    void *s;
+    hwaddr addr;
+    uint32_t key_mask;
+    bool active_high;
+} PVC03VBtnGpioCtx;
+
+#define PVC03V_BTN_GPIO_COUNT 10
+
 typedef struct PVC03VState {
     MachineState parent_obj;
 
     ARMCPU cpus[PVC03V_NUM_CPUS];
     int num_cpus;
     DeviceState *gic;
-    DeviceState *timer[PVC03V_SP804_COUNT];
+    DeviceState *timer[PVC03V_SP804_CHANNELS];
+    MemoryRegion sp804_win[PVC03V_SP804_CHANNELS];
     MemoryRegion low_ram;
     MemoryRegion low_alias;
+    MemoryRegion bank1_low_alias;
     MemoryRegion sram;
     MemoryRegion sram_window;
     /* Bring-up: entry stub for the resource-partition SRAM helper. */
     MemoryRegion sram_helper;
     MemoryRegion sysctl;
     MemoryRegion stage_status;
+    /* DMP SMAPH-H OpenVG/2D GPU at 0x7C168000 (IRQs 256/257/258). */
+    MemoryRegion dmp_gpu;
+    uint32_t dmp_regs[0x3000 / 4];
+    uint32_t dmp_c1_regs[0x100];
+    uint32_t dmp_c2_regs[0x200];
+    uint32_t dmp_grad_lut[256];
+    uint32_t dmp_grad_idx;
+    uint32_t dmp_fb_pa;
+    uint32_t dmp_fb_w;
+    uint32_t dmp_fb_h;
+    bool dmp_fb_active;
+    bool dmp_surface_resized;
+    uint8_t *ram_ptr;
+    QEMUTimer *dmp_timer;
+    qemu_irq dmp_irq_render;
+    qemu_irq dmp_irq_surf;
+    qemu_irq dmp_irq_blt;
+    uint32_t dmp_pending;
+    uint32_t dmp_job_count;
+    bool dmp_trace;
+    /* Hardware ADC blocks (0x7F030000/1000/2000) & active-low GPIO pads. */
+    MemoryRegion adc_mr[3];
+    PVC03VAdcCtx adc_ctx[3];
+    MemoryRegion btn_gpio_mr[PVC03V_BTN_GPIO_COUNT];
+    PVC03VBtnGpioCtx btn_gpio_ctx[PVC03V_BTN_GPIO_COUNT];
+    /* AVIO display timing generator VD pulse (GIC INTIDs 230, 232) and
+     * sensor/IPU vertical drive pulses (GIC INTIDs 192, 193). */
+    QEMUTimer *vd_irq_timer;
+    QEMUTimer *vd_irq_lower_timer;
+    qemu_irq vd_irq_0;
+    qemu_irq vd_irq_1;
+    qemu_irq sensor_vd0_irq;
+    qemu_irq sensor_vd1_irq;
+    uint32_t vd_phase;
     /* Bring-up: five firmware serial/DMA channel control windows. */
     MemoryRegion chan_ctl[5];
     uint32_t chan_ctl_regs[5][4];
@@ -276,7 +329,7 @@ typedef struct PVC03VState {
     QEMUTimer *osd_selftest_timer;
     uint32_t osd_selftest_phase;
     /* Bring-up: SP804 timer-IRQ pulse shapers (see PVC03VTimerPulse). */
-    PVC03VTimerPulse sp804_pulse[PVC03V_SP804_COUNT];
+    PVC03VTimerPulse sp804_pulse[PVC03V_SP804_CHANNELS];
     uint8_t *osd_ptr;
     bool kernel_loaded;
     bool boot_loader1;
@@ -559,6 +612,779 @@ static void pvc03v_stage_status_write(void *opaque, hwaddr offset,
 static const MemoryRegionOps pvc03v_stage_status_ops = {
     .read = pvc03v_stage_status_read,
     .write = pvc03v_stage_status_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+/*
+ * DMP SMAPH-H OpenVG / 2D graphics engine at 0x7C168000 (size 0x3000).
+ *
+ * The official firmware's DMP driver (program VA 0x064c0bc0..0x064e6000)
+ * submits jobs from a dedicated worker thread (FUN_064e033c -> FUN_064e066c)
+ * and then waits in FUN_064e5e50 -> FUN_064c0c88 -> wai_sem(*0x06F496D4).
+ * Three GIC SPIs signal completion and call isig_sem(*0x06F496D4):
+ *   INTID 256 (SPI 224) -> 0x064c0bf2: command-list / 3D render done
+ *       reads +0x34 (expects 0x80000000), clears +0x1020=0 and +0x1800=0
+ *   INTID 257 (SPI 225) -> 0x064c0c50: surface clear/fill done
+ *       reads +0x34 (expects 0x40000000), clears +0x1C=0
+ *   INTID 258 (SPI 226) -> 0x064c0c28: 2D BitBLT / DMA done
+ *       reads +0x34 (expects 0x04000000), clears +0xC18=0
+ *
+ * Disable with PVC03V_DMP_GPU=0; trace submissions with PVC03V_DMP_TRACE=1.
+ */
+#define PVC03V_DMP_BASE          0x7C168000ULL
+#define PVC03V_DMP_SIZE          0x3000ULL
+#define PVC03V_DMP_RAM_OFF       0x168000
+#define PVC03V_IRQ_DMP_RENDER    (256 - 32)
+#define PVC03V_IRQ_DMP_SURF      (257 - 32)
+#define PVC03V_IRQ_DMP_BLT       (258 - 32)
+#define PVC03V_IRQ_SENSOR_VD0    (192 - 32)
+#define PVC03V_IRQ_SENSOR_VD1    (193 - 32)
+#define PVC03V_IRQ_AVIO_VD0      (230 - 32)
+#define PVC03V_IRQ_AVIO_VD1      (232 - 32)
+
+static void pvc03v_vd_irq_lower(void *opaque)
+{
+    PVC03VState *s = opaque;
+
+    if (s->vd_irq_0) {
+        qemu_irq_lower(s->vd_irq_0);
+    }
+    if (s->vd_irq_1) {
+        qemu_irq_lower(s->vd_irq_1);
+    }
+    if (s->sensor_vd0_irq) {
+        qemu_irq_lower(s->sensor_vd0_irq);
+    }
+    if (s->sensor_vd1_irq) {
+        qemu_irq_lower(s->sensor_vd1_irq);
+    }
+}
+
+static void pvc03v_vd_irq_tick(void *opaque)
+{
+    PVC03VState *s = opaque;
+    uint32_t vec = 0;
+
+    address_space_read(&address_space_memory, 0x448,
+                       MEMTXATTRS_UNSPECIFIED, &vec, 4);
+    if (vec == 0x06280000u) {
+        if ((s->vd_phase & 1u) == 0) {
+            if (s->vd_irq_0) {
+                qemu_irq_raise(s->vd_irq_0);
+            }
+            if (s->vd_irq_1) {
+                qemu_irq_raise(s->vd_irq_1);
+            }
+            if (s->sensor_vd0_irq) {
+                qemu_irq_raise(s->sensor_vd0_irq);
+            }
+        } else {
+            if (s->sensor_vd1_irq) {
+                qemu_irq_raise(s->sensor_vd1_irq);
+            }
+        }
+        s->vd_phase++;
+        timer_mod_ns(s->vd_irq_lower_timer,
+                     qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 50000);
+    }
+    /* 16 ms half-frame (~31 Hz full frame): phase 0 = SOF (192) + AVIO VD,
+     * phase 1 = EOF (193). */
+    timer_mod(s->vd_irq_timer,
+              qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 16);
+}
+
+static void pvc03v_rtos_prearm_flg(uint32_t handle_va, uint32_t mask)
+{
+    uint32_t handle = 0, obj = 0, flags = 0;
+
+    address_space_read(&address_space_memory, handle_va,
+                       MEMTXATTRS_UNSPECIFIED, &handle, 4);
+    if (handle >= 1u && handle <= 0x7FFEu) {
+        address_space_read(&address_space_memory,
+                           0x08E18D80u + 4u * handle - 4u,
+                           MEMTXATTRS_UNSPECIFIED, &obj, 4);
+        if (obj >= 0x08000000u && obj < 0x0D000000u && (obj & 3u) == 0) {
+            address_space_read(&address_space_memory, obj + 8u,
+                               MEMTXATTRS_UNSPECIFIED, &flags, 4);
+            if ((flags & mask) != mask) {
+                flags |= mask;
+                address_space_write(&address_space_memory, obj + 8u,
+                                    MEMTXATTRS_UNSPECIFIED, &flags, 4);
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* DMP SMAPH-H OpenVG command-list rasterizer                         */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    float x0, y0, x1, y1;
+    int8_t dir;
+} DmpEdge;
+
+typedef struct {
+    DmpEdge *data;
+    size_t count;
+    size_t cap;
+} DmpEdgeList;
+
+typedef struct {
+    float x;
+    int8_t dir;
+} DmpXHit;
+
+static float dmp_f24(uint32_t v)
+{
+    uint32_t mag = v & 0x7fffffu;
+    int exp;
+    float mant;
+
+    if (mag == 0) {
+        return 0.0f;
+    }
+    exp = (int)((v >> 16) & 0x7fu) - 63;
+    mant = 1.0f + (float)(v & 0xffffu) * (1.0f / 65536.0f);
+    return ldexpf((v & 0x800000u) ? -mant : mant, exp);
+}
+
+static uint32_t dmp_apply_reg(uint32_t *regs, size_t nregs,
+                              uint32_t cmd, uint32_t val, uint32_t *out_reg)
+{
+    uint32_t mask = (cmd >> 16) & 0xfu;
+    uint32_t reg = cmd & 0xffffu;
+    uint32_t bmask = 0;
+
+    if (out_reg) {
+        *out_reg = reg;
+    }
+    if (reg >= nregs) {
+        return 0;
+    }
+    if (mask & 1u) { bmask |= 0x000000ffu; }
+    if (mask & 2u) { bmask |= 0x0000ff00u; }
+    if (mask & 4u) { bmask |= 0x00ff0000u; }
+    if (mask & 8u) { bmask |= 0xff000000u; }
+    regs[reg] = (regs[reg] & ~bmask) | (val & bmask);
+    return regs[reg];
+}
+
+static void dmp_edges_push(DmpEdgeList *el, float x0, float y0, float x1, float y1)
+{
+    if (fabsf(y1 - y0) < 1e-5f) {
+        return;
+    }
+    if (el->count == el->cap) {
+        el->cap = el->cap ? el->cap * 2 : 1024;
+        el->data = g_realloc_n(el->data, el->cap, sizeof(DmpEdge));
+    }
+    el->data[el->count++] = (DmpEdge){
+        .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1,
+        .dir = (y1 > y0) ? 1 : -1,
+    };
+}
+
+static void dmp_edges_poly(DmpEdgeList *el, const float *px, const float *py, int n)
+{
+    int i;
+    for (i = 0; i < n; i++) {
+        int j = (i + 1) % n;
+        dmp_edges_push(el, px[i], py[i], px[j], py[j]);
+    }
+}
+
+static void dmp_edges_stroke_seg(DmpEdgeList *el,
+                                 float x0, float y0, float x1, float y1,
+                                 float hw)
+{
+    static const float c8[8] = {
+        1.0f, 0.70710678f, 0.0f, -0.70710678f,
+        -1.0f, -0.70710678f, 0.0f, 0.70710678f,
+    };
+    static const float s8[8] = {
+        0.0f, 0.70710678f, 1.0f, 0.70710678f,
+        0.0f, -0.70710678f, -1.0f, -0.70710678f,
+    };
+    float dx = x1 - x0;
+    float dy = y1 - y0;
+    float d = hypotf(dx, dy);
+    float nx, ny;
+    float qx[4], qy[4], cx[8], cy[8];
+    int k;
+
+    if (d < 1e-4f || hw <= 0.0f) {
+        return;
+    }
+    nx = -dy / d * hw;
+    ny = dx / d * hw;
+    qx[0] = x0 + nx; qy[0] = y0 + ny;
+    qx[1] = x1 + nx; qy[1] = y1 + ny;
+    qx[2] = x1 - nx; qy[2] = y1 - ny;
+    qx[3] = x0 - nx; qy[3] = y0 - ny;
+    dmp_edges_poly(el, qx, qy, 4);
+
+    for (k = 0; k < 8; k++) {
+        cx[k] = x0 + hw * c8[k];
+        cy[k] = y0 + hw * s8[k];
+    }
+    dmp_edges_poly(el, cx, cy, 8);
+    for (k = 0; k < 8; k++) {
+        cx[k] = x1 + hw * c8[k];
+        cy[k] = y1 + hw * s8[k];
+    }
+    dmp_edges_poly(el, cx, cy, 8);
+}
+
+static void dmp_edges_quad(DmpEdgeList *el, bool is_stroke, float hw,
+                           float x0, float y0, float cx, float cy,
+                           float x1, float y1)
+{
+    int steps = is_stroke ? 6 : 8;
+    float px = x0, py = y0;
+    int i;
+
+    for (i = 1; i <= steps; i++) {
+        float t = (float)i / (float)steps;
+        float mt = 1.0f - t;
+        float nx = mt * mt * x0 + 2.0f * mt * t * cx + t * t * x1;
+        float ny = mt * mt * y0 + 2.0f * mt * t * cy + t * t * y1;
+        if (is_stroke) {
+            dmp_edges_stroke_seg(el, px, py, nx, ny, hw);
+        } else {
+            dmp_edges_push(el, px, py, nx, ny);
+        }
+        px = nx;
+        py = ny;
+    }
+}
+
+static void dmp_edges_cubic(DmpEdgeList *el,
+                            float x0, float y0, float x1, float y1,
+                            float x2, float y2, float x3, float y3)
+{
+    int steps = 8;
+    float px = x0, py = y0;
+    int i;
+
+    for (i = 1; i <= steps; i++) {
+        float t = (float)i / (float)steps;
+        float mt = 1.0f - t;
+        float mt2 = mt * mt;
+        float t2 = t * t;
+        float nx = mt2 * mt * x0 + 3.0f * mt2 * t * x1 +
+                   3.0f * mt * t2 * x2 + t2 * t * x3;
+        float ny = mt2 * mt * y0 + 3.0f * mt2 * t * y1 +
+                   3.0f * mt * t2 * y2 + t2 * t * y3;
+        dmp_edges_push(el, px, py, nx, ny);
+        px = nx;
+        py = ny;
+    }
+}
+
+static int dmp_xhit_cmp(const void *a, const void *b)
+{
+    float ax = ((const DmpXHit *)a)->x;
+    float bx = ((const DmpXHit *)b)->x;
+    return (ax < bx) ? -1 : (ax > bx ? 1 : 0);
+}
+
+static inline uint32_t dmp_sample_tex(const uint8_t *ram, uint32_t tex_off,
+                                      uint32_t tex_w, uint32_t tex_h,
+                                      uint32_t tex_stride, float u, float v)
+{
+    int tx, ty;
+    uint32_t px;
+
+    if (tex_w == 0 || tex_h == 0 || tex_stride == 0) {
+        return 0xff60646c;
+    }
+    tx = (int)(u * (float)tex_w);
+    ty = (int)(v * (float)tex_h);
+    if (tx < 0) { tx = 0; }
+    if (tx >= (int)tex_w) { tx = (int)tex_w - 1; }
+    if (ty < 0) { ty = 0; }
+    if (ty >= (int)tex_h) { ty = (int)tex_h - 1; }
+    if ((uint64_t)tex_off + ((uint64_t)ty * tex_stride + (uint64_t)tx) * 4ULL + 4ULL >
+        PVC03V_RAM_SIZE) {
+        return 0xff60646c;
+    }
+    memcpy(&px, ram + tex_off + ((size_t)ty * tex_stride + (size_t)tx) * 4u, 4);
+    /* DMP SMAPH-H 32-bit RGBA/ABGR texture: convert ABGR8888 (R in low byte,
+     * A in high byte) -> ARGB8888 (B in low byte, A in high byte) or direct
+     * ARGB8888 depending on pixel format in reg 0x0143/0x0153.  Most LUMIX
+     * button textures are grayscale/neutral with alpha in MSB, so swapping R/B
+     * preserves neutral tones while matching OpenVG VG_sABGR_8888. */
+    return (px & 0xff00ff00u) | ((px & 0xffu) << 16) | ((px >> 16) & 0xffu);
+}
+
+static void pvc03v_dmp_raster_strip(PVC03VState *s, const DmpEdgeList *el,
+                                    const uint32_t *r1, const uint32_t *r2)
+{
+    uint32_t fb_pa = r2[0x01a4] & 0x3fffffffu;
+    uint32_t fb_dims = r2[0x01a3];
+    uint32_t fb_w = fb_dims & 0xffffu;
+    uint32_t fb_h = (fb_dims >> 16) & 0xffffu;
+    uint32_t a4 = r2[0x00a4] & 0xffffu;
+    uint32_t a5 = r2[0x00a5];
+    uint32_t r83 = r1[0x0083];
+    bool aa4 = (r1[0x0060] & 2u) != 0;
+    bool is_stroke = (r1[0x0060] & 0x100u) == 0;
+    uint32_t h_strip = ((r83 >> 16) & 0xffffu) / (aa4 ? 4u : 1u);
+    bool rule_eo = is_stroke ? false : ((a5 & 0x100u) == 0);
+    int sx0 = 0, sy0 = 0, sx1, sy1;
+    int y_start, y_end, y, sub;
+    uint32_t paint_mode = r2[0x0184] & 0x0fu;
+    bool blend_over = (r2[0x0115] & 1u) != 0;
+    uint32_t solid = r2[0x0185];
+    uint32_t tex_off = r2[0x0155] & 0x3fffffffu;
+    uint32_t tex_w = (r2[0x0158] >> 16) & 0xffffu;
+    uint32_t tex_h = r2[0x0158] & 0xffffu;
+    uint32_t tex_stride = (r2[0x0152] >> 16) & 0xffffu;
+    float tm[6] = { 0 }, gm[6] = { 0 };
+    uint32_t *fb;
+    uint8_t *cov;
+    DmpXHit *hits = NULL;
+    size_t hits_cap = 0;
+
+    if (!s->ram_ptr || fb_w == 0 || fb_h == 0 || fb_w > 2048 || fb_h > 2048) {
+        return;
+    }
+    if ((uint64_t)fb_pa + (uint64_t)fb_w * fb_h * 4ULL > PVC03V_RAM_SIZE) {
+        return;
+    }
+    s->dmp_fb_pa = fb_pa;
+    s->dmp_fb_w = fb_w;
+    s->dmp_fb_h = fb_h;
+    s->dmp_fb_active = true;
+
+    if (el->count == 0 || h_strip == 0) {
+        return;
+    }
+
+    sx1 = (int)fb_w - 1;
+    sy1 = (int)fb_h - 1;
+    if (r2[0x0100] & 1u) {
+        uint32_t c0 = r2[0x00c0];
+        uint32_t c1 = r2[0x00c1];
+        sx0 = MAX(0, (int)(c0 & 0xffffu));
+        sx1 = MIN((int)fb_w - 1, (int)((c0 >> 16) & 0xffffu));
+        sy0 = MAX(0, (int)(c1 & 0xffffu));
+        sy1 = MIN((int)fb_h - 1, (int)((c1 >> 16) & 0xffffu));
+    }
+    y_start = MAX(sy0, (int)a4);
+    y_end = MIN(sy1 + 1, (int)(a4 + h_strip));
+    if (y_start >= y_end || sx0 > sx1) {
+        return;
+    }
+
+    if (paint_mode == 2u) {
+        tm[0] = dmp_f24(r2[0x010c]); tm[1] = dmp_f24(r2[0x010d]); tm[2] = dmp_f24(r2[0x010e]);
+        tm[3] = dmp_f24(r2[0x010f]); tm[4] = dmp_f24(r2[0x0110]); tm[5] = dmp_f24(r2[0x0111]);
+    } else if (paint_mode == 0u) {
+        gm[0] = dmp_f24(r2[0x0103]); gm[1] = dmp_f24(r2[0x0104]); gm[2] = dmp_f24(r2[0x0105]);
+        gm[3] = dmp_f24(r2[0x0106]); gm[4] = dmp_f24(r2[0x0107]); gm[5] = dmp_f24(r2[0x0108]);
+    }
+
+    fb = (uint32_t *)(s->ram_ptr + fb_pa);
+    cov = g_malloc(fb_w);
+    sub = aa4 ? 2 : 1;
+
+    for (y = y_start; y < y_end; y++) {
+        int sy;
+        int min_x = (int)fb_w, max_x = -1;
+
+        memset(cov + sx0, 0, (size_t)(sx1 - sx0 + 1));
+        for (sy = 0; sy < sub; sy++) {
+            float yy = (float)y + ((float)sy + 0.5f) / (float)sub;
+            size_t nhits = 0, ei, hi;
+            int winding = 0;
+
+            for (ei = 0; ei < el->count; ei++) {
+                const DmpEdge *e = &el->data[ei];
+                if ((e->y0 <= yy && yy < e->y1) || (e->y1 <= yy && yy < e->y0)) {
+                    float t = (yy - e->y0) / (e->y1 - e->y0);
+                    float ix = e->x0 + t * (e->x1 - e->x0);
+                    if (nhits == hits_cap) {
+                        hits_cap = hits_cap ? hits_cap * 2 : 128;
+                        hits = g_realloc_n(hits, hits_cap, sizeof(DmpXHit));
+                    }
+                    hits[nhits++] = (DmpXHit){ .x = ix, .dir = e->dir };
+                }
+            }
+            if (nhits < 2) {
+                continue;
+            }
+            qsort(hits, nhits, sizeof(DmpXHit), dmp_xhit_cmp);
+            for (hi = 0; hi + 1 < nhits; hi++) {
+                winding += hits[hi].dir;
+                if (rule_eo ? ((winding & 1) != 0) : (winding != 0)) {
+                    int ix0 = (int)(hits[hi].x + 0.5f);
+                    int ix1 = (int)(hits[hi + 1].x + 0.5f);
+                    int x;
+                    if (ix0 < sx0) { ix0 = sx0; }
+                    if (ix1 > sx1 + 1) { ix1 = sx1 + 1; }
+                    if (ix0 < ix1) {
+                        if (ix0 < min_x) { min_x = ix0; }
+                        if (ix1 - 1 > max_x) { max_x = ix1 - 1; }
+                        for (x = ix0; x < ix1; x++) {
+                            cov[x]++;
+                        }
+                    }
+                }
+            }
+        }
+        if (min_x <= max_x) {
+            uint32_t *row = fb + (size_t)y * fb_w;
+            int x;
+            for (x = min_x; x <= max_x; x++) {
+                uint8_t c = cov[x];
+                uint32_t src_col, sa, sr, sg, sb, ea;
+                if (c == 0) {
+                    continue;
+                }
+                if (paint_mode == 2u) {
+                    float u = tm[0] * (float)x + tm[1] * (float)y + tm[2];
+                    float v = tm[3] * (float)x + tm[4] * (float)y + tm[5];
+                    src_col = dmp_sample_tex(s->ram_ptr, tex_off,
+                                             tex_w, tex_h, tex_stride, u, v);
+                } else if (paint_mode == 0u) {
+                    float t = gm[0] * (float)x + gm[1] * (float)y + gm[2];
+                    int gi;
+                    if (t == 0.0f && (gm[3] != 0.0f || gm[4] != 0.0f)) {
+                        t = gm[3] * (float)x + gm[4] * (float)y + gm[5];
+                    }
+                    gi = (int)(t * 255.0f + 0.5f);
+                    if (gi < 0) { gi = 0; }
+                    if (gi > 255) { gi = 255; }
+                    src_col = s->dmp_grad_lut[gi];
+                } else {
+                    src_col = solid;
+                }
+                sa = (src_col >> 24) & 0xffu;
+                sr = (src_col >> 16) & 0xffu;
+                sg = (src_col >> 8) & 0xffu;
+                sb = src_col & 0xffu;
+                ea = (sa * c) / (uint32_t)sub;
+                if (!blend_over) {
+                    row[x] = (ea << 24) | (sr << 16) | (sg << 8) | sb;
+                } else if (ea == 255u) {
+                    row[x] = 0xff000000u | (sr << 16) | (sg << 8) | sb;
+                } else if (ea > 0u) {
+                    uint32_t dst = row[x];
+                    uint32_t da = (dst >> 24) & 0xffu;
+                    uint32_t dr = (dst >> 16) & 0xffu;
+                    uint32_t dg = (dst >> 8) & 0xffu;
+                    uint32_t db = dst & 0xffu;
+                    uint32_t inv = 255u - ea;
+                    uint32_t or_ = (sr * ea + dr * inv) / 255u;
+                    uint32_t og_ = (sg * ea + dg * inv) / 255u;
+                    uint32_t ob_ = (sb * ea + db * inv) / 255u;
+                    uint32_t oa_ = ea + (da * inv) / 255u;
+                    row[x] = (oa_ << 24) | (or_ << 16) | (og_ << 8) | ob_;
+                }
+            }
+        }
+    }
+
+    g_free(cov);
+    g_free(hits);
+}
+
+static void pvc03v_dmp_execute_render(PVC03VState *s)
+{
+    uint32_t l1_pa = s->dmp_regs[0x10d4 / 4] & 0x3fffffffu;
+    uint32_t l1_len = s->dmp_regs[0x10dc / 4] * 8u;
+    uint32_t l2_pa = s->dmp_regs[0x10e4 / 4] & 0x3fffffffu;
+    uint32_t l2_len = s->dmp_regs[0x10ec / 4] * 8u;
+    const uint8_t *b1, *b2;
+    uint32_t p1 = 0, p2 = 0;
+    DmpEdgeList el = { 0 };
+    float cx = 0.0f, cy = 0.0f;
+
+    if (!s->ram_ptr || l1_len == 0 || l2_len == 0) {
+        return;
+    }
+    if ((uint64_t)l1_pa + l1_len > PVC03V_RAM_SIZE ||
+        (uint64_t)l2_pa + l2_len > PVC03V_RAM_SIZE) {
+        return;
+    }
+    b1 = s->ram_ptr + l1_pa;
+    b2 = s->ram_ptr + l2_pa;
+
+    while (p1 + 4u <= l1_len) {
+        uint32_t w;
+        uint32_t top;
+
+        memcpy(&w, b1 + p1, 4);
+        top = w >> 24;
+        if (top == 0x40u && p1 + 8u <= l1_len) {
+            uint32_t val, reg = 0;
+            memcpy(&val, b1 + p1 + 4, 4);
+            dmp_apply_reg(s->dmp_c1_regs, ARRAY_SIZE(s->dmp_c1_regs), w, val, &reg);
+            p1 += 8u;
+            if (reg == 0x007cu && val != 0) {
+                /* Advance cmd2 until matching 0x01a6 kick. */
+                bool kicked = false;
+                while (p2 + 4u <= l2_len) {
+                    uint32_t w2;
+                    memcpy(&w2, b2 + p2, 4);
+                    if ((w2 >> 24) == 0x40u && p2 + 8u <= l2_len) {
+                        uint32_t v2, reg2 = 0;
+                        memcpy(&v2, b2 + p2 + 4, 4);
+                        dmp_apply_reg(s->dmp_c2_regs, ARRAY_SIZE(s->dmp_c2_regs),
+                                      w2, v2, &reg2);
+                        p2 += 8u;
+                        if (reg2 == 0x016bu) {
+                            s->dmp_grad_idx = 0;
+                        } else if (reg2 == 0x016cu && s->dmp_grad_idx < 256u) {
+                            s->dmp_grad_lut[s->dmp_grad_idx++] = v2;
+                        } else if (reg2 == 0x01a6u && v2 != 0) {
+                            kicked = true;
+                            break;
+                        }
+                    } else {
+                        p2 += 4u;
+                    }
+                }
+                if (kicked) {
+                    pvc03v_dmp_raster_strip(s, &el, s->dmp_c1_regs, s->dmp_c2_regs);
+                }
+                el.count = 0;
+            }
+        } else if (top == 0x28u && p1 + 12u <= l1_len) {
+            float xy[2];
+            float m00 = dmp_f24(s->dmp_c1_regs[0x40]);
+            float m10 = dmp_f24(s->dmp_c1_regs[0x41]);
+            float m01 = dmp_f24(s->dmp_c1_regs[0x43]);
+            float m11 = dmp_f24(s->dmp_c1_regs[0x44]);
+            float m02 = dmp_f24(s->dmp_c1_regs[0x46]);
+            float m12 = dmp_f24(s->dmp_c1_regs[0x47]);
+            memcpy(xy, b1 + p1 + 4, 8);
+            cx = m00 * xy[0] + m01 * xy[1] + m02;
+            cy = m10 * xy[0] + m11 * xy[1] + m12;
+            p1 += 12u;
+        } else if (top == 0x29u && p1 + 12u <= l1_len) {
+            float xy[2], nx, ny;
+            float m00 = dmp_f24(s->dmp_c1_regs[0x40]);
+            float m10 = dmp_f24(s->dmp_c1_regs[0x41]);
+            float m01 = dmp_f24(s->dmp_c1_regs[0x43]);
+            float m11 = dmp_f24(s->dmp_c1_regs[0x44]);
+            float m02 = dmp_f24(s->dmp_c1_regs[0x46]);
+            float m12 = dmp_f24(s->dmp_c1_regs[0x47]);
+            bool is_stroke = (s->dmp_c1_regs[0x60] & 0x100u) == 0;
+            memcpy(xy, b1 + p1 + 4, 8);
+            nx = m00 * xy[0] + m01 * xy[1] + m02;
+            ny = m10 * xy[0] + m11 * xy[1] + m12;
+            if (is_stroke) {
+                dmp_edges_stroke_seg(&el, cx, cy, nx, ny, dmp_f24(s->dmp_c1_regs[0x69]));
+            } else {
+                dmp_edges_push(&el, cx, cy, nx, ny);
+            }
+            cx = nx;
+            cy = ny;
+            p1 += 12u;
+        } else if (top == 0x30u && p1 + 20u <= l1_len) {
+            float q[4], qtx, qty, nx, ny;
+            float m00 = dmp_f24(s->dmp_c1_regs[0x40]);
+            float m10 = dmp_f24(s->dmp_c1_regs[0x41]);
+            float m01 = dmp_f24(s->dmp_c1_regs[0x43]);
+            float m11 = dmp_f24(s->dmp_c1_regs[0x44]);
+            float m02 = dmp_f24(s->dmp_c1_regs[0x46]);
+            float m12 = dmp_f24(s->dmp_c1_regs[0x47]);
+            bool is_stroke = (s->dmp_c1_regs[0x60] & 0x100u) == 0;
+            memcpy(q, b1 + p1 + 4, 16);
+            qtx = m00 * q[0] + m01 * q[1] + m02;
+            qty = m10 * q[0] + m11 * q[1] + m12;
+            nx = m00 * q[2] + m01 * q[3] + m02;
+            ny = m10 * q[2] + m11 * q[3] + m12;
+            dmp_edges_quad(&el, is_stroke, dmp_f24(s->dmp_c1_regs[0x69]),
+                           cx, cy, qtx, qty, nx, ny);
+            cx = nx;
+            cy = ny;
+            p1 += 20u;
+        } else if (top == 0x33u && p1 + 36u <= l1_len) {
+            bool is_stroke = (s->dmp_c1_regs[0x60] & 0x100u) == 0;
+            if (!is_stroke) {
+                float c[8];
+                float m00 = dmp_f24(s->dmp_c1_regs[0x40]);
+                float m10 = dmp_f24(s->dmp_c1_regs[0x41]);
+                float m01 = dmp_f24(s->dmp_c1_regs[0x43]);
+                float m11 = dmp_f24(s->dmp_c1_regs[0x44]);
+                float m02 = dmp_f24(s->dmp_c1_regs[0x46]);
+                float m12 = dmp_f24(s->dmp_c1_regs[0x47]);
+                float x0, y0, x1, y1, x2, y2, x3, y3;
+                memcpy(c, b1 + p1 + 4, 32);
+                x0 = m00 * c[0] + m01 * c[1] + m02; y0 = m10 * c[0] + m11 * c[1] + m12;
+                x1 = m00 * c[2] + m01 * c[3] + m02; y1 = m10 * c[2] + m11 * c[3] + m12;
+                x2 = m00 * c[4] + m01 * c[5] + m02; y2 = m10 * c[4] + m11 * c[5] + m12;
+                x3 = m00 * c[6] + m01 * c[7] + m02; y3 = m10 * c[6] + m11 * c[7] + m12;
+                dmp_edges_cubic(&el, x0, y0, x1, y1, x2, y2, x3, y3);
+                cx = x3;
+                cy = y3;
+            }
+            p1 += 36u;
+        } else if ((top == 0x2au || top == 0x2bu || top == 0x2cu) &&
+                   p1 + 12u <= l1_len) {
+            p1 += 12u;
+        } else {
+            p1 += 4u;
+        }
+    }
+
+    /* Drain any trailing cmd2 register writes after the final kick. */
+    while (p2 + 4u <= l2_len) {
+        uint32_t w2;
+        memcpy(&w2, b2 + p2, 4);
+        if ((w2 >> 24) == 0x40u && p2 + 8u <= l2_len) {
+            uint32_t v2, reg2 = 0;
+            memcpy(&v2, b2 + p2 + 4, 4);
+            dmp_apply_reg(s->dmp_c2_regs, ARRAY_SIZE(s->dmp_c2_regs), w2, v2, &reg2);
+            p2 += 8u;
+        } else {
+            p2 += 4u;
+        }
+    }
+
+    g_free(el.data);
+}
+
+static void pvc03v_dmp_complete(void *opaque)
+{
+    PVC03VState *s = opaque;
+
+    if (s->dmp_pending & 1u) {
+        s->dmp_pending &= ~1u;
+        /* The DMP color buffer (0x8DA0A800, 1024x768x4) overlaps OSD
+         * Plane A (0x8DC00000).  Keep the factory self-test pattern
+         * bit-exact: skip command-list execution while it is enabled. */
+        if (s->osd_selftest_timer == NULL) {
+            pvc03v_dmp_execute_render(s);
+        }
+        s->dmp_regs[0x34 / 4] = 0x80000000u;
+        /*
+         * Pre-arm the OSD VD flip event flag (*0x06F49728, flgid=9, bits 0|1)
+         * when the LCD VD shim is enabled: the UI render thread (0x07289500)
+         * clears flgid=9 before eglSwapBuffers and waits on it at 0x06508346
+         * immediately after eglSwapBuffers returns.
+         */
+        if (s->lcd_vd_timer != NULL) {
+            pvc03v_rtos_prearm_flg(0x06F49728u, 0x3u);
+        }
+        if (s->dmp_trace) {
+            fprintf(stderr,
+                    "[dmp] irq render #%" PRIu32 " l1=0x%08x(0x%x) l2=0x%08x(0x%x)\n",
+                    s->dmp_job_count,
+                    s->dmp_regs[0x10d4 / 4], s->dmp_regs[0x10dc / 4],
+                    s->dmp_regs[0x10e4 / 4], s->dmp_regs[0x10ec / 4]);
+        }
+        qemu_irq_raise(s->dmp_irq_render);
+    } else if (s->dmp_pending & 2u) {
+        s->dmp_pending &= ~2u;
+        s->dmp_regs[0x34 / 4] = 0x04000000u;
+        if (s->dmp_trace) {
+            fprintf(stderr,
+                    "[dmp] irq blt    #%" PRIu32 " src=0x%08x dst=0x%08x c08=0x%08x c0c=0x%08x c10=0x%08x\n",
+                    s->dmp_job_count,
+                    s->dmp_regs[0x0c00 / 4], s->dmp_regs[0x0c04 / 4],
+                    s->dmp_regs[0x0c08 / 4], s->dmp_regs[0x0c0c / 4],
+                    s->dmp_regs[0x0c10 / 4]);
+        }
+        qemu_irq_raise(s->dmp_irq_blt);
+    } else if (s->dmp_pending & 4u) {
+        s->dmp_pending &= ~4u;
+        s->dmp_regs[0x34 / 4] = 0x40000000u;
+        if (s->dmp_trace) {
+            fprintf(stderr,
+                    "[dmp] irq surf   #%" PRIu32 " r10=0x%08x r14=0x%08x r18=0x%08x r1c=0x%08x\n",
+                    s->dmp_job_count,
+                    s->dmp_regs[0x0010 / 4], s->dmp_regs[0x0014 / 4],
+                    s->dmp_regs[0x0018 / 4], s->dmp_regs[0x001c / 4]);
+        }
+        qemu_irq_raise(s->dmp_irq_surf);
+    }
+
+    if (s->dmp_pending) {
+        timer_mod_ns(s->dmp_timer,
+                     qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 100000);
+    }
+}
+
+static uint64_t pvc03v_dmp_read(void *opaque, hwaddr offset, unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint32_t idx = offset >> 2;
+    uint32_t shift = (offset & 3) * 8;
+    uint32_t v;
+
+    if (idx >= ARRAY_SIZE(s->dmp_regs)) {
+        return 0;
+    }
+    v = s->dmp_regs[idx] >> shift;
+    if (size < 4) {
+        v &= (1u << (size * 8)) - 1u;
+    }
+    return v;
+}
+
+static void pvc03v_dmp_write(void *opaque, hwaddr offset,
+                             uint64_t value, unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint32_t idx = offset >> 2;
+    uint32_t shift = (offset & 3) * 8;
+    uint32_t mask = (size >= 4) ? 0xffffffffu : (((1u << (size * 8)) - 1u) << shift);
+    uint32_t val;
+
+    if (idx >= ARRAY_SIZE(s->dmp_regs)) {
+        return;
+    }
+    val = (s->dmp_regs[idx] & ~mask) | (((uint32_t)value << shift) & mask);
+    s->dmp_regs[idx] = val;
+
+    /* Mirror into sysctl RAM so QMP pmemsave observes live register values. */
+    memcpy(memory_region_get_ram_ptr(&s->sysctl) + PVC03V_DMP_RAM_OFF + (idx * 4),
+           &val, 4);
+
+    if (offset == 0x10d0 || offset == 0x10e0 || offset == 0x20f0) {
+        if (val & 1u) {
+            if (!(s->dmp_pending & 1u)) {
+                s->dmp_job_count++;
+            }
+            s->dmp_pending |= 1u;
+            timer_mod_ns(s->dmp_timer,
+                         qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 100000);
+        }
+    } else if (offset == 0x1020 && val == 0) {
+        s->dmp_regs[0x34 / 4] &= ~0x80000000u;
+        qemu_irq_lower(s->dmp_irq_render);
+    } else if (offset == 0x0c18) {
+        if (val != 0) {
+            s->dmp_job_count++;
+            s->dmp_pending |= 2u;
+            timer_mod_ns(s->dmp_timer,
+                         qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 100000);
+        } else {
+            s->dmp_regs[0x34 / 4] &= ~0x04000000u;
+            qemu_irq_lower(s->dmp_irq_blt);
+        }
+    } else if (offset == 0x001c) {
+        if (val != 0) {
+            s->dmp_job_count++;
+            s->dmp_pending |= 4u;
+            timer_mod_ns(s->dmp_timer,
+                         qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 100000);
+        } else {
+            s->dmp_regs[0x34 / 4] &= ~0x40000000u;
+            qemu_irq_lower(s->dmp_irq_surf);
+        }
+    }
+}
+
+static const MemoryRegionOps pvc03v_dmp_ops = {
+    .read = pvc03v_dmp_read,
+    .write = pvc03v_dmp_write,
     .endianness = DEVICE_NATIVE_ENDIAN,
     .valid = { .min_access_size = 1, .max_access_size = 4 },
 };
@@ -1205,9 +2031,11 @@ static uint64_t pvc03v_pwr_gpio_read(void *opaque, hwaddr offset,
     PVC03VState *s = opaque;
     uint32_t v = s->pwr_gpio_reg;
 
-    if (getenv("PVC03V_POWER_ON_GPIO") &&
-        strcmp(getenv("PVC03V_POWER_ON_GPIO"), "0") != 0) {
+    if (!getenv("PVC03V_POWER_OFF") ||
+        strcmp(getenv("PVC03V_POWER_OFF"), "0") == 0) {
         v &= ~0x10u;
+    } else {
+        v |= 0x10u;
     }
     return (v >> ((offset & 3) * 8)) & ((1ull << (size * 8)) - 1);
 }
@@ -1226,6 +2054,131 @@ static void pvc03v_pwr_gpio_write(void *opaque, hwaddr offset,
 static const MemoryRegionOps pvc03v_pwr_gpio_ops = {
     .read = pvc03v_pwr_gpio_read,
     .write = pvc03v_pwr_gpio_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+/*
+ * Hardware ADC blocks (0x7F030000, 0x7F031000, 0x7F032000) polled by
+ * program VA 0x0659ED98 / 0x06544974 for resistor-ladder camera keys,
+ * battery voltage, and switches.
+ *
+ *   Block 0 (0x7F030000, ch 0..11, regs +0x14..+0x40):
+ *     ch 5 (+0x28): D-pad ladder (0x065454d8, thresholds 0/184/387/602/802)
+ *                   LEFT=0, UP=387, DOWN=602, RIGHT=802, idle=0x3FF
+ *   Block 1 (0x7F031000, ch 20..26, regs +0x14..+0x2C):
+ *     ch 1 (+0x18): Q_MENU / EXPOSE (0x06544a84): Q_MENU=300, idle=0x3FF
+ *     ch 6 (+0x2C): 3-position switch (0x0654492c): neutral=0x200
+ *   Block 2 (0x7F032000, ch 27..30, regs +0x14..+0x20):
+ *     ch 0 (+0x14): CENTER (MENU/SET) ladder (0x06545554): CENTER=0, idle=0x3FF
+ *     ch 3 (+0x20): battery/temp monitor: 0x3FF (full)
+ *
+ * Also mirrors sub-MCU SPI key bits (PLAY = bit 12, SHUTTER_HALF = bit 13,
+ * active-low) into the RAM cache 0x08AA0974+2 populated by 0x06549df8 right
+ * before Block 0 conversion starts.
+ */
+static uint64_t pvc03v_adc_read(void *opaque, hwaddr offset, unsigned size)
+{
+    PVC03VAdcCtx *ctx = opaque;
+    PVC03VState *s = ctx->s;
+    uint32_t v = 0;
+
+    if (offset == 0x00 || offset == 0x58) {
+        return 0; /* conversion never busy */
+    }
+    if (offset >= 0x14 && offset <= 0x40 && ((offset - 0x14) & 3) == 0) {
+        unsigned ch = (offset - 0x14) >> 2;
+        v = 0; /* default 0 keeps mode dial (b0 ch1) & drive dial (b1 ch4) valid */
+        if (ctx->block == 0 && ch == 5) {
+            v = 0x3ffu; /* AF joystick ladder idle */
+        } else if (ctx->block == 1 && ch == 1) {
+            v = 0x3ffu; /* AF_AE_LOCK / Fn2 ladder idle */
+            if (s->key_state & 0x00002000u) {        /* AF_AE_LOCK -> raw 0x4000 */
+                v = 300;
+            }
+        } else if (ctx->block == 1 && ch == 6) {
+            v = 0x200u; /* DISPLAY / PLAY ladder idle (neutral 512) */
+            if (s->key_state & 0x00000040u) {        /* PLAY -> raw 0x20000 */
+                v = 0;
+            } else if (s->key_state & 0x00000080u) { /* DISPLAY -> raw 0x10000 */
+                v = 850;
+            }
+        } else if (ctx->block == 2 && ch == 0) {
+            v = 0x3ffu; /* Rear D-pad (DOWN / LEFT / UP) ladder idle */
+            if (s->key_state & 0x00000001u) {        /* DOWN -> raw 0x20 */
+                v = 0;
+            } else if (s->key_state & 0x00000002u) { /* LEFT -> raw 0x10 */
+                v = 387;
+            } else if (s->key_state & 0x00000008u) { /* UP -> raw 0x08 */
+                v = 602;
+            }
+        } else if (ctx->block == 2 && ch == 3) {
+            v = 0x3ffu; /* battery voltage full */
+        }
+    }
+    return v;
+}
+
+static void pvc03v_adc_write(void *opaque, hwaddr offset,
+                             uint64_t value, unsigned size)
+{
+    PVC03VAdcCtx *ctx = opaque;
+    PVC03VState *s = ctx->s;
+
+    if (ctx->block == 0 && offset == 0x00 && (value & 1u) && s->ram_ptr) {
+        /* 0x06544974 calls 0x06549df8 (sub-MCU SPI -> 0x08AA0974) right before
+         * starting ADC Block 0.  Idle sub-MCU bytes are 0xFF (all active-low
+         * switches released, including bit 8 lock/hold switch and bit 12
+         * SHUTTER_FULL / bit 13 WB). */
+        uint16_t sub = 0xffffu;
+        if (s->key_state & 0x00000800u) { sub &= ~(1u << 12); }
+        memcpy(s->ram_ptr + 0x08AA0976u, &sub, 2);
+    }
+}
+
+static const MemoryRegionOps pvc03v_adc_ops = {
+    .read = pvc03v_adc_read,
+    .write = pvc03v_adc_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+/* GPIO button input pads (bit 4 active-low by default, or active-high). */
+static uint64_t pvc03v_btn_gpio_read(void *opaque, hwaddr offset, unsigned size)
+{
+    PVC03VBtnGpioCtx *ctx = opaque;
+    PVC03VState *s = ctx->s;
+    uint8_t *pr = memory_region_get_ram_ptr(&s->periph);
+    uint32_t v = 0;
+    bool pressed = (ctx->key_mask != 0) && ((s->key_state & ctx->key_mask) != 0);
+
+    memcpy(&v, pr + (ctx->addr - PVC03V_PERIPH_BASE), 4);
+    if (ctx->active_high ? pressed : !pressed) {
+        v |= 0x10u;
+    } else {
+        v &= ~0x10u;
+    }
+    return (v >> ((offset & 3) * 8)) & ((1ull << (size * 8)) - 1);
+}
+
+static void pvc03v_btn_gpio_write(void *opaque, hwaddr offset,
+                                  uint64_t value, unsigned size)
+{
+    PVC03VBtnGpioCtx *ctx = opaque;
+    PVC03VState *s = ctx->s;
+    uint8_t *pr = memory_region_get_ram_ptr(&s->periph);
+    uint32_t v = 0;
+    uint32_t mask = (size == 4) ? 0xffffffffu : ((1u << (size * 8)) - 1);
+    unsigned shift = (offset & 3) * 8;
+
+    memcpy(&v, pr + (ctx->addr - PVC03V_PERIPH_BASE), 4);
+    v = (v & ~(mask << shift)) | (((uint32_t)value & mask) << shift);
+    memcpy(pr + (ctx->addr - PVC03V_PERIPH_BASE), &v, 4);
+}
+
+static const MemoryRegionOps pvc03v_btn_gpio_ops = {
+    .read = pvc03v_btn_gpio_read,
+    .write = pvc03v_btn_gpio_write,
     .endianness = DEVICE_NATIVE_ENDIAN,
     .valid = { .min_access_size = 1, .max_access_size = 4 },
 };
@@ -1532,6 +2485,9 @@ static uint32_t pvc03v_key_bit(QKeyCode q)
     case Q_KEY_CODE_D:       return 0x00000080; /* DISPLAY */
     case Q_KEY_CODE_P:       return 0x00000040; /* PLAY */
     case Q_KEY_CODE_F:       return 0x00002000; /* AF_AE_LOCK */
+    case Q_KEY_CODE_BACKSPACE:
+    case Q_KEY_CODE_DELETE:  return 0x00000100; /* DELETE / BACK */
+    case Q_KEY_CODE_E:       return 0x00008000; /* LCD_EVF */
     default:                 return 0;
     }
 }
@@ -1636,6 +2592,55 @@ static void pvc03v_osd_refresh(PVC03VState *s)
     if (!s->osd_con) {
         return;
     }
+
+    /* Normal official UI renders OpenVG into the DMP color buffer (1024x768,
+     * active 960x640 3:2 viewport at OpenVG y=128..768, Y-flipped).  Keep
+     * Plane A (0x8DC00000, 1024x720) untouched when running PVC03V_OSD_SELFTEST=1
+     * or before any DMP frame has been rendered. */
+    if (s->dmp_fb_active && s->osd_selftest_phase == 0 && s->ram_ptr &&
+        s->dmp_fb_w >= 960 && s->dmp_fb_h >= 640) {
+        if (!s->dmp_surface_resized) {
+            DisplaySurface *ns = qemu_create_displaysurface(960, 640);
+            dpy_gfx_replace_surface(s->osd_con, ns);
+            s->dmp_surface_resized = true;
+        }
+        surface = qemu_console_surface(s->osd_con);
+        if (!surface) {
+            return;
+        }
+        dst = surface_data(surface);
+        stride = surface_stride(surface);
+        w = MIN(surface_width(surface), 960);
+        h = MIN(surface_height(surface), 640);
+        for (y = 0; y < h; y++) {
+            uint32_t src_y = (s->dmp_fb_h - 1u) - (uint32_t)y;
+            const uint32_t *src = (const uint32_t *)(s->ram_ptr + s->dmp_fb_pa) +
+                                  (size_t)src_y * s->dmp_fb_w;
+            uint32_t *line = (uint32_t *)(dst + y * stride);
+
+            for (x = 0; x < w; x++) {
+                uint32_t px = src[x];
+                uint8_t a = (px >> 24) & 0xffu;
+                uint8_t r = (px >> 16) & 0xffu;
+                uint8_t g = (px >> 8) & 0xffu;
+                uint8_t b = px & 0xffu;
+                uint8_t bg_r = 22, bg_g = 25, bg_b = 30;
+
+                if (a == 0) {
+                    r = bg_r; g = bg_g; b = bg_b;
+                } else if (a != 255) {
+                    uint8_t inv = 255 - a;
+                    r = (r * a + bg_r * inv) / 255;
+                    g = (g * a + bg_g * inv) / 255;
+                    b = (b * a + bg_b * inv) / 255;
+                }
+                line[x] = ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
+            }
+        }
+        dpy_gfx_update(s->osd_con, 0, 0, w, h);
+        return;
+    }
+
     surface = qemu_console_surface(s->osd_con);
     if (!surface) {
         return;
@@ -2057,15 +3062,25 @@ static void pvc03v_res_service_stub(void *opaque)
             const char *skip = getenv("PVC03V_SKIP_SVC_WAIT");
 
             if (skip && strcmp(skip, "0") != 0) {
-                /* movs r0,#0 ; str r0,[sp,#24] -- the skipped wait
-                 * normally stores the service result in [sp+24] and
+                /* movs r0,#0 ; str r0,[sp,#N] -- the skipped wait
+                 * normally stores the service result in [sp+N] and
                  * the caller returns that word; leaving it
                  * uninitialised made the caller dereference stack
-                 * garbage (DFAR 0x17f81460). */
-                uint32_t insn = 0x90062000u;
+                 * garbage (DFAR 0x17f81460).  Apply to the 0x810c and
+                 * 0x810e remote-service RPC waits (0x06786FCA, 0x06786F48,
+                 * 0x0673C9E2, 0x0673CB14). */
+                uint32_t insn24 = 0x90062000u; /* str r0, [sp, #24] */
+                uint32_t insn32 = 0x90082000u; /* str r0, [sp, #32] */
+                uint32_t insn36 = 0x90092000u; /* str r0, [sp, #36] */
 
                 address_space_write(&address_space_memory, 0x86786FCA,
-                                    MEMTXATTRS_UNSPECIFIED, &insn, 4);
+                                    MEMTXATTRS_UNSPECIFIED, &insn24, 4);
+                address_space_write(&address_space_memory, 0x86786F48,
+                                    MEMTXATTRS_UNSPECIFIED, &insn32, 4);
+                address_space_write(&address_space_memory, 0x8673C9E2,
+                                    MEMTXATTRS_UNSPECIFIED, &insn36, 4);
+                address_space_write(&address_space_memory, 0x8673CB14,
+                                    MEMTXATTRS_UNSPECIFIED, &insn24, 4);
                 s->svc_wait_patch_done = true;
             }
         }
@@ -2197,27 +3212,30 @@ static void pvc03v_lcd_vd_shim(void *opaque)
          * successful mode-1 wait consumes the bit through the guest's
          * own wait/clear sequence.
          */
-        {
-            uint32_t handle = 0, obj = 0, flags = 0;
+        pvc03v_rtos_prearm_flg(0x06F49724u, 0x80u);
+        pvc03v_rtos_prearm_flg(0x06F49728u, 0x3u);
+        /*
+         * Bring-up: Core-3 (Linux) resume/init handshake event group
+         * (*0x06F498F0).  Task 0x115 (UI mode controller, 0x066C14C0) and
+         * Task 0x116 (0x063BC707) both wait infinitely on mask 0x30 of this
+         * flag group, which is normally set by TCB#280 (0x0644CDFF) once
+         * Core 3 replies "resume ok" at 0x80128008.  Since Core 3 stays
+         * parked in loader3, pre-arm bits 0x3F so both tasks proceed.
+         * PVC03V_LINUX_HS_STUB=0 disables.
+         */
+        if (getenv("PVC03V_LINUX_HS_STUB") == NULL ||
+            strcmp(getenv("PVC03V_LINUX_HS_STUB"), "0") != 0) {
+            uint32_t ret0 = 0x47702000u; /* movs r0, #0 ; bx lr */
 
-            address_space_read(&address_space_memory, 0x06F49724,
-                               MEMTXATTRS_UNSPECIFIED, &handle, 4);
-            if (handle >= 1u && handle <= 0x7FFEu) {
-                address_space_read(&address_space_memory,
-                                   0x08E18D80u + 4u * handle - 4u,
-                                   MEMTXATTRS_UNSPECIFIED, &obj, 4);
-                if (obj >= 0x08000000u && obj < 0x09000000u &&
-                    (obj & 3u) == 0) {
-                    address_space_read(&address_space_memory, obj + 8u,
-                                       MEMTXATTRS_UNSPECIFIED, &flags, 4);
-                    if ((flags & 0x80u) == 0) {
-                        flags |= 0x80u;
-                        address_space_write(&address_space_memory, obj + 8u,
-                                            MEMTXATTRS_UNSPECIFIED,
-                                            &flags, 4);
-                    }
-                }
-            }
+            /* Trigger all 5 NAND resource-staging waves (TCB#253 0x06548f6a
+             * waits on *0x06F498B4 bits 0..4 before loading banks 0..4 and
+             * raising *0x06F498B8 = 0x7FFFFFFF to wake UI controller TCB#284). */
+            pvc03v_rtos_prearm_flg(0x06F498B4u, 0x1Fu);
+            pvc03v_rtos_prearm_flg(0x06F498F0u, 0x3Fu);
+            /* Core-3 Linux IPC ring check (0x068C3B14): report offline (0)
+             * so callers skip waiting forever for unmodelled Core-3 replies. */
+            address_space_write(&address_space_memory, 0x868C3B14,
+                                MEMTXATTRS_UNSPECIFIED, &ret0, 4);
         }
 
         if (state >= 4u) {
@@ -2376,6 +3394,12 @@ static void pvc03v_reset(void *opaque)
     s->key_latch = 0;
     s->key_irq_enable = 0;
     pvc03v_key_update_irq(s);
+    memset(s->dmp_c1_regs, 0, sizeof(s->dmp_c1_regs));
+    memset(s->dmp_c2_regs, 0, sizeof(s->dmp_c2_regs));
+    memset(s->dmp_grad_lut, 0, sizeof(s->dmp_grad_lut));
+    s->dmp_grad_idx = 0;
+    s->dmp_fb_active = false;
+    s->dmp_surface_resized = false;
 
     if (s->demo_mode) {
         for (i = 0; i < s->num_cpus; i++) {
@@ -2542,14 +3566,18 @@ static void pvc03v_init(MachineState *machine)
     /* ---- RAM -------------------------------------------------------- */
     memory_region_add_subregion(sysmem, PVC03V_RAM_BASE, machine->ram);
 
-    /* The SoC exposes the first 256 MiB of DDR through a low alias at
-     * 0x00000000 (the firmware's page tables identity-map 0x06000000 and
-     * jumps to program at 0x06280004, while the same bytes also live at
-     * 0x86280000).  Add the alias first and let low_ram shadow the boot
-     * SRAM window at 0x0..0xFFFFF below. */
+    /* The SoC exposes 2 GiB of DDR (firmware map table 0x06FF11B0):
+     *   Bank 0 (1 GiB): uncached 0x80000000..0xBFFFFFFF, cached 0x00000000..0x3FFFFFFF
+     *   Bank 1 (1 GiB): uncached 0xC0000000..0xFFFFFFFF, phys   0x40000000..0x6FFFFFFF
+     * Add the low aliases first and let low_ram shadow the boot SRAM
+     * window at 0x0..0xFFFFF below. */
     memory_region_init_alias(&s->low_alias, NULL, "pvc03v.low_alias",
-                             machine->ram, 0, 0x10000000);
+                             machine->ram, 0, 0x40000000);
     memory_region_add_subregion(sysmem, 0, &s->low_alias);
+
+    memory_region_init_alias(&s->bank1_low_alias, NULL, "pvc03v.bank1_low",
+                             machine->ram, 0x40000000, 0x30000000);
+    memory_region_add_subregion(sysmem, 0x40000000, &s->bank1_low_alias);
 
     memory_region_init_ram(&s->low_ram, NULL, "pvc03v.lowram",
                            PVC03V_LOW_RAM_SIZE, &error_fatal);
@@ -2687,6 +3715,65 @@ static void pvc03v_init(MachineState *machine)
     memory_region_add_subregion_overlap(sysmem, 0x7F081000ULL,
                                         &s->pwr_gpio, 1);
 
+    /* Hardware ADC blocks (0x7F030000, 0x7F031000, 0x7F032000) and
+     * active-low GPIO button input pads.  Default enabled; PVC03V_HW_INPUT=0
+     * disables. */
+    if (getenv("PVC03V_HW_INPUT") == NULL ||
+        strcmp(getenv("PVC03V_HW_INPUT"), "0") != 0) {
+        static const struct {
+            hwaddr addr;
+            uint32_t mask;
+            bool active_high;
+            const char *name;
+        } btn_pads[PVC03V_BTN_GPIO_COUNT] = {
+            /* Exact hardware GPIO -> raw -> cooked mapping (table 0x08aa89e4):
+             *   0x7F080050 (raw 0x00400) -> cooked 0x00020 KEY_CENTER (MENU/SET)
+             *   0x7F08106C (raw 0x00800) -> cooked 0x04000 KEY_Q_MENU
+             *   0x7F082814 (raw 0x08000) -> cooked 0x00010 KEY_RIGHT
+             *   0x7F08103C (raw 0x00001) -> cooked 0x00100 KEY_DELETE (BACK)
+             *   0x7F081038 (raw 0x00002) -> cooked 0x00200 KEY_SHUTTER_HALF
+             *   0x7F080420 (raw 0x02000) -> cooked 0x00400 KEY_MOVIE
+             *   0x7F08101C (raw 0x00080) -> cooked 0x01000000 KEY_ISO
+             *   0x7F081018 (raw 0x00100) -> cooked 0x00800000 KEY_FUNCTION_5
+             *   0x7F082C3C (raw 0x80000) -> cooked 0x00100000 KEY_FUNCTION_1
+             *   0x7F08104C (idle pull-up) */
+            { 0x7F080050ULL, 0x00000020u, false, "pvc03v.gpio_center" },
+            { 0x7F08106CULL, 0x00004000u, false, "pvc03v.gpio_qmenu" },
+            { 0x7F082814ULL, 0x00000010u, false, "pvc03v.gpio_right" },
+            { 0x7F08103CULL, 0x00000100u, true,  "pvc03v.gpio_del" },
+            { 0x7F081038ULL, 0x00000200u, false, "pvc03v.gpio_shalf" },
+            { 0x7F080420ULL, 0x00000400u, false, "pvc03v.gpio_movie" },
+            { 0x7F08101CULL, 0x00000000u, false, "pvc03v.gpio_iso" },
+            { 0x7F081018ULL, 0x00000000u, false, "pvc03v.gpio_fn5" },
+            { 0x7F082C3CULL, 0x00000000u, false, "pvc03v.gpio_fn1" },
+            { 0x7F08104CULL, 0x00000000u, false, "pvc03v.gpio_sw4c" },
+        };
+        int b;
+
+        for (b = 0; b < 3; b++) {
+            char name[32];
+            s->adc_ctx[b].s = s;
+            s->adc_ctx[b].block = b;
+            snprintf(name, sizeof(name), "pvc03v.adc%d", b);
+            memory_region_init_io(&s->adc_mr[b], NULL, &pvc03v_adc_ops,
+                                  &s->adc_ctx[b], name, 0x100);
+            memory_region_add_subregion_overlap(sysmem,
+                                                0x7F030000ULL + b * 0x1000ULL,
+                                                &s->adc_mr[b], 2);
+        }
+        for (b = 0; b < PVC03V_BTN_GPIO_COUNT; b++) {
+            s->btn_gpio_ctx[b].s = s;
+            s->btn_gpio_ctx[b].addr = btn_pads[b].addr;
+            s->btn_gpio_ctx[b].key_mask = btn_pads[b].mask;
+            s->btn_gpio_ctx[b].active_high = btn_pads[b].active_high;
+            memory_region_init_io(&s->btn_gpio_mr[b], NULL,
+                                  &pvc03v_btn_gpio_ops, &s->btn_gpio_ctx[b],
+                                  btn_pads[b].name, 4);
+            memory_region_add_subregion_overlap(sysmem, btn_pads[b].addr,
+                                                &s->btn_gpio_mr[b], 2);
+        }
+    }
+
     memory_region_init_io(&s->tick, NULL, &pvc03v_tick_ops, s,
                           "pvc03v.tick", 0x1000);
     memory_region_add_subregion(sysmem, PVC03V_TICK_BASE, &s->tick);
@@ -2782,8 +3869,8 @@ static void pvc03v_init(MachineState *machine)
     }
 
     /* ---- OSD scanout ------------------------------------------------ */
-    s->osd_ptr = memory_region_get_ram_ptr(machine->ram) +
-                 PVC03V_OSD_RAM_OFFSET;
+    s->ram_ptr = memory_region_get_ram_ptr(machine->ram);
+    s->osd_ptr = s->ram_ptr + PVC03V_OSD_RAM_OFFSET;
     /*
      * Bring-up diagnostic (PVC03V_OSD_SENTINEL=1, default off): pre-fill
      * the OSD plane with a sentinel so a run can tell "guest never
@@ -2870,30 +3957,77 @@ static void pvc03v_init(MachineState *machine)
     memory_region_add_subregion_overlap(sysmem, PVC03V_KEY_BASE,
                                         &s->key, 1);
     s->key_irq = qdev_get_gpio_in(s->gic, PVC03V_IRQ_KEY);
+
+    /* ---- DMP SMAPH-H OpenVG/2D GPU at 0x7C168000 -------------------- */
+    if (getenv("PVC03V_DMP_GPU") == NULL ||
+        strcmp(getenv("PVC03V_DMP_GPU"), "0") != 0) {
+        s->dmp_trace = (getenv("PVC03V_DMP_TRACE") != NULL &&
+                        strcmp(getenv("PVC03V_DMP_TRACE"), "0") != 0);
+        s->dmp_irq_render = qdev_get_gpio_in(s->gic, PVC03V_IRQ_DMP_RENDER);
+        s->dmp_irq_surf = qdev_get_gpio_in(s->gic, PVC03V_IRQ_DMP_SURF);
+        s->dmp_irq_blt = qdev_get_gpio_in(s->gic, PVC03V_IRQ_DMP_BLT);
+        s->dmp_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
+                                    pvc03v_dmp_complete, s);
+        memory_region_init_io(&s->dmp_gpu, NULL, &pvc03v_dmp_ops, s,
+                              "pvc03v.dmp_gpu", PVC03V_DMP_SIZE);
+        memory_region_add_subregion_overlap(sysmem, PVC03V_DMP_BASE,
+                                            &s->dmp_gpu, 2);
+    }
+
+    /* ---- AVIO display VD IRQs (230, 232) & sensor/IPU VD (192, 193) - */
+    {
+        bool en_avio = (getenv("PVC03V_VD_IRQ") == NULL ||
+                        strcmp(getenv("PVC03V_VD_IRQ"), "0") != 0);
+        bool en_sensor = (getenv("PVC03V_SENSOR_VD_IRQ") == NULL ||
+                          strcmp(getenv("PVC03V_SENSOR_VD_IRQ"), "0") != 0);
+        if (en_avio) {
+            s->vd_irq_0 = qdev_get_gpio_in(s->gic, PVC03V_IRQ_AVIO_VD0);
+            s->vd_irq_1 = qdev_get_gpio_in(s->gic, PVC03V_IRQ_AVIO_VD1);
+        }
+        if (en_sensor) {
+            s->sensor_vd0_irq = qdev_get_gpio_in(s->gic, PVC03V_IRQ_SENSOR_VD0);
+            s->sensor_vd1_irq = qdev_get_gpio_in(s->gic, PVC03V_IRQ_SENSOR_VD1);
+        }
+        if (en_avio || en_sensor) {
+            s->vd_irq_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL,
+                                           pvc03v_vd_irq_tick, s);
+            s->vd_irq_lower_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
+                                                 pvc03v_vd_irq_lower, s);
+            timer_mod(s->vd_irq_timer,
+                      qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 2000);
+        }
+    }
     s->key_handler = qemu_input_handler_register(NULL,
                                                  &pvc03v_key_handler);
     qemu_input_handler_activate(s->key_handler);
 
-    /* ---- SP804 timers (DTB: 13 blocks at 0x7f020000) ---------------- */
-    for (i = 0; i < PVC03V_SP804_COUNT; i++) {
+    /* ---- SP804 timers (13 dual-timer blocks = 26 channels at 0x7f020000)
+     * Firmware board table 0x06FF2A50 + IRQ map 0x06FF1240:
+     *   ch = 0..25 -> base 0x7F020000 + (ch/2)*0x1000 + (ch%2)*0x20
+     *   GIC INTID  = 36 + ch (SPI 4..29), one independent IRQ per sub-timer.
+     * Instantiate one TYPE_SP804 per channel and alias its timer-0 window
+     * (offset 0x00..0x1F) so both sub-timers in each block get independent
+     * GIC lines without modifying QEMU's core arm_timer.c. --------------- */
+    for (i = 0; i < PVC03V_SP804_CHANNELS; i++) {
         DeviceState *dev = qdev_new(TYPE_SP804);
         SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
+        hwaddr base = PVC03V_SP804_BASE +
+                      (i / 2) * PVC03V_SP804_STRIDE +
+                      (i % 2) * 0x20;
+        char name[32];
 
         qdev_prop_set_uint32(dev, "freq0", 1000000);
         qdev_prop_set_uint32(dev, "freq1", 1000000);
         sysbus_realize_and_unref(sbd, &error_fatal);
-        sysbus_mmio_map(sbd, 0, PVC03V_SP804_BASE + i * PVC03V_SP804_STRIDE);
-        /* Each of the 13 blocks has its own SPI starting at INTID 36,
-         * and the RTOS enables INTID 36 (timer 0) as its system tick.
-         * The GIC's external input line N maps to INTID N + 32, so the
-         * connection must subtract GIC_INTERNAL; wiring the INTID
-         * directly lands the timer on INTID 68, which the guest never
-         * enables (observed as gic_set_irq irq 68 with no delivery).
-         * The SoC routes the PrimeCell level output through a pulse
-         * shaper (see PVC03VTimerPulse); the RTOS tick ISR does not
-         * clear SP804 TimerXIntClr, so a plain level connection yields
-         * exactly one interrupt.  PVC03V_TIMER_PULSE=0 restores the
-         * direct (unshaped) wiring for comparison. */
+        snprintf(name, sizeof(name), "pvc03v.sp804[%d]", i);
+        memory_region_init_alias(&s->sp804_win[i], NULL, name,
+                                 sysbus_mmio_get_region(sbd, 0), 0, 0x20);
+        memory_region_add_subregion_overlap(sysmem, base,
+                                            &s->sp804_win[i], 1);
+        /* The SoC routes each PrimeCell timer output through a pulse
+         * shaper (see PVC03VTimerPulse); the RTOS tick ISR (ch 0, INTID 36)
+         * does not clear SP804 TimerXIntClr, so a plain level connection
+         * yields only one interrupt.  PVC03V_TIMER_PULSE=0 disables. */
         s->sp804_pulse[i].out =
             qdev_get_gpio_in(s->gic, PVC03V_IRQ_SP804 + i - 32);
         s->sp804_pulse[i].lower =

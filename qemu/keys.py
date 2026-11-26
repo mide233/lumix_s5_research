@@ -35,6 +35,8 @@ ALIASES = {
     "d": "d", "display": "d",
     "p": "p", "play": "p",
     "f": "f", "af": "f",
+    "back": "backspace", "backspace": "backspace", "del": "delete", "delete": "delete",
+    "e": "e", "evf": "e",
 }
 
 

@@ -1,118 +1,160 @@
 # LUMIX DC-S5 QEMU bring-up — handoff (2026-11-26)
 
 ## Goal
-Run the official LUMIX DC-S5 firmware end-to-end in the local QEMU machine `pvc03v`,
-with display/OSD output, as a base for testing custom firmware. Acceptance used in
-this project: non-empty OSD Plane A (`0x8DC00000`) captured through
-`./qemu/screen.py`. All camera-side work is read-only service-mode RAM diagnostics.
+Run the official Panasonic LUMIX DC-S5 firmware end-to-end in the local QEMU machine
+`pvc03v` with normal official UI/OSD composition, menus, playback, and hardware
+button input (with live view only as far as faithfully modeled). All camera-side
+work is read-only service-mode RAM diagnostics; official firmware binaries remain
+unmodified.
 
-## Current state (all verified)
+## Current state (verified 2026-11-26)
 
-### Working
-- Official chain `loader1 -> loader2 -> image3 -> program` reaches the RTOS.
-- RTOS NAND probe and the resource staging stages pass; the UI initialises.
-- ~259 RTOS threads are alive; ~49 of them run from the runtime-loaded UI banks
-  (`0x07700000..0x08000000`). `AVIO_ChangeVFmt` completes.
-- QEMU model bring-up: per-core GIC distributor aliases/proxies, SP804 IRQ pulse
-  shaper, media RAM, SRAM, sysctl, tick descriptor + forced `0x11C` dispatch,
-  channel-abort / resource-service / console / service-wait / module-init skips,
-  and the LCD VD event shim (`pvc03v_lcd_vd_shim`, default on).
-- **Official OSD rendering proven**: resource file L=4 (blocks 220/221, loaded at
-  `0x0633E700`) contains the factory display self-test at flat `0x06372000`. It
-  fills OSD planes `0x8DC00000` / `0x8DF00000` with the official test pattern and
-  raises the handshake word at `0x8F7F1000` (D1 -> D2 -> D3).
-  `PVC03V_OSD_SELFTEST=1` runs it through the guest CPU without GDB, on the first
-  iteration of the AVIO poll thread (`0x06483060`) via a trampoline at
-  `0x06350400`; the original instructions are restored on the D1 handshake.
-  Result: plane A = `0xFF0000FF` pattern + a white block, magic `0xD3D3D3D3`,
-  screenshot `output/qemu/osd_final.png` (raw PPM
-  `output/qemu/osd_final.ppm`, plane dump `output/qemu/osd_final_planeA.bin`).
-  Reproduce: `tools/s5_qemu_run.py --tag final --seconds 45
-  --env PVC03V_OSD_SELFTEST=1` (UART 5696 B, stderr 0, rc 0).
-  `./qemu/screen.py` / QMP screendump captures the model's OSD scanout correctly.
-  This is the official factory display self-test, not the camera's normal UI.
+### Working & verified
+1. **Full boot & 2 GiB DDR map (`qemu/pvc03v.c`, synced to `tools_re/qemu-8.2.2/hw/arm/pvc03v.c`, clean build)**:
+   - Official chain `loader1 -> loader2 -> image3 -> program` + all 567 logical blocks
+     in `output/qemu/flash_full.bin` boots cleanly to the RTOS and UI with zero faults.
+   - `PVC03V_RAM_SIZE` raised from 512 MiB to the real **2 GiB** map (firmware table
+     `0x06FF11B0`): Bank 0 `0x80000000..0xBFFFFFFF` (low alias `0x00000000..0x3FFFFFFF`),
+     Bank 1 `0xC0000000..0xFFFFFFFF` (alias `0x40000000..0x6FFFFFFF`); NAND backing moved
+     to `0x100000000ULL`. Eliminates the REC-mode YUV pool Data Abort at `0x06735ce2`.
+   - **All 26 SP804 timer channels** wired to exact hardware GIC INTIDs `36..61`
+     (`0x7F020000 + (ch/2)*0x1000 + (ch%2)*0x20`, table `0x06FF2A50` / IRQ map `0x06FF1240`)
+     via 26 `TYPE_SP804` instances + 0x20 aliases. Sensor power-on sequencer (`ch=6`,
+     INTID 42, `0x08AA7F18`) completes natively.
+   - **AVIO VD IRQs (230, 232) & Sensor/IPU SOF/EOF VD IRQs (192, 193)** (default ON,
+     disable via `PVC03V_VD_IRQ=0` / `PVC03V_SENSOR_VD_IRQ=0`): 16 ms alternating half-frame
+     pulses (~31 Hz full frame).
+   - **Power lever GPIO (`0x7F081000`)**: now defaults ON (bit 4 clear) unless
+     `PVC03V_POWER_OFF=1` (previously defaulted OFF unless `PVC03V_POWER_ON_GPIO=1`,
+     which caused immediate shutdown into `dram_sleep`).
+   - **Core-3 (Linux) & remote-RPC bring-up shims**:
+     - `PVC03V_SKIP_SVC_WAIT=1` covers all four `0x810c`/`0x810e` RPC waits
+       (`0x86786FCA`, `0x86786F48`, `0x8673C9E2`, `0x8673CB14`).
+     - `PVC03V_LINUX_HS_STUB` (default ON, `=0` disables): reports Core-3 IPC ring
+       offline (`0x868C3B14 = movs r0,#0; bx lr`), pre-arms Core-3 resume flag
+       `*0x06F498F0` (`0x3F`), and triggers all 5 NAND resource-staging waves via
+       `*0x06F498B4` (`0x1F`) so `TCB#253` (`0x06548f6a`) finishes loading banks 0..4
+       and natively raises `*0x06F498B8 = 0x7FFFFFFF` to wake main UI controller `TCB#284`.
 
-### Still open (normal UI content)
-- In a normal boot the official UI never writes the OSD planes; plane A stays
-  untouched. The UI programs a command-based display/video engine once and then
-  stays event-driven and static (no RAM page changes over 20 s).
-- The engine is written through registers based at `0x7C168000` (`0x10D0..0x10EC`),
-  with command lists at `0x0E00A800` / `0x0E08A800` and target `0x0E0CA800`
-  (inside plane B). QEMU maps `0x7C000000..0x7C400000` as plain sysctl RAM, so the
-  engine never renders. Nobody polls engine status.
-- The real VD/engine interrupt layer (`0x0648FDD8`, `0x0648FE52`) has zero static
-  or RAM references anywhere; it is probe-gated and never registered in QEMU.
-  The VD shim reproduces only its guest-visible state walk.
-- The firmware's real key/event input path is not the model's test key controller
-  at `0x7F03F000` (that is a test-only invention). The real path goes through the
-  sub-MCU mailbox channels `0x7F030000` / `0x7F031000` / `0x7F032000`
-  (`0x0659ED98`), which QEMU does not model, so QMP key injection cannot drive
-  the UI.
-- A synthetic MENU event injected through the system event handler `0x0647994C`
-  (id=11, param=0x4000, one-shot trampoline from the AVIO poll thread) ran
-  without faults but produced no OSD writes — the id/param mapping or the
-  expected consumer state is still unknown.
-- No live-view sensor frames and no lens/sensor status, so the UI may legitimately
-  choose a black screen; this needs confirmation against the real camera.
+2. **Normal official LUMIX DC-S5 UI rendered end-to-end by DMP SMAPH-H GPU model**:
+   - **DMP SMAPH-H OpenVG/2D GPU (`0x7C168000`, size `0x3000`, GIC IRQs 256/257/258)**
+     (default ON, `PVC03V_DMP_GPU=0` disables, `PVC03V_DMP_TRACE=1` logs jobs):
+     - Executes `cmd1` (geometry) + `cmd2` (shading/compositing) in trigger/kick lockstep
+       (`0x007c=1` <-> `0x01a6=1`) with persistent GPU register files and 256-entry
+       gradient ramp LUT (`0x016b`/`0x016c`).
+     - Supports all observed `cmd1` opcodes (`0x40` reg write w/ byte-enable mask,
+       `0x28` MOVE_TO, `0x29` LINE_TO, `0x30` QUAD_TO, `0x33` CUBIC, `0x2a..0x2c` stroke
+       meta), 24-bit float (`s1e7m16`, bias 63) matrices (`0x0040..0x0048`), fill mode
+       (open-edge scanline even-odd / non-zero winding), stroke mode (`0x0060 bit8==0`,
+       closed ribbon + octagonal endcaps of screen-space half-width `0x0069`), 2x vertical
+       AA, scissor (`0x0100 & 1`, `0x00c0`/`0x00c1`), solid color (`0x0184=8`, `0x0185`),
+       texture/image paint (`0x0184=2`, `0x0155` PA, `0x0158`/`0x0152` dims, `0x010c..0x0114`
+       row-major UV matrix), linear gradient (`0x0184=0`), and SRC / SRC_OVER blending.
+     - Active OSD scanout (`pvc03v_osd_refresh`): switches to the active DMP color buffer
+       (`0x8DA0A800`, 1024x768, active 960x640 3:2 viewport at OpenVG `y=128..768`,
+       Y-flipped) once `s->dmp_fb_active` is set, while preserving Plane A (`0x8DC00000`,
+       1024x720) for `PVC03V_OSD_SELFTEST=1`.
+   - **Visual evidence (saved in `output/qemu/`)**:
+     - `output/qemu/ui_normal_boot.png`: crisp 960x640 official Chinese LUMIX DC-S5
+       first-boot UI **"请设置时区"** dialog with 3px light-gray border + bottom-right
+       rounded textured button pill **"设置"** (black outline + light-gray vector text).
+     - Verified live mode-dial error dialog **"模式旋钮不在正确位置"** when ADC mode
+       dial was off-detent (subsequently fixed to valid detent).
 
-## Key facts / addresses
-- OSD planes: A `0x8DC00000`, B `0x8DF00000` (1024x720, stride 4096, pixels
-  `[A,B,G,R]`). Model scans out plane A.
-- Engine registers: base `0x7C168000` (pointer at `0x08AB4F18`);
-  `0x10D0` enable/status, `0x10D4` list1 address, `0x10DC` list1 length words,
-  `0x10E0` kick, `0x10E4` list2 address, `0x10EC` list2 length.
-- Factory OSD test: entry flat `0x06372000`, plane literals at `0x0637209C`.
-- AVIO vfmt flag group B `0x06F4972C`; group A `0x06F49724`; handlers:
-  `0x0646d4aa` wait ids, `0x0646d3d6` set/trigger, `0x0646d5e8` ChangeVFmt.
-- LCD seq state `0x08A9C7E8+0x10` (needs 2), handler `0x0647DCF6` (8->1, 9->2),
-  master `0x08AB4860` (+0x2C state, +0x30 handler).
-- RTOS: TCB base `0x8DFE890`, size `0x144`, magic `0x54485244`, SP at +8.
-- Sub-MCU param reader `0x0659ED98`, cache `0x08C9A198`, valid table `0x06F48DC4`.
-- Resource file L=4 = blocks 220/221; L=59 holds a UI pointer table that also
-  contains the two plane bases.
+3. **Hardware ADC & GPIO camera button model (`PVC03V_HW_INPUT`, default ON)**:
+   - Decoded the complete 23-entry raw->cooked hardware key matrix (`0x08AA89E4`,
+     `program.bin` file offset `0xE4939C`), ADC driver (`0x0659ED98`), button poller
+     (`0x06544974`), and Mode Dial decoder (`0x065439EA`).
+   - Modeled all 3 ADC blocks (`0x7F030000`, `0x7F031000`, `0x7F032000`), 10 GPIO
+     button pads (`0x7F08xxxx`), and sub-MCU SPI idle byte cache (`0x08AA0976 = 0xFFFF`).
+   - **Verified live end-to-end key dispatch**: pressing `enter` (`KEY_CENTER = MENU/SET`,
+     GPIO `0x7F080050` -> raw `0x400` -> cooked `0x20` -> `0x06543cfe` -> `dtq 0x115` ->
+     `TCB#284` `0x06475dd5` -> `0x06642d22`) woke the UI, triggered DMP render pass #5,
+     dismissed the "请设置时区" dialog (`output/qemu/ui_after_enter.png`), and freed
+     pool-11 cleanly (`b1` returned to `0` on release); `right` (`0x7F082814` -> `0x10`)
+     also delivered cleanly.
 
-## Run / build
-- Build: `cd tools_re/qemu-build && ninja qemu-system-arm`; mirror the model to
-  `qemu/pvc03v.c` after editing (both copies must stay identical).
-- Baseline: `tools/s5_qemu_run.py --tag <tag> --seconds 40`.
-- OSD self-test: add `--env PVC03V_OSD_SELFTEST=1`; screenshot at
-  `/tmp/s5_<tag>.png`.
-- Env: `PVC03V_BOOT=loader1`, `PVC03V_FLASH=output/qemu/flash_full.bin`,
-  `PVC03V_TICKLE_11C=1`, and the five `PVC03V_SKIP_*` bring-up switches (set by
-  the driver). `PVC03V_LCD_VD_SHIM=0` disables the VD shim;
-  `PVC03V_OSD_SENTINEL=1` fills the planes with 0xA5/0x5A for observation.
+### Still open / next work
+1. **Investigate post-ENTER screen transition (DMP pass #5 -> Time Zone / Shooting UI / Menus)**:
+   - In the last run (cancelled mid-way to prepare handoff), pressing `enter` triggered
+     DMP pass #5 which cleared the "请设置时区" dialog (`output/qemu/ui_after_enter.png`),
+     but no pass #6 had appeared yet within 4s (and a narrow black vertical strip remained
+     at the right edge `x~830..940`).
+   - Check: (a) what pass #5's `cmd1`/`cmd2` drew (and why a narrow opaque-black vertical
+     band appeared in partial clears like pass #5 and earlier `dmp19` — likely a `cmd2`
+     clear/fill/scissor/blend edge case, e.g. `0x0184` paint mode or `0x0083`/`0x00a4`
+     strip height or `0x01a0` clear-mode register!), and (b) what `TCB#284` / UI tasks
+     are doing right after pass #5 (whether Time Zone / Clock Set / Shooting UI renders
+     after a few more seconds or waits on another event/RTC/EEPROM flag, or if `0x001c`
+     surface-clear / `0x0c18` BitBLT is used on the next screen).
+2. **Verify full interactive menu & playback navigation**:
+   - Advance past Time Zone / Clock Set into the live shooting UI, open the main MENU
+     (`enter`), navigate with `up`/`down`/`left`/`right`, test `esc` (`Q_MENU`), `d`
+     (`DISPLAY`), `p` (`PLAY`), `back` (`DELETE/BACK`).
+   - Note: button poller `0x06544974` runs at ~4 polls/sec in TCG wall time, and
+     debounced buttons (`right`, `disp`, `play`, `afae`, `movie`) require 3 consecutive
+     polls (~1.0–1.5 s wall-clock `--hold` in `qemu/keys.py`). Consider documenting this
+     or adjusting `qemu/keys.py` default `--hold` if helpful.
+3. **`PVC03V_OSD_SELFTEST=1` regression: DONE (2026-11-26)** — Plane A is byte-identical to
+   `output/qemu/osd_final_planeA.bin` (first 2,949,120 B), stderr 0, rc 0. Note: the DMP color
+   buffer `0x8DA0A800` (1024x768x4 = 3 MiB) physically overlaps Plane A `0x8DC00000`, so the
+   model skips DMP command-list execution while the self-test is enabled. `tools/s5_qemu_run.py`
+   screendump now writes a real PNG (PPM + Pillow) and checks `"error" not in r`.
+   `--pmem` spec is `ADDR:SIZE:name` (saved as `/tmp/<tag>_<name>`).
+4. **Local `git commit`** once normal UI + menu navigation + `PVC03V_OSD_SELFTEST=1`
+   regression are all verified. Currently uncommitted tracked changes:
+   - `qemu/pvc03v.c` (mirrored identically to `tools_re/qemu-8.2.2/hw/arm/pvc03v.c`)
+   - `qemu/keys.py` (added `back`/`del`/`evf` aliases)
+   - `HANDOFF.md`, `notes/QEMU.md`
+
+## Key hardware facts & addresses (newly verified, do not re-derive)
+
+### DMP SMAPH-H OpenVG GPU (`0x7C168000`, size `0x3000`)
+- IRQs: `INTID 256` (SPI 224) render done (`0x10D0`/`0x10E0`/`0x20F0` bit 0 -> `reg[0x34]=0x80000000`, ack `0x1020=0`), `INTID 257` (SPI 225) surf clear (`0x1C` -> `0x40000000`), `INTID 258` (SPI 226) 2D BitBLT (`0xC18` -> `0x04000000`).
+- Command-list regs: `0x10D4` = cmd1 PA, `0x10DC` = cmd1 len (**8-byte units**), `0x10E4` = cmd2 PA, `0x10EC` = cmd2 len (**8-byte units**).
+- `cmd1` opcodes (zero unknowns across all 4 boot passes):
+  - `0x400<mask4><reg16>, val32` (8 B): register write with 4-bit byte-enable mask.
+  - `0x28` (12 B): MOVE_TO `(f32 x, f32 y)`.
+  - `0x29` (12 B): LINE_TO `(f32 x, f32 y)` (open vertical edge pairs for rects; centerline in stroke mode).
+  - `0x30` (20 B): QUAD_TO `(cx, cy, x, y)`.
+  - `0x33` (36 B): 4-point CUBIC `(x0,y0, x1,y1, x2,y2, x3,y3)` (round joins in stroke mode).
+  - `0x2a`/`0x2b`/`0x2c` (12 B each): stroke tangent/close/miter metadata.
+  - Key `cmd1` regs: `0x0040..0x0048` column-major 3x3 `f24` (`s1e7m16`, bias 63: `0x3f0000=1.0`), `0x0060` (`bit 1`=4xAA, `bit 8`=1 fill / 0 stroke), `0x0069` screen-space stroke half-width (`f24`), `0x007c=1` trigger, `0x0083` strip dims `(h_sub << 16) | w_sub`, `0x0084` signed Y shift, `0x0085` sync token.
+- `cmd2` regs: `0x00a4` strip Y, `0x00a5` (`bit 8`=0 even-odd / 1 non-zero), `0x00a6` sync wait, `0x00c0`/`0x00c1` scissor `(max<<16)|min`, `0x0100` scissor enable (`bit 0`), `0x0103..0x010b` gradient matrix (`f24`), `0x010c..0x0114` row-major texture UV matrix (`f24`), `0x0115` blend (`bit 0`=1 SRC_OVER / 0 SRC), `0x0152` `(tex_stride<<16)|h`, `0x0155` tex PA, `0x0158` `(tex_w<<16)|tex_h`, `0x016b`/`0x016c` 256-entry gradient LUT, `0x0184` paint mode (`8`=solid, `2`=texture, `0`=gradient), `0x0185` solid ARGB, `0x01a3` `(fb_h<<16)|fb_w` (`0x03000400` = 1024x768), `0x01a4` color buffer PA (`0x0da0a800` -> DDR `0x8da0a800`), `0x01a6=1` kick.
+- Active LCD viewport inside 1024x768 OpenVG buffer: `x=0..960, y=128..768` (OpenVG Y=0 bottom; Y-flipped = top-left `960x640`).
+
+### Hardware input, ADC, GPIO & Key Event Pipeline
+- **ADC blocks** (`0x0659ED98`, channel table `0x070C87A4`):
+  - Block 0 `0x7F030000` (ch 0..11, `+0x14..+0x40`): ch 1 (`+0x18`) = Mode Dial (`0x065439EA`, valid detents: `0`->3, `156`->4, `317`->7, `490`->0; `1023` is invalid -> "模式旋钮不在正确位置"); ch 5 (`+0x28`) = AF Joystick ladder (idle `1023`).
+  - Block 1 `0x7F031000` (ch 20..26, `+0x14..+0x2C`): ch 1 (`+0x18`) = AF_AE_LOCK (`300`, idle `1023`); ch 4 (`+0x24`) = Drive/shutter dial (`0` valid); ch 6 (`+0x2C`) = DISPLAY (`850`) / PLAY (`0`) / idle (`512`).
+  - Block 2 `0x7F032000` (ch 27..30, `+0x14..+0x20`): ch 0 (`+0x14`) = Rear D-pad ladder (`0`=DOWN, `387`=LEFT, `602`=UP, idle `1023`); ch 3 (`+0x20`) = battery (`1023`).
+- **Exact hardware GPIO -> raw -> cooked key map** (table `0x08AA89E4` at `program.bin` `0xE4939C`; official name table `0x06F10040..0x06F10250`):
+  - `0x7F081000` bit 4 active-low: Power Lever (`0`=ON, `1`=OFF).
+  - `0x7F080050` bit 4 active-low: raw `0x00400` -> cooked `0x00020` **`KEY_CENTER` (`MENU/SET`)**.
+  - `0x7F08106C` bit 4 active-low: raw `0x00800` -> cooked `0x04000` **`KEY_Q_MENU`**.
+  - `0x7F082814` bit 4 active-low: raw `0x08000` -> cooked `0x00010` **`KEY_RIGHT`**.
+  - `0x7F08103C` bit 4 **active-high**: raw `0x00001` -> cooked `0x00100` **`KEY_DELETE` (BACK)**.
+  - `0x7F081038` bit 4 active-low: raw `0x00002` -> cooked `0x00200` **`KEY_SHUTTER_HALF`**.
+  - `0x7F080420` bit 4 active-low: raw `0x02000` -> cooked `0x00400` **`KEY_MOVIE`**.
+  - `0x7F08101C` / `0x7F081018` / `0x7F082C3C` / `0x7F08104C`: active-low pull-ups (ISO / Fn5 / Fn1 / sw4c).
+  - Sub-MCU SPI RAM cache `0x08AA0976`: idle `0xFFFF` (bit 8 = active-low lock/hold switch; bit 12 active-low -> raw `0x40` -> `KEY_SHUTTER_FULL`; bit 13 -> `KEY_WB`).
+- **Key event pipeline**: `0x06544f76` -> `0x06544974` (`buf0` @ `0x08E20F74`) -> `0x06543fc8` (`buf1` @ `+0x58`, `buf2` @ `+0xB0`) -> `0x06543cfe` (allocates Pool 11, sends cmd `0x0011F001` to `dtq 0x115` `*0x06F49C64`) -> `TCB#284` (`uiTSK285`, `0x06475dd5`) -> `0x06475886` -> `0x06642d22` (frees Pool 11, dispatches to UI).
+- **Resource staging -> UI wake chain**: `TCB#253` (`0x0654908f` -> `0x06548f6a`) waits on `*0x06F498B4` bits 0..4 (`0x1F`) to load NAND banks 0..4 (`0x07267000..0x07C00000`), then raises `*0x06F498B8 = 0x7FFFFFFF`, which wakes `TCB#284` at `0x066c14b2`. Never pre-arm `*0x06F498B8` directly (causes UDEF at `0x07b94de4` in C++ ctors `0x063b007c` before bank 4 is loaded); always trigger `*0x06F498B4 = 0x1F`.
+
+## Build & run commands
+- Sync & build:
+  `cp /work/qemu/pvc03v.c /work/tools_re/qemu-8.2.2/hw/arm/pvc03v.c && cd /work/tools_re/qemu-build && ninja qemu-system-arm`
+- Normal UI boot (with DMP trace):
+  `tools/s5_qemu_run.py --tag ui --seconds 65 --env PVC03V_DMP_TRACE=1`
+- Live interactive session (QMP for `./qemu/screen.py` & `./qemu/keys.py`):
+  Use `-M pvc03v -smp 4 -kernel output/decrypted/loader1.bin -device loader,file=output/decrypted/program.bin,addr=0x86280000 -display none -serial file:/tmp/s5.uart -monitor none -qmp unix:/tmp/pvc03v.qmp,server,nowait` with `BASE_ENV` from `tools/s5_qemu_run.py`.
+  Note: QEMU's single QMP socket accepts one client at a time; hold keys for `--hold 1500`..`2000` ms so debounced keys cross 3 polls at ~4 polls/sec.
+- Factory OSD self-test regression:
+  `tools/s5_qemu_run.py --tag final --seconds 45 --env PVC03V_OSD_SELFTEST=1`
 
 ## Constraints
-- Never modify `official_firmware/` or `output/decrypted/`; changes go into the
-  emulator model (`qemu/pvc03v.c` + live copy). Generated flash copies may carry
-  clearly marked bring-up shims only.
-- Camera work is read-only; no flash writes. One camera; recovery is battery pull.
-- Commit locally only, never push; no large binaries in git (`output/` ignored).
-
-## Next steps
-1. OSD milestone (official firmware drawing non-empty graphics into plane A) is
-   met by the factory self-test. If the camera's normal UI is required instead,
-   continue below.
-2. Find the normal UI's screen-composition trigger: the UI banks hold a data table
-   (resource L=59) with the plane bases; trace its consumers to the render code and
-   the event/message that starts composition.
-3. Model the display engine or the VD/engine interrupt (status register + periodic
-   IRQ) so the UI's programmed lists execute; alternatively implement a minimal
-   executor for the two known command lists.
-4. Model the sub-MCU mailbox enough to inject key events (or call the system event
-   handler `0x8647994C` with the right id/param) so the UI can be driven.
-5. Compare against the real camera when it is back in service mode: read
-   `0x8DC00000`, `0x8DF00000`, `0x8E0CA800`, `0x7C1690D0` to see what the real UI
-   uses (a first attempt failed: `04da:2370` was not present).
-
-## Durable learnings
-- Emulated DMA into guest RAM needs D-cache invalidation on the destination plus a
-  short completion delay; the read primitive can return before the DMA lands.
-- Do not reset USB while the target CPU is in a long read; it can trigger a camera
-  watchdog. Wait, then do one read.
-- RAM payloads are lost on target reset; re-enter service mode and re-push.
-- QEMU HMP `cpu N` over QMP does not switch CPUs; use GDB for per-core state.
-- `pmemsave` across the per-core GIC proxy windows (`0x70002000+i*0x8000`)
-  segfaults QEMU; avoid those windows.
-- objdump on a raw binary prints halfword encodings; real VA = file offset +
-  `0x06280000` for `program.bin`, Thumb pointers have bit0 set.
+- Never modify `official_firmware/` or `output/decrypted/`.
+- Keep `qemu/pvc03v.c` and `tools_re/qemu-8.2.2/hw/arm/pvc03v.c` byte-for-byte identical.
+- Camera-side work is RAM-resident and read-only; never write flash; battery-pull recovery.
+- Commit locally only; never `git push`; no large binaries in git (`output/` and `tools_re/` are gitignored).
+- Use neutral embedded/emulator engineering terminology.

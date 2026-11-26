@@ -376,6 +376,50 @@ SPI 中断源，idle 核不会被定时器唤醒。
 4. 相机回到服务模式后读取真实 `0x8DC00000` / `0x8DF00000` / `0x8E0CA800` /
    `0x7C1690D0`，确认真机 UI 使用哪些缓冲。
 
+## 7.2 2026-11-26：正常官方 UI 渲染（DMP SMAPH-H）与硬件按键链路打通
+
+1. **底层阻塞定位与硬件建模补齐（`qemu/pvc03v.c`）**：
+   - **完整 2 GiB DDR 映射**（表 `0x06FF11B0`）：将 `PVC03V_RAM_SIZE` 从 512 MiB
+     扩至 2 GiB（Bank 0 `0x80000000..0xBFFFFFFF` + 低别名 `0x00000000..0x3FFFFFFF`，
+     Bank 1 `0xC0000000..0xFFFFFFFF` + 别名 `0x40000000..0x6FFFFFFF`），NAND 后端移至
+     `0x100000000ULL`，消除 REC 模式 16 MiB YUV 池分配触发的 Data Abort（`0x06735ce2`）。
+   - **26 路 SP804 定时器精确 IRQ 映射**（表 `0x06FF2A50` + `0x06FF1240`）：原 13 块
+     步长 1 连线导致 `ch >= 1` 中断号错位（传感器上电序列器 `ch=6` 需 INTID 42）。改用
+     26 个 `TYPE_SP804` 实例并各自别名 0x20 窗口，传感器上电（`0x08AA7F18`）原生完成。
+   - **AVIO VD（INTID 230/232）与 Sensor/IPU SOF/EOF VD（INTID 192/193）**：
+     16 ms 交替半帧脉冲（~31 Hz 满帧），驱动 `0x065b9c3a` / `0x065b9e1a` 帧回调链。
+   - **电源拨杆默认 ON 与 Core-3/资源段启动握手**：`0x7F081000` 默认 bit 4 清零（开机，
+     `PVC03V_POWER_OFF=1` 可关）；`PVC03V_SKIP_SVC_WAIT=1` 覆盖 4 处 `0x810c`/`0x810e`
+     远端 RPC 等待；`PVC03V_LINUX_HS_STUB`（默认开）将 Core-3 IPC 环报告为离线、预置
+     `*0x06F498F0=0x3F`，并预置资源装载触发标志 `*0x06F498B4=0x1F`，使 `TCB#253`
+     （`0x06548f6a`）从 `flash_full.bin` 原生装载 5 个资源段后自然置位 `*0x06F498B8=0x7FFFFFFF`
+     唤醒主事件循环 `TCB#284`（`uiTSK285`）。
+2. **DMP SMAPH-H OpenVG GPU 建模与实机 UI 渲染**：
+   - `0x7C168000`（大小 `0x3000`，GIC INTID 256/257/258，`PVC03V_DMP_GPU=0` 可关，
+     `PVC03V_DMP_TRACE=1` 可跟踪）：实现 `cmd1`（几何，`0x40`/`0x28`/`0x29`/`0x30`/`0x33`/
+     `0x2a..0x2c`，24-bit 浮点矩阵 `s1e7m16`）与 `cmd2`（着色/合成，纯色 `0x0184=8`、
+     纹理 `0x0184=2`、线性渐变 `0x0184=0`、裁剪框 `0x0100`/`0x00c0`/`0x00c1`、
+     SRC/SRC_OVER 混合、填充与描边胶囊展开）的同步触发执行器，直接写入颜色缓冲
+     `0x8DA0A800`（1024×768，有效视口为 OpenVG `x=0..960, y=128..768`，Y 翻转后 960×640）。
+   - `pvc03v_osd_refresh` 在 `s->dmp_fb_active` 置位且未运行工厂自检时自动切换扫描输出
+     960×640 DMP 帧缓冲，同时保持 `PVC03V_OSD_SELFTEST=1` 的 Plane A 扫描兼容。
+   - **实机验证截图**：`output/qemu/ui_normal_boot.png` 清晰渲染官方中文首次开机界面
+     “请设置时区”弹窗及右下角圆角纹理底图“设置”按钮（4 个 OpenVG 渲染 Pass）。
+3. **硬件 ADC 与 GPIO 按键矩阵建模（`PVC03V_HW_INPUT`，默认开）**：
+   - 从固件 `0x08AA89E4`（文件偏移 `0xE4939C`）与 `0x06F10040..0x06F10250` 提取完整
+     23 项原始位到逻辑键码映射表，建模 3 组 ADC（`0x7F030000`/`1000`/`2000`，模式旋钮
+     Block 0 ch1 置有效档位 0、按键梯形电阻通道默认 1023/512）、10 个 GPIO 按键焊盘
+     （`0x7F080050` 为 `KEY_CENTER`/`MENU-SET`，`0x7F08106C` 为 `KEY_Q_MENU`，
+     `0x7F082814` 为 `KEY_RIGHT`，`0x7F08103C` 高有效为 `KEY_DELETE` 等）以及子 MCU SPI
+     空闲态 `0x08AA0976=0xFFFF`。
+   - **实机交互验证**：通过 QMP 发送 `enter`（`KEY_CENTER`）成功经 `0x06544974 → 0x06543cfe
+     → dtq 0x115 → TCB#284 → 0x06642d22` 消费并释放 Pool 11，触发第 5 次 DMP 渲染清除
+     “请设置时区”弹窗（`output/qemu/ui_after_enter.png`）；`right` 键亦正常投递。
+   - **待续问题**：(a) 跟踪第 5 次渲染后进入时区/拍摄主界面及菜单的下一步转换（检查是否存在
+     局部清屏黑条及是否需实现 `0x001c`/`0x0c18` 或额外事件）；(b) 复测
+     `PVC03V_OSD_SELFTEST=1` 回归并修复 `tools/s5_qemu_run.py` 截图格式/返回值判断；
+     (c) 全部验收通过后本地提交。
+
 ## 8. 相关文件
 
 | 路径 | 内容 |

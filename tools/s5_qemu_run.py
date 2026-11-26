@@ -111,8 +111,17 @@ def main():
         s, f, command = qmp_connect(qmp)
         time.sleep(max(0.0, args.seconds - 3.0))
         if not args.no_screendump:
-            r = command({"execute": "screendump", "arguments": {"filename": png}})
-            result["screendump"] = r.get("return") is None
+            ppm = png + ".ppm"
+            r = command({"execute": "screendump",
+                         "arguments": {"filename": ppm, "format": "ppm"}})
+            result["screendump"] = "error" not in r
+            time.sleep(0.2)
+            try:
+                from PIL import Image
+                Image.open(ppm).save(png)
+                os.unlink(ppm)
+            except Exception as e:
+                result["screendump_convert"] = repr(e)
         for spec in args.pmem:
             addr_s, size_s, out = spec.split(":", 2)
             addr = int(addr_s, 0)
