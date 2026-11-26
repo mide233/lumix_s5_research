@@ -18,6 +18,7 @@
 ## 2. 当前状态（一句话）
 
 - **QEMU `pvc03v` 全链交互达标（2026-11-27）**：官方 `loader1 → loader2 → image3 → program` 与 567 个真实资源块零异常运行；DMP SMAPH-H OpenVG GPU（含 `0x31` 三次贝塞尔、硬件裁剪/混合、`irq surf` 清屏）+ 主电池 ADC ch 11 (`0x380`) + 完整硬件按键矩阵全部打通，实测通过首次开机向导、世界地图时区、时钟设置、实时取景 HUD、全分类主菜单、版本显示（`Ver.2.9`）与回放模式；正常开机与工厂 OSD 自检回归全部通过。
+- **QEMU 真机级能力扩展（进行中，2026-11-27）**：分支 `qemu-fidelity`；M1a NAND 可写/擦除/冷进程持久化已通过 `tools/nand_selftest.py`，继续 SDHCI 虚拟卡、官方更新闭环、服务 USB、完整输入/音频/电源与无 loader 冷启动；计划与验收见 [`notes/QEMU_FIDELITY_ROADMAP.md`](QEMU_FIDELITY_ROADMAP.md)。
 - **固件解密与逆向主干收官**：V2.90 5 轮 AES-128-CBC 密钥已恢复（槽 `0x88AB4E88`），全 48 分区明文已落地 `output/decrypted/`（47/47 SHA 复验），14 模块重建源码树已入库 `src/`。
 - **真机侧载（相机健康、2.90、零 flash 写入）**：SD 侧载改为 **exFAT-only**（`notes/RE_EXFAT.md`，`output/exfat_load.bin` 已离线通过 Unicorn 7 用例），待真机 exFAT 卡实测闭环；`psm` 已重定性为 238 类型遥控 API（待联网实测）。
 
@@ -34,6 +35,7 @@
 | `tools/README.md` | `tools/` 脚本用途与风险分级（QEMU / 离线 / 只读 USB / 易失 RAM） |
 | `src/README.md` | 14 模块固件重建源码树导航（`boot`/`updater`/`sound`/`storage`/`koutei`/`input`/`psm`/`upnp`/`transfer`/`sysutil`/`platform`/`coproc`/`system`/`map`） |
 | `notes/QEMU.md` | QEMU `pvc03v` 完整技术参考（2 GiB 内存图、26 SP804、VD IRQ、DMP GPU、按键矩阵、回归与调试） |
+| `notes/QEMU_FIDELITY_ROADMAP.md` | **QEMU 真机级能力扩展计划与进度**（NAND 写入/持久化、SDHCI、官方更新闭环、服务 USB、输入/音频/电源、冷启动；含 M1-M5 验收口径） |
 | `notes/CUSTOM_FW_AND_SD_EXPLORATION.md` | **V2.9→2.7 定制固件（“我要玩原神”）与零注入 SD 侧载双主题探索记录**（含 QEMU 实拍验收、48 分区 SD 审计终判、单机安全分阶段刷写与回滚方案） |
 | `notes/VERIFIED_FACTS.md` | **真机已验证事实总账**（冲突时以此为准） |
 | `notes/PROJECT_GOAL_AND_PLAN.md` | 相机 SD 侧载顶层目标、路线对比与阶段状态 |
