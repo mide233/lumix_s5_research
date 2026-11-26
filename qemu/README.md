@@ -122,7 +122,11 @@ the Live Shooting HUD; `enter` opens the Main Menu (navigable with `up`/`down`/
 `PVC03V_LINUX_HS_STUB` (default ON) reports the Core-3 IPC ring offline,
 pre-arms `*0x06F498F0=0x3F` and triggers the five NAND resource waves via
 `*0x06F498B4=0x1F`. `PVC03V_SKIP_SVC_WAIT=1` covers four remote-RPC waits.
-`PVC03V_POWER_OFF=1` turns the power lever off. `PVC03V_OSD_SENTINEL=1` fills
+`PVC03V_POWER_OFF=1` turns the power lever off. At runtime the same lever is
+`pvc03v.ctl` flags bit1; setting it makes the official firmware power down to
+a black screen while QEMU stays alive, so a later process start models a cold
+power-on. Sleep/wake is QMP `stop`/`cont`; `tools/power_selftest.py` covers both.
+`PVC03V_OSD_SENTINEL=1` fills
 the OSD planes with 0xA5/0x5A as an observation aid.
 
 `PVC03V_SDHCI=1` enables the three standard SDHCI controllers at

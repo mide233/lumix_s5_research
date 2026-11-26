@@ -38,7 +38,7 @@
 | **M2** | QEMU 服务 USB / 调试传输 | ✅ 完成 | `PVC03V_SVC` + chardev 承载 0x5C/0x9B/0x9C；`s5_status.py`/`s5_load_program.py` 经 `S5_SVC_BACKEND=qemu` 原样可通；`tools/s5_svc_selftest.py` PASS |
 | **M3a** | 完整输入矩阵/拨盘/快门/卡门/电池 | ✅ 完成 | `tools/input_selftest.py`：时区/时钟/弹窗/主菜单导航；新增 ISO/Fn1/Fn5/摇杆键位；模式/驱动拨盘、电池、AUX、卡门、电源杆 ADC/GPIO 全部可读写 |
 | **M3b** | 音频捕获 | ✅ 完成 | `tools/audio_selftest.py`：官方 UI 音效队列消息（{id=1,variant=1}）→ 队列 #17 → 消费线程 → 声音表 → AVIO/DMA，捕获 44.1 kHz 单声道 s16le WAV（14,464 帧，非零样本 4,957）；PCM 音频覆盖层与基线保护通过。首次开机向导本身不产生提示音，故测试注入 UI 事件同款队列消息 |
-| **M3c** | 电源/休眠/掉电 | ⏳ 待开始 | 关机、休眠、唤醒；写入中掉电后不产生“假成功” |
+| **M3c** | 电源/休眠/掉电 | ✅ 完成 | `tools/power_selftest.py`：QMP stop/cont 休眠/唤醒（帧缓冲与 UART 冻结、服务仍可读、唤醒后按键继续）；虚拟电源杆 bit1 触发固件关机（960×640 黑屏、QEMU 保持存活）；新进程冷上电回到向导；`--nand` 复跑写入中 SIGKILL 掉电测试，断言不落盘、无假成功 |
 | **M4** | 无 `-device loader` 的冷启动 | ⏳ 待开始 | 仅靠 NAND 启动到 UI；更新/回滚后仍可启动 |
 | **M5** | Live View 帧注入与 Linux/Core-3 | ⏳ 待开始 | 测试图进入取景；Linux 启动与 IPC（非 M1-M4 阻塞项） |
 
@@ -150,6 +150,9 @@ python3 tools/input_selftest.py
 
 # 音频队列/声音表/AVIO PCM 捕获（M3b）
 python3 tools/audio_selftest.py
+
+# 休眠/唤醒、关机/上电与写入中掉电（M3c）
+python3 tools/power_selftest.py --nand
 ```
 
 新增测试脚本统一放在 `tools/`，命名 `s5_qemu_*.py`，输出 JSON 到 `output/qemu/` 或 `/tmp`，并在本文档登记。
@@ -323,6 +326,32 @@ python3 tools/s5_qemu_run.py --tag m3b --seconds 35 \
 已知限制：首次开机向导默认无按键提示音；真实 UI 按键/触摸触发点尚未在
 QEMU 中产生音频请求。音频捕获链路本身已由官方队列消息打通，后续接入触摸
 或完成向导进入拍摄态后可直接复用。
+
+### 2026-11-27 — M3c 完成（电源/休眠/掉电）
+
+复用既有虚拟电源杆与 QMP，补齐电源生命周期验收，不修改客户机固件：
+
+- **休眠/唤醒**：QMP `stop` 暂停全部 vCPU，QMP `cont` 恢复。休眠期间帧缓冲
+  保持不变（960×640/20 色），UART 字节数冻结，服务协议仍可读 `pvc03v.ctl`；
+  唤醒后按键继续导航（MENU/SET 打开 172 色时区图），证明客户机状态与输入
+  队列未被破坏。
+- **关机**：服务协议写 `pvc03v.ctl` flags bit1（`0x7F03E010=2`），固件电源杆
+  读到 OFF 后完成自身 power-down，画面变为 960×640 单色黑屏；QEMU 进程保持
+  存活，等价于“相机已关机但仍可重新上电”，而不是 host 强杀。
+- **上电**：关闭旧进程后在相同 NAND 基线上启动新 QEMU 进程，重新走官方
+  `loader1 → loader2 → image3 → program` 到首次开机向导，证明冷上电可用。
+- **写入中掉电**：`tools/nand_selftest.py` 的 power-loss 用例在 NAND 写入流程
+  中被 SIGKILL，验证保存文件不存在、基线与结果标记均未出现“假成功”；
+  `tools/power_selftest.py --nand` 自动复跑并检查 `rc=0`。
+- 验收 **PASS**：休眠/唤醒、关机黑屏、进程存活、冷上电、NAND 掉电、基线
+  SHA256 不变全部通过。
+
+测试命令：
+
+```bash
+python3 tools/power_selftest.py          # 休眠/唤醒 + 关机/上电
+python3 tools/power_selftest.py --nand   # 追加写入中掉电测试
+```
 
 ---
 
