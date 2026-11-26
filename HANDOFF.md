@@ -9,9 +9,39 @@ button input (with live view only as far as faithfully modeled). All camera-side
 work is read-only service-mode RAM diagnostics; official firmware binaries remain
 unmodified.
 
-**Status: GOAL ACHIEVED & ACCEPTED (2026-11-27).**
+**Status: baseline GOAL ACHIEVED & ACCEPTED (2026-11-27).**
 
-## Current state (verified 2026-11-27)
+## QEMU fidelity branch (2026-11-27)
+
+The local branch `qemu-fidelity` extends the accepted baseline from a
+UI-only emulator toward a development-grade S5 test rig. All work below is
+in QEMU / host tools; `official_firmware/`, `output/decrypted/`, and
+`output/qemu/flash_full.bin` remain untouched. Baseline flash SHA256:
+`64a4b904bfe5fc4996d5d9e8b17c085e3f83d15d1d88fd360ea3cf8932892b0b`.
+
+| Milestone | Status | Evidence / limitation |
+|---|---|---|
+| M1a NAND write, erase, persistence | ✅ | `python3 tools/nand_selftest.py`; opt-in `PVC03V_FLASH_ALLOW_WRITE=1`, `PVC03V_FLASH_SAVE=...` |
+| M1b bad block, ECC, power loss | ✅ | same suite plus `PVC03V_NAND_ECC=1`; clean-exit save only |
+| M1c SDHCI + virtual FAT32 card | ⚠️ hardware PASS | `python3 tools/sdhci_selftest.py`; firmware RTOS SD service never initializes, so firmware FAT mount is still blocked |
+| M1d official updater execution | ⚠️ partial | 45-entry UPD runs, returns 0, writes 44,544 pages; official output is not yet bootable because the updater's logical-block/bad-block remapping and slot activation are not modeled |
+| M2 service transport | ✅ | `python3 tools/s5_svc_selftest.py`; chardev bridge speaks the camera's 16/1030-byte protocol |
+| M3a full input + control panel | ✅ | `python3 tools/input_selftest.py`; ISO/Fn1/Fn5/joystick keys, mode/drive dials, battery, card door, power lever |
+| M3b audio capture | ✅ | `python3 tools/audio_selftest.py`; official sound queue → WAV (44.1 kHz mono s16le); UI-originated beep not observed by default |
+| M3c power / sleep / wake | ✅ | `python3 tools/power_selftest.py --nand`; QMP stop/cont wake, firmware power-off, cold power-on |
+| M4a no-loader baseline boot | ✅ | `python3 tools/nand_boot_selftest.py`; boot-ROM-assist `PVC03V_NAND_BOOT=1` loads program from NAND page 256, real image3 probe scan |
+| M4b custom flash cold boot | ✅ | `python3 tools/custom_boot_selftest.py`; self-built V2.7 image boots from NAND, version readback `0x0270`; official-updater output still blocked by M1d |
+| M5a Live View test pattern | ✅ | `python3 tools/liveview_selftest.py`; SMPTE bars + grayscale ramp under HUD |
+| M5b real sensor/IPU + Core-3 Linux | ⏳ not started | requires sensor frame/IPU/JPEG model and Linux boot integration |
+
+Main new QEMU switches: `PVC03V_NAND_BOOT`, `PVC03V_FLASH_ALLOW_WRITE`,
+`PVC03V_FLASH_SAVE`, `PVC03V_NAND_ECC`, `PVC03V_SDHCI`, `PVC03V_SVC`,
+`PVC03V_AUDIO_CAPTURE`, `PVC03V_LIVEVIEW_TEST_PATTERN`.
+All are opt-in except the existing baseline shims; defaults preserve the
+accepted UI behavior. `qemu/pvc03v.c` must stay byte-identical to
+`tools_re/qemu-8.2.2/hw/arm/pvc03v.c`.
+
+## Current baseline state (verified 2026-11-27)
 
 ### Working & verified
 1. **Full boot & 2 GiB DDR map (`qemu/pvc03v.c`, synced to `tools_re/qemu-8.2.2/hw/arm/pvc03v.c`, clean build)**:
