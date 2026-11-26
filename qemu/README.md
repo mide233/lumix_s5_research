@@ -134,6 +134,13 @@ the OSD planes with 0xA5/0x5A as an observation aid.
 S5_QEMU_SVC=/tmp/pvc03v-svc.sock python3 tools/s5_status.py`. See
 `notes/QEMU_FIDELITY_ROADMAP.md` for the full M1/M2 acceptance record.
 
+`pvc03v.ctl` at `0x7F03E000` exposes the mode dial (`+0x00`), drive dial
+(`+0x04`), battery ADC (`+0x08`), AUX ADC (`+0x0C`) and control flags
+(`+0x10`, bit0 card door, bit1 power off). Initial values come from
+`PVC03V_MODE_DIAL`, `PVC03V_DRIVE_DIAL`, `PVC03V_BATTERY_ADC`,
+`PVC03V_AUX_ADC`, and `PVC03V_CARD_DOOR_OPEN`; the service protocol can update
+them at runtime. `tools/input_selftest.py` exercises the full path.
+
 Never pre-arm `*0x06F498B8` directly: it can wake the UI before bank 4 is
 loaded and fault in the C++ constructors.
 

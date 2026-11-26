@@ -36,7 +36,7 @@
 | **M1c** | SDHCI + 虚拟 SD 卡 | ⚠️ 部分完成 | 裸机 SDHCI 自检全通过（CMD0/8/55/41/2/3/7/16/17、MBR `0xaa55`）；基线启动不受影响。固件正常启动不访问控制器，FAT32 挂载/读取 `.upd` 被未建模的 RTOS media/SD 服务阻塞 |
 | **M1d** | 官方更新闭环 | ⚠️ 部分完成 | `s5_upd_main` 已能跑完并返回 0，45 项完整写入；但更新后镜像仍不能启动到 UI（见进度日志），冷启动/激活映射与 M4 相邻 |
 | **M2** | QEMU 服务 USB / 调试传输 | ✅ 完成 | `PVC03V_SVC` + chardev 承载 0x5C/0x9B/0x9C；`s5_status.py`/`s5_load_program.py` 经 `S5_SVC_BACKEND=qemu` 原样可通；`tools/s5_svc_selftest.py` PASS |
-| **M3a** | 完整输入矩阵/拨盘/快门/卡门/电池 | ⏳ 待开始 | 23 键逐键事件；半按/全按；模式/驱动拨盘；卡门状态 |
+| **M3a** | 完整输入矩阵/拨盘/快门/卡门/电池 | ✅ 完成 | `tools/input_selftest.py`：时区/时钟/弹窗/主菜单导航；新增 ISO/Fn1/Fn5/摇杆键位；模式/驱动拨盘、电池、AUX、卡门、电源杆 ADC/GPIO 全部可读写 |
 | **M3b** | 音频捕获 | ⏳ 待开始 | 声音表触发后可导出 WAV；至少 UI 提示音 |
 | **M3c** | 电源/休眠/掉电 | ⏳ 待开始 | 关机、休眠、唤醒；写入中掉电后不产生“假成功” |
 | **M4** | 无 `-device loader` 的冷启动 | ⏳ 待开始 | 仅靠 NAND 启动到 UI；更新/回滚后仍可启动 |
@@ -136,8 +136,17 @@ cmp qemu/pvc03v.c tools_re/qemu-8.2.2/hw/arm/pvc03v.c
 # 重建
 ./qemu/build_qemu.sh
 
-# NAND 写/擦/持久化自检（M1a）
+# NAND 写/擦/持久化自检（M1a/M1b）
 python3 tools/nand_selftest.py
+
+# SDHCI + 虚拟 FAT32 卡（M1c）
+python3 tools/sdhci_selftest.py
+
+# 服务协议 + 状态/加载工具（M2）
+python3 tools/s5_svc_selftest.py
+
+# 输入矩阵/拨盘/卡门/电池（M3a）
+python3 tools/input_selftest.py
 ```
 
 新增测试脚本统一放在 `tools/`，命名 `s5_qemu_*.py`，输出 JSON 到 `output/qemu/` 或 `/tmp`，并在本文档登记。
@@ -246,6 +255,29 @@ python3 tools/s5_svc_selftest.py
 python3 tools/s5_qemu_run.py --tag m2 --seconds 45 --svc /tmp/pvc03v-svc.sock
 # 终端 B
 S5_SVC_BACKEND=qemu S5_QEMU_SVC=/tmp/pvc03v-svc.sock python3 tools/s5_status.py
+```
+
+### 2026-11-27 — M3a 完成（完整输入与虚拟控制面板）
+
+在官方 UI 上完成真实导航，并补齐此前缺失的键位/拨盘/电源输入模型：
+
+- 键位：保留原有 MENU/SET、BACK、DISP、PLAY、MOVIE、快门半/全、AF/AE-LOCK、LCD/EVF；新增 ISO（`i`，bit 24）、Fn1（`f1`，bit 20）、Fn5（`f5`，bit 23）、摇杆四向（小键盘 `4/8/6/2`，bits 16..19）、小键盘 Enter 同 MENU/SET。
+- 虚拟控制面板 `pvc03v.ctl`，MMIO `0x7F03E000`：
+  - `+0x00` 模式拨盘，`+0x04` 驱动拨盘，`+0x08` 电池 ADC，`+0x0C` AUX ADC，`+0x10` flags（bit0 卡门、bit1 电源关闭）。
+  - 环境变量初值：`PVC03V_MODE_DIAL`、`PVC03V_DRIVE_DIAL`、`PVC03V_BATTERY_ADC`、`PVC03V_AUX_ADC`、`PVC03V_CARD_DOOR_OPEN`。
+  - 服务协议 `0x9C` 可在运行中改拨盘/电池/卡门/电源，ADC/GPIO 立即反映。
+- ADC 映射补齐：Block0 ch1 模式拨盘、Block1 ch4 驱动拨盘、Block0 ch5 摇杆、Block0 ch11 电池、Block2 ch3 AUX。摇杆梯形值暂按后 D-pad 的 0/184/387/602（未单独 RE 验证）。
+- 电源杆 GPIO `0x7F081000` bit4 现在同时受 `ctl_flags` bit1 与 `PVC03V_POWER_OFF` 控制。
+- `tools/input_selftest.py` 验收 **PASS**：boot wizard（20 色）→ 时区图（171 色）→ 时钟（29 色）→ 无卡弹窗（13 色）→ 主菜单（橙色选中项）；控制面板读写/ADC/电源 GPIO 全部通过；stderr 中 9 个键位 trace 全部出现；QEMU `rc=0`，基线 SHA256 不变。
+- 已知限制：运行中把模式拨盘切到视频档（156）会进入需要 sensor/IPU 的黑屏路径；这是未建模图像管线，不是输入回归。按键需在 UI ready 后发送并带重试。
+
+测试命令：
+
+```bash
+python3 tools/input_selftest.py
+# 手动导航
+python3 tools/s5_qemu_run.py --tag m3a --seconds 45 --svc /tmp/pvc03v-svc.sock
+# 另一终端按 qemu/keys.py 的别名发键（如 enter/back/i/f1/f5/joyleft）
 ```
 
 ---

@@ -12,6 +12,7 @@ All scripts are executable directly (`./tools/<script>`) or via `/opt/venv/bin/p
 | `sdhci_selftest.py` / `.S` | Bare-metal SDHCI + virtual-card acceptance (CMD0/8/55/41/2/3/7/16/17, sector-0 MBR signature). |
 | `s5svc_qemu.py` | QEMU chardev backend for the 16/1030-byte service protocol (`0x5C`/`0x9B`/`0x9C`), API-compatible with `s5svc_linux.Service`. |
 | `s5_svc_selftest.py` | End-to-end M2 acceptance: boots the official chain, runs `s5_status.py` and `s5_load_program.py` over the QEMU service socket, verifies baseline hash. |
+| `input_selftest.py` | M3a acceptance: navigates the official wizard → timezone → clock → popup → main menu, injects ISO/Fn1/Fn5/joystick keys, and verifies mode/drive dials, battery, AUX, card-door, and power lever through the service protocol. |
 | `run_gdb.sh` | Starts `pvc03v` halted at reset (`-S -gdb tcp::1234`) with the standard full-chain UI environment for `gdb-multiarch`. |
 | `parse_feed_all.py` | Decodes the real camera `L -> P` resource block map in `output/qemu/feed_all.bin`. |
 | `fnlookup.py` | Looks up VA/function entries in a local Ghidra decompilation `_index.csv` (if generated under `output/decompiled/program/`). |

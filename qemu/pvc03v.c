@@ -153,6 +153,20 @@
  * The bitmap uses the firmware's keyevent codes (LEFT=2, RIGHT=0x10,
  * UP=8, DOWN=1, CENTER=0x20, Q_MENU=0x4000, ...). */
 #define PVC03V_KEY_BASE        0x7F03F000ULL
+/* Debug-only virtual control panel (M3).  Guest firmware never touches
+ * this window; tests and host scripts use it to move the mode/drive
+ * dials, change battery voltage, open the card door, and assert the
+ * power lever.  Registers are little-endian 32-bit, but the service
+ * bridge's 0x9C halfword-write opcode can update them too. */
+#define PVC03V_CTL_BASE        0x7F03E000ULL
+#define PVC03V_CTL_SIZE        0x1000
+#define PVC03V_CTL_MODE        0x00
+#define PVC03V_CTL_DRIVE       0x04
+#define PVC03V_CTL_BATTERY     0x08
+#define PVC03V_CTL_AUX         0x0c
+#define PVC03V_CTL_FLAGS       0x10
+#define PVC03V_CTL_FLAG_CARD_DOOR  (1u << 0)
+#define PVC03V_CTL_FLAG_POWER_OFF  (1u << 1)
 #define PVC03V_SDHCI_BASE      0x7C300000ULL
 #define PVC03V_SVC_BUF_SIZE    2048
 #define PVC03V_DEMO_BASE       0x88000000ULL
@@ -358,6 +372,13 @@ typedef struct PVC03VState {
     uint32_t key_latch;
     uint32_t key_irq_enable;
     bool key_trace;      /* bring-up: PVC03V_KEY_TRACE input logging */
+    /* M3 virtual control panel: dials, battery, card door, power lever. */
+    MemoryRegion ctl;
+    uint32_t ctl_mode_dial;
+    uint32_t ctl_drive_dial;
+    uint32_t ctl_battery;
+    uint32_t ctl_aux;
+    uint32_t ctl_flags;
     QemuInputHandlerState *key_handler;
     QemuConsole *osd_con;
     QEMUTimer *osd_timer;
@@ -2497,12 +2518,16 @@ static uint64_t pvc03v_pwr_gpio_read(void *opaque, hwaddr offset,
 {
     PVC03VState *s = opaque;
     uint32_t v = s->pwr_gpio_reg;
+    bool off = (s->ctl_flags & PVC03V_CTL_FLAG_POWER_OFF) != 0;
 
-    if (!getenv("PVC03V_POWER_OFF") ||
-        strcmp(getenv("PVC03V_POWER_OFF"), "0") == 0) {
-        v &= ~0x10u;
-    } else {
+    if (getenv("PVC03V_POWER_OFF") &&
+        strcmp(getenv("PVC03V_POWER_OFF"), "0") != 0) {
+        off = true;
+    }
+    if (off) {
         v |= 0x10u;
+    } else {
+        v &= ~0x10u;
     }
     return (v >> ((offset & 3) * 8)) & ((1ull << (size * 8)) - 1);
 }
@@ -2555,9 +2580,22 @@ static uint64_t pvc03v_adc_read(void *opaque, hwaddr offset, unsigned size)
     }
     if (offset >= 0x14 && offset <= 0x40 && ((offset - 0x14) & 3) == 0) {
         unsigned ch = (offset - 0x14) >> 2;
-        v = 0; /* default 0 keeps mode dial (b0 ch1) & drive dial (b1 ch4) valid */
-        if (ctx->block == 0 && ch == 5) {
+        v = 0; /* mode dial (b0 ch1) and drive dial (b1 ch4) default to 0 */
+        if (ctx->block == 0 && ch == 1) {
+            v = s->ctl_mode_dial;
+        } else if (ctx->block == 1 && ch == 4) {
+            v = s->ctl_drive_dial;
+        } else if (ctx->block == 0 && ch == 5) {
             v = 0x3ffu; /* AF joystick ladder idle */
+            if (s->key_state & 0x00010000u) {        /* LEFT */
+                v = 0;
+            } else if (s->key_state & 0x00020000u) { /* UP */
+                v = 184;
+            } else if (s->key_state & 0x00040000u) { /* RIGHT */
+                v = 387;
+            } else if (s->key_state & 0x00080000u) { /* DOWN */
+                v = 602;
+            }
         } else if (ctx->block == 1 && ch == 1) {
             v = 0x3ffu; /* AF_AE_LOCK / Fn2 ladder idle */
             if (s->key_state & 0x00002000u) {        /* AF_AE_LOCK -> raw 0x4000 */
@@ -2582,9 +2620,9 @@ static uint64_t pvc03v_adc_read(void *opaque, hwaddr offset, unsigned size)
                 v = 602;
             }
         } else if (ctx->block == 0 && ch == 11) {
-            v = 0x380u; /* main battery voltage full (above 0x35e full threshold) */
+            v = s->ctl_battery; /* main battery voltage */
         } else if (ctx->block == 2 && ch == 3) {
-            v = 0x3ffu; /* auxiliary battery/temp monitor */
+            v = s->ctl_aux; /* auxiliary battery/temp monitor */
         }
     }
     return v;
@@ -2948,6 +2986,60 @@ static const MemoryRegionOps pvc03v_syscon_ops = {
 /* OSD scanout and virtual key controller                              */
 /* ------------------------------------------------------------------ */
 
+/*
+ * M3 virtual control panel.  This is an emulator-only debug surface, not
+ * a modelled SoC block.  It deliberately sits outside every firmware-
+ * accessed window so enabling it cannot perturb the official boot chain.
+ */
+static uint64_t pvc03v_ctl_read(void *opaque, hwaddr offset, unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint32_t v;
+
+    switch (offset & ~3u) {
+    case PVC03V_CTL_MODE:    v = s->ctl_mode_dial; break;
+    case PVC03V_CTL_DRIVE:   v = s->ctl_drive_dial; break;
+    case PVC03V_CTL_BATTERY: v = s->ctl_battery; break;
+    case PVC03V_CTL_AUX:     v = s->ctl_aux; break;
+    case PVC03V_CTL_FLAGS:   v = s->ctl_flags; break;
+    default:                 v = 0; break;
+    }
+    return (v >> ((offset & 3) * 8)) & ((1ull << (size * 8)) - 1);
+}
+
+static void pvc03v_ctl_write(void *opaque, hwaddr offset,
+                             uint64_t value, unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint32_t mask = (size == 4) ? 0xffffffffu : ((1u << (size * 8)) - 1);
+    unsigned shift = (offset & 3) * 8;
+    uint32_t *reg;
+
+    switch (offset & ~3u) {
+    case PVC03V_CTL_MODE:    reg = &s->ctl_mode_dial; break;
+    case PVC03V_CTL_DRIVE:   reg = &s->ctl_drive_dial; break;
+    case PVC03V_CTL_BATTERY: reg = &s->ctl_battery; break;
+    case PVC03V_CTL_AUX:     reg = &s->ctl_aux; break;
+    case PVC03V_CTL_FLAGS:   reg = &s->ctl_flags; break;
+    default:
+        return;
+    }
+    *reg = (*reg & ~(mask << shift)) | (((uint32_t)value & mask) << shift);
+    if ((offset & ~3u) == PVC03V_CTL_FLAGS) {
+        fprintf(stderr, "pvc03v.ctl: flags=0x%x (card_door=%d power_off=%d)\n",
+                s->ctl_flags,
+                !!(s->ctl_flags & PVC03V_CTL_FLAG_CARD_DOOR),
+                !!(s->ctl_flags & PVC03V_CTL_FLAG_POWER_OFF));
+    }
+}
+
+static const MemoryRegionOps pvc03v_ctl_ops = {
+    .read = pvc03v_ctl_read,
+    .write = pvc03v_ctl_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
 static uint32_t pvc03v_key_bit(QKeyCode q)
 {
     switch (q) {
@@ -2955,7 +3047,8 @@ static uint32_t pvc03v_key_bit(QKeyCode q)
     case Q_KEY_CODE_DOWN:    return 0x00000001; /* DOWN */
     case Q_KEY_CODE_LEFT:    return 0x00000002; /* LEFT */
     case Q_KEY_CODE_RIGHT:   return 0x00000010; /* RIGHT */
-    case Q_KEY_CODE_RET:     return 0x00000020; /* CENTER */
+    case Q_KEY_CODE_RET:
+    case Q_KEY_CODE_KP_ENTER: return 0x00000020; /* CENTER */
     case Q_KEY_CODE_ESC:     return 0x00004000; /* Q_MENU */
     case Q_KEY_CODE_SPC:     return 0x00000800; /* SHUTTER_FULL */
     case Q_KEY_CODE_TAB:     return 0x00000400; /* MOVIE */
@@ -2966,6 +3059,14 @@ static uint32_t pvc03v_key_bit(QKeyCode q)
     case Q_KEY_CODE_BACKSPACE:
     case Q_KEY_CODE_DELETE:  return 0x00000100; /* DELETE / BACK */
     case Q_KEY_CODE_E:       return 0x00008000; /* LCD_EVF */
+    case Q_KEY_CODE_I:       return 0x01000000; /* ISO */
+    case Q_KEY_CODE_F1:      return 0x00100000; /* Fn1 */
+    case Q_KEY_CODE_F5:      return 0x00800000; /* Fn5 */
+    /* Numeric keypad acts as the eight-way AF joystick. */
+    case Q_KEY_CODE_KP_4:    return 0x00010000; /* AF joystick LEFT */
+    case Q_KEY_CODE_KP_8:    return 0x00020000; /* AF joystick UP */
+    case Q_KEY_CODE_KP_6:    return 0x00040000; /* AF joystick RIGHT */
+    case Q_KEY_CODE_KP_2:    return 0x00080000; /* AF joystick DOWN */
     default:                 return 0;
     }
 }
@@ -4661,6 +4762,29 @@ static void pvc03v_init(MachineState *machine)
         timer_mod(s->tick_sgi_timer,
                   qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 1000);
     }
+
+    /* ---- M3 virtual control panel ----------------------------------- */
+    {
+        const char *e;
+
+        e = getenv("PVC03V_MODE_DIAL");
+        s->ctl_mode_dial = e ? (uint32_t)strtoul(e, NULL, 0) : 0;
+        e = getenv("PVC03V_DRIVE_DIAL");
+        s->ctl_drive_dial = e ? (uint32_t)strtoul(e, NULL, 0) : 0;
+        e = getenv("PVC03V_BATTERY_ADC");
+        s->ctl_battery = e ? (uint32_t)strtoul(e, NULL, 0) : 0x380;
+        e = getenv("PVC03V_AUX_ADC");
+        s->ctl_aux = e ? (uint32_t)strtoul(e, NULL, 0) : 0x3ff;
+        s->ctl_flags = 0;
+        if (getenv("PVC03V_CARD_DOOR_OPEN") != NULL &&
+            strcmp(getenv("PVC03V_CARD_DOOR_OPEN"), "0") != 0) {
+            s->ctl_flags |= PVC03V_CTL_FLAG_CARD_DOOR;
+        }
+    }
+    memory_region_init_io(&s->ctl, NULL, &pvc03v_ctl_ops, s,
+                          "pvc03v.ctl", PVC03V_CTL_SIZE);
+    memory_region_add_subregion_overlap(sysmem, PVC03V_CTL_BASE,
+                                        &s->ctl, 1);
 
     /* ---- virtual key controller ------------------------------------- */
     memory_region_init_io(&s->key, NULL, &pvc03v_key_ops, s,
