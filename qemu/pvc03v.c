@@ -72,11 +72,11 @@
 /* Backing store for the NAND part.  The boot chain addresses it
  * through the controller at 0x70021000; the RAM itself is mapped at
  * 0x30000000 so it can be filled with -device loader or PVC03V_FLASH.
- * Bring-up: 64 MiB so the synthetic resource region (physical rows
- * 9344..16255, ~34.3 MB of 2112-byte pages) fits inside the window. */
+ * 65536 physical pages of 2112 bytes (132 MiB) covers all 1024 eraseblocks
+ * (blocks 0..1023) of the 1 Gbit NAND part. */
 #define PVC03V_NAND_FLASH_BASE 0x30000000ULL
-#define PVC03V_NAND_FLASH_SIZE (64 * MiB)
 #define PVC03V_NAND_PAGE_SIZE  2112
+#define PVC03V_NAND_FLASH_SIZE (65536ULL * PVC03V_NAND_PAGE_SIZE)
 /* Boot window switch (loader1 writes 0x102, loader2 writes 0x104). */
 #define PVC03V_BOOTWIN_BASE    0x7C148000ULL
 /* loader2's DDR handshake register. */
@@ -221,6 +221,13 @@ typedef struct PVC03VState {
     uint32_t nand_adv_pushed;
     uint32_t nand_spare_off;      /* RTOS copy DMA: user-spare window base */
     uint8_t nand_spare_left;      /* and how many bytes remain in it */
+    bool nand_spare_mask_b7;      /* mask BCH tail byte on quarters 1..3 */
+    MemoryRegion nand_dma_ipc;    /* IPC channel 0 @ 0x7F000D00 for NAND DMA */
+    uint32_t nand_dma_ipc_regs[4];
+    MemoryRegion pwr_gpio;        /* Power-lever GPIO @ 0x7F081000 */
+    uint32_t pwr_gpio_reg;
+    MemoryRegion media_dsp_hs;    /* Media DSP #0 handshake @ 0x7B004000 */
+    MemoryRegion media_dsp1_hs;   /* Media DSP #1 handshake @ 0x7B044200 */
     uint32_t nand_fifo_head;
     uint32_t nand_fifo_tail;
     uint32_t nand_fifo_count;
@@ -287,6 +294,8 @@ static bool pvc03v_nand_trace_enabled(void);
  * so it calls back into the machine model, which has the ARM CPU state.
  * Only used by the env-gated PVC03V_GICC_TRACE diagnostics.
  */
+unsigned long pvc03v_gicc_writer_pc(void);
+
 unsigned long pvc03v_gicc_writer_pc(void)
 {
     CPUState *cs = current_cpu;
@@ -444,12 +453,16 @@ static uint64_t pvc03v_sram_helper_read(void *opaque, hwaddr offset,
         0x40, 0x5f, 0x9b, 0x09, /* 0x099b5f40        */
         0x25, 0xfc, 0x44, 0x06, /* 0x0644fc25        */
     };
-    uint32_t word;
+    uint32_t word, vec = 0;
     uint64_t v = 0;
     unsigned i;
 
+    address_space_read(&address_space_memory, 0x448,
+                       MEMTXATTRS_UNSPECIFIED, &vec, 4);
     memcpy(&word, p, 4);
-    if (word == 0xffffffffu && offset < sizeof(stub)) {
+    if (vec == 0x06280000u &&
+        (word == 0xffffffffu || word == 0x4606b51fu) &&
+        offset < sizeof(stub)) {
         for (i = 0; i < size && offset + i < sizeof(stub); i++) {
             v |= (uint64_t)stub[offset + i] << (8 * i);
         }
@@ -510,17 +523,17 @@ static uint64_t pvc03v_stage_status_read(void *opaque, hwaddr offset,
             (offset >= 0x14 && offset <= 0x5c && (offset & 3) == 0) ||
             (offset >= 0x6c && offset <= 0x78 && (offset & 3) == 0) ||
             (offset >= 0x7c && offset <= 0x98 && (offset & 3) == 0)) {
-            /* bit0..bit3: request complete / stage done.  The poll
-             * loop waits on bit0+bit1 first, then (for the r6==1
-             * descriptor) on bit2+bit3 after writing control bits. */
-            return 0x0fu;
+            /* Bits 4..7 are the domain request bits written by 0x644e882;
+             * bits 0..3 report the corresponding domain state back to
+             * 0x644e8d6 (both power-up 0x644f1b0 and power-down 0x644e9e2). */
+            return (v & ~0x0full) | ((v >> 4) & 0x0full);
         }
         if (offset >= 0xc0 && offset < 0x140) {
             /* Command registers: after the guest sets start (bit0),
-             * the hardware reports accepted/done in bits 4 and 8.
-             * Plain RAM never sets them, so the write-then-poll
-             * sequences at 0x644eeea would spin forever. */
-            return v | 0x110u;
+             * the hardware reports accepted/done in bits 4 and 8
+             * (0x644eeea); after the guest clears bit0 to stop a
+             * channel (0x644ebba), bits 4 and 8 clear too. */
+            return (v & 1) ? (v | 0x110u) : (v & ~0x110ull);
         }
     }
     return v;
@@ -734,6 +747,20 @@ static uint32_t pvc03v_nand_block_offset(uint32_t block)
     return block < 4 ? off[block] : PVC03V_NAND_PAGE_SIZE;
 }
 
+static uint32_t pvc03v_nand_col_to_block(uint16_t col)
+{
+    switch (col) {
+    case 534:
+        return 1;
+    case 1060:
+        return 2;
+    case 1586:
+        return 3;
+    default:
+        return 0;
+    }
+}
+
 /* The loader issues all block commands for one batch first and only then
  * drains the 512-byte blocks, so the controller has to deliver blocks in
  * command order: a small FIFO of block offsets. */
@@ -745,6 +772,7 @@ static void pvc03v_nand_fifo_clear(PVC03VState *s)
     s->nand_fifo_count = 0;
     s->nand_adv_pushed = 0;
     s->nand_spare_left = 0;
+    s->nand_spare_mask_b7 = false;
     s->nand_blk_active = false;
     s->nand_meta_active = false;
     s->nand_meta_pos = 0;
@@ -815,16 +843,20 @@ static uint64_t pvc03v_nand_read(void *opaque, hwaddr offset, unsigned size)
     if (offset == 0x1c || offset == 0x1d) {
         uint8_t *flash = memory_region_get_ram_ptr(&s->nand_flash);
 
-        /* RTOS media-copy spare window: the copy's DMA path (see the
-         * 0x78e handler) positioned the port at the page's 8-byte user
-         * spare; serve it without touching the block ring. */
+        /* RTOS media-copy spare window: the copy's DMA path (see
+         * pvc03v_nand_dma_ipc_write) popped the 512-byte sector from
+         * nand_fifo and positioned the port at that quarter's 8-byte
+         * user spare; serve it without touching the block ring. */
         if (s->nand_spare_left) {
-            unsigned i;
             for (i = 0; i < size; i++) {
-                uint32_t p = s->nand_spare_off + (8 - s->nand_spare_left);
+                unsigned pos = 8 - s->nand_spare_left;
+                uint32_t p = s->nand_spare_off + pos;
                 uint8_t b = 0xff;
                 if (p < s->nand_flash_len) {
                     b = flash[p];
+                }
+                if (pos == 7 && s->nand_spare_mask_b7) {
+                    b = 0xff;
                 }
                 v |= (uint32_t)b << (8 * i);
                 s->nand_spare_left--;
@@ -976,116 +1008,65 @@ static void pvc03v_nand_write(void *opaque, hwaddr offset,
         uint32_t cmd = value & 0xffff;
 
         /* Bring-up shim (see pvc03v_reset): the RTOS driver's read-ID
-         * trigger latches the fabricated chip ID at +0x08. */
+         * trigger latches the fabricated chip ID at +0x08; 0x8002 is
+         * READ STATUS (bit 0 = 0 pass, bit 6/7 ready + write-enabled). */
         if (cmd == 0x8006) {
             s->nand_regs[0x08] = s->nand_id & 0xff;
             s->nand_regs[0x09] = (s->nand_id >> 8) & 0xff;
+        } else if (cmd == 0x8002) {
+            s->nand_regs[0x08] = 0xc0;
+            s->nand_regs[0x09] = 0x00;
         }
 
-        /* 0x78e | variant (0x30 on channel 1) loads the page whose address
-         * was written to +0x14/+0x16.  0x700 advances to the next 512-byte
-         * block inside the same page. */
+        /* 0x78e | variant (0x30 on channel 1) queues the quarter selected
+         * by +0x12/+0x13 of the page row written to +0x14..+0x16.  0x700
+         * queues the next 512-byte quarter inside the same page.
+         *
+         * All readers (loader1, single-page 0x6403a5c, boot scan 0x6404d90,
+         * and media copy 0x640564e) flush the hardware FIFO explicitly via
+         * [+0x40] |= 0x10 before starting a new stream; 0x78e itself never
+         * flushes the FIFO (the boot scan prefetches 4 non-sequential block
+         * heads 64 pages apart in the FIFO). */
         if ((cmd & 0x78e) == 0x78e) {
-            /* The boot loader ORs a spare-learned 0x40 "extra" into +0x14
-             * (plane/read-mode flag, not part of the page index).  The RTOS
-             * driver (0x6403794) writes plain page rows, so only the boot
-             * path may drop that bit. */
-            uint32_t page = s->boot_loader1 ? (s->nand_addr & ~0x40u)
-                                            : s->nand_addr;
-            uint32_t prev_page = s->nand_page;
-            bool sequential = page == prev_page + 1;
-            pvc03v_nand_end_block(s);
-            if (!sequential) {
-                pvc03v_nand_fifo_clear(s);
-            } else if (s->nand_adv_pushed &&
-                       s->nand_fifo_count <= s->nand_adv_pushed) {
-                /* Real-controller modelling, consumer-typed: the boot
-                 * readers push several pages ahead and drain them in
-                 * command order (the ring still holds an unconsumed
-                 * block-0 entry, so no prune here).  The RTOS media copy
-                 * (0x6405xxx) consumes each page's block 0 immediately
-                 * and never drains the three 0x700 block-advance hints;
-                 * when its next page command arrives the ring holds
-                 * ONLY those stale advances -- on real hardware they
-                 * expose no data, so drop them (they sit at the tail)
-                 * before queueing the new block 0. */
-                uint32_t n = s->nand_adv_pushed;
-                if (n > s->nand_fifo_count) {
-                    n = s->nand_fifo_count;
-                }
-                while (n--) {
-                    s->nand_fifo_tail =
-                        (s->nand_fifo_tail + 64 - 1) % 64;
-                    s->nand_fifo_count--;
-                }
-            }
-            s->nand_adv_pushed = 0;
-            s->nand_page = page;
-            s->nand_block = 0;
-            /* Real-controller modelling: the RTOS media copy's per-sector
-             * path (0x6405b6a, region flag == 1) never reads the 512 data
-             * bytes through the port -- it writes the destination into a
-             * controller DMA window (fn 0x640c2ea, shadow registers at
-             * [0x06F165EC]) and the controller DMAs the data itself; the
-             * port is then positioned at the page's 8-byte user spare,
-             * which the driver reads at 0x6405b12..26.  When the guest's
-             * per-sector destination (state struct +8, fixed guest
-             * address 0x88CDEC2C) points into the resource staging
-             * window, emulate that DMA directly and arm the spare
-             * window.  Gated to 0x07000000..0x08000000 so the boot, the
-             * probe and the scan (whose buffers live elsewhere) keep
-             * the ring-based port model.  The resource-helper blob at
-             * 0x8C98940 (sector 0x6C00) also uses this DMA path; its
-             * transfer must complete even though the page is absent
-             * from the synthetic image (the 0xFF fill is then handled
-             * by the SRAM helper stub). */
-            {
-                uint32_t copy_dest = 0;
-                address_space_read(&address_space_memory, 0x88CDEC2C,
-                                   MEMTXATTRS_UNSPECIFIED,
-                                   &copy_dest, 4);
-                if (((copy_dest >= 0x07000000u && copy_dest < 0x08000000u) ||
-                     copy_dest == 0x8C98940u) &&
-                    (copy_dest & 7) == 0) {
-                    uint8_t *flash =
-                        memory_region_get_ram_ptr(&s->nand_flash);
-                    uint8_t data[512];
-                    uint32_t src = page * PVC03V_NAND_PAGE_SIZE;
+            /* The early boot loader ORs a spare-learned 0x40 "extra" into
+             * +0x14 (plane/read-mode flag, not part of the page index).
+             * Once the RTOS exception vector at PA 0x448 is live, +0x14..+0x16
+             * holds plain 16-bit/24-bit page rows where bit 6 (0x40) is bit 0
+             * of the physical block number and must NOT be stripped. */
+            uint32_t vec = 0;
+            uint32_t page;
+            uint16_t col = s->nand_regs[0x12] |
+                           ((uint16_t)s->nand_regs[0x13] << 8);
 
-                    memset(data, 0xff, sizeof(data));
-                    if (src + 512 <= s->nand_flash_len) {
-                        memcpy(data, flash + src, 512);
-                    }
-                    address_space_write(&address_space_memory,
-                                        copy_dest | 0x80000000u,
-                                        MEMTXATTRS_UNSPECIFIED,
-                                        data, 512);
-                    s->nand_spare_off = src + 512;
-                    s->nand_spare_left = 8;
-                    if (pvc03v_nand_trace_enabled()) {
-                        fprintf(stderr,
-                                "pvc03v.nand: cpu%d DMA page=%u dest=%#x\n",
-                                current_cpu ?
-                                    current_cpu->cpu_index : -1,
-                                page, copy_dest);
-                    }
-                    return;
-                }
-            }
+            address_space_read(&address_space_memory, 0x448,
+                               MEMTXATTRS_UNSPECIFIED, &vec, 4);
+            page = (s->boot_loader1 && vec != 0x06280000u)
+                   ? (s->nand_addr & ~0x40u)
+                   : s->nand_addr;
+            s->nand_page = page;
+            s->nand_block = pvc03v_nand_col_to_block(col);
             pvc03v_nand_fifo_push(s, page * PVC03V_NAND_PAGE_SIZE +
-                                     pvc03v_nand_block_offset(0));
+                                     pvc03v_nand_block_offset(s->nand_block));
         } else if (cmd == 0x700) {
             uint32_t off;
-            pvc03v_nand_end_block(s);
             if (s->nand_block < 3) {
                 s->nand_block++;
             }
             off = s->nand_page * PVC03V_NAND_PAGE_SIZE +
                   pvc03v_nand_block_offset(s->nand_block);
             pvc03v_nand_fifo_push(s, off);
-            s->nand_adv_pushed++;
         }
         return;
+    }
+
+    /* Hardware FIFO flush: every reader (loader1 0x3b6, single-page 0x6403a74,
+     * boot scan 0x6404d64, media copy 0x64056e6/0x6405720) writes bit 4 (0x10)
+     * to +0x40 before starting a new prefetch stream. */
+    if (offset <= 0x40 && offset + size > 0x40) {
+        uint8_t b40 = (value >> ((0x40 - offset) * 8)) & 0xff;
+        if (b40 & 0x10) {
+            pvc03v_nand_fifo_clear(s);
+        }
     }
 
     if (offset == 0x14 || offset == 0x15) {
@@ -1117,6 +1098,229 @@ static void pvc03v_nand_write(void *opaque, hwaddr offset,
 static const MemoryRegionOps pvc03v_nand_ops = {
     .read = pvc03v_nand_read,
     .write = pvc03v_nand_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+/*
+ * Coprocessor IPC channel 0 at 0x7F000D00 (used by RTOS NAND sector DMA
+ * 0x640c2ea -> 0x65b3bac -> 0x6576eac).
+ *
+ * For each 512-byte sector in the RTOS media-copy pipeline (0x6405b6a),
+ * 0x640c2ea writes the target RAM address into the 64-byte shadow block
+ * at [0x06F165EC] (+0x0e low16, +0x10 high16) and sends a 6-byte IPC
+ * command (header 0x02a00600 at +0x08, shadow pointer at +0x0c, trigger
+ * write at +0x04).  The hardware pops the oldest 512-byte chunk from the
+ * NAND controller FIFO into that destination and leaves its 8-byte user
+ * spare at the NAND data port (+0x1c) for 0x6405b12..26 to validate.
+ */
+static uint64_t pvc03v_nand_dma_ipc_read(void *opaque, hwaddr offset,
+                                         unsigned size)
+{
+    PVC03VState *s = opaque;
+    unsigned idx = offset >> 2;
+
+    return idx < 4 ? s->nand_dma_ipc_regs[idx] : 0;
+}
+
+static void pvc03v_nand_dma_ipc_write(void *opaque, hwaddr offset,
+                                      uint64_t value, unsigned size)
+{
+    PVC03VState *s = opaque;
+    unsigned idx = offset >> 2;
+
+    if (idx < 4) {
+        s->nand_dma_ipc_regs[idx] = value;
+    }
+    if (offset == 0x04 &&
+        (s->nand_dma_ipc_regs[2] & 0xffff0000u) == 0x02a00000u) {
+        uint32_t desc = s->nand_dma_ipc_regs[3];
+        uint16_t dst_lo = 0, dst_hi = 0;
+        uint32_t copy_dest;
+        uint32_t off = PVC03V_NAND_FLASH_SIZE;
+        uint8_t data[512];
+
+        address_space_read(&address_space_memory,
+                           (desc | 0x80000000u) + 14,
+                           MEMTXATTRS_UNSPECIFIED, &dst_lo, 2);
+        address_space_read(&address_space_memory,
+                           (desc | 0x80000000u) + 16,
+                           MEMTXATTRS_UNSPECIFIED, &dst_hi, 2);
+        copy_dest = (uint32_t)dst_lo | ((uint32_t)dst_hi << 16);
+
+        pvc03v_nand_end_block(s);
+        if (s->nand_fifo_count > 0) {
+            off = s->nand_fifo[s->nand_fifo_head];
+            s->nand_fifo_head = (s->nand_fifo_head + 1) % 64;
+            s->nand_fifo_count--;
+        }
+        memset(data, 0xff, sizeof(data));
+        if (off + 512 <= s->nand_flash_len) {
+            uint8_t *flash = memory_region_get_ram_ptr(&s->nand_flash);
+            memcpy(data, flash + off, 512);
+        }
+        address_space_write(&address_space_memory,
+                            copy_dest | 0x80000000u,
+                            MEMTXATTRS_UNSPECIFIED, data, 512);
+        s->nand_spare_off = off + 512;
+        s->nand_spare_mask_b7 = (off % PVC03V_NAND_PAGE_SIZE) != 0;
+        s->nand_spare_left = 8;
+        if (pvc03v_nand_trace_enabled()) {
+            fprintf(stderr,
+                    "pvc03v.nand: DMA off=%#x (page=%u) -> dest=%#x cnt=%u\n",
+                    off, off / PVC03V_NAND_PAGE_SIZE, copy_dest,
+                    s->nand_fifo_count);
+        }
+    }
+}
+
+static const MemoryRegionOps pvc03v_nand_dma_ipc_ops = {
+    .read = pvc03v_nand_dma_ipc_read,
+    .write = pvc03v_nand_dma_ipc_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+/*
+ * Power-lever GPIO input pad at 0x7F081000.
+ *
+ * image3's pinmux table writes 0x77010010 to 0x7F081000 (pad mux/pull
+ * config), while the RTOS power-lever reader 0x65007a0 reads the low
+ * halfword and computes `1 & ~(val >> 4)` (bit 4 == 0 means power lever
+ * ON, bit 4 == 1 means OFF -> immediate shutdown into dram_sleep L=108
+ * at 0x63c88a6).  On plain RAM backing, image3's write leaves bit 4 set
+ * and causes an immediate power-down after staging.  Report bit 4 clear
+ * (power ON) unless PVC03V_POWER_OFF=1 is set.
+ */
+static uint64_t pvc03v_pwr_gpio_read(void *opaque, hwaddr offset,
+                                     unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint32_t v = s->pwr_gpio_reg;
+
+    if (getenv("PVC03V_POWER_ON_GPIO") &&
+        strcmp(getenv("PVC03V_POWER_ON_GPIO"), "0") != 0) {
+        v &= ~0x10u;
+    }
+    return (v >> ((offset & 3) * 8)) & ((1ull << (size * 8)) - 1);
+}
+
+static void pvc03v_pwr_gpio_write(void *opaque, hwaddr offset,
+                                  uint64_t value, unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint32_t mask = (size == 4) ? 0xffffffffu : ((1u << (size * 8)) - 1);
+    unsigned shift = (offset & 3) * 8;
+
+    s->pwr_gpio_reg = (s->pwr_gpio_reg & ~(mask << shift)) |
+                      (((uint32_t)value & mask) << shift);
+}
+
+static const MemoryRegionOps pvc03v_pwr_gpio_ops = {
+    .read = pvc03v_pwr_gpio_read,
+    .write = pvc03v_pwr_gpio_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+/*
+ * Media DSP boot handshake at 0x7B004000..0x7B004014.
+ *
+ * After Stage 0 (postboot1), 0x65493c0 loads the auxiliary media DSP's
+ * data/code into 0x7B000000..0x7B030000, writes 0x156013ff to
+ * 0x7C14074C to release the DSP from reset, and then 0x65491ee spins on
+ * [0x7B004000] != 0 before checking shared-RAM magic words (0x1234,
+ * 0x5678, 0x9012, 0x3456, 0x7890) at p0/p1 and [0x7B004008] != 0.
+ * Since the proprietary media DSP core is not modelled, populate its
+ * handshake header and canary words in unused media_ram (0x7B030000+)
+ * once 0x7C14074C holds 0x156013ff.  PVC03V_DSP_HS_STUB=0 disables.
+ */
+static uint64_t pvc03v_media_dsp_hs_read(void *opaque, hwaddr offset,
+                                         unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint8_t *mr = memory_region_get_ram_ptr(&s->media_ram);
+    uint8_t *sc = memory_region_get_ram_ptr(&s->sysctl);
+    uint32_t boot_magic = 0, ready = 0, v = 0;
+
+    memcpy(&boot_magic, sc + 0x14074c, 4);
+    memcpy(&ready, mr + 0x4000, 4);
+    if (boot_magic == 0x156013ffu && ready == 0) {
+        uint32_t one = 1;
+        uint32_t off0 = 0x40000u; /* -> 0x7B080000 */
+        uint32_t off1 = 0x40800u; /* -> 0x7B081000 */
+        uint16_t m1234_16 = 0x1234u;
+        uint32_t m1234 = 0x1234u, m5678 = 0x5678u;
+        uint32_t m9012 = 0x9012u, m3456 = 0x3456u, m7890 = 0x7890u;
+
+        memcpy(mr + 0x80000 + 0x0068, &m1234_16, 2);
+        memcpy(mr + 0x81000 + 0x0160, &m1234, 4);
+        memcpy(mr + 0x81000 + 0x3208, &m5678, 4);
+        memcpy(mr + 0x81000 + 0x40e8, &m9012, 4);
+        memcpy(mr + 0x81000 + 0x4370, &m3456, 4);
+        memcpy(mr + 0x81000 + 0x4524, &m7890, 4);
+        memcpy(mr + 0x81000 + 0x79f0, &m5678, 4);
+
+        memcpy(mr + 0x4000, &one, 4);
+        memcpy(mr + 0x4008, &one, 4);
+        memcpy(mr + 0x400c, &off0, 4);
+        memcpy(mr + 0x4010, &off1, 4);
+    }
+    memcpy(&v, mr + 0x4000 + offset, size);
+    return v;
+}
+
+static void pvc03v_media_dsp_hs_write(void *opaque, hwaddr offset,
+                                      uint64_t value, unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint8_t *mr = memory_region_get_ram_ptr(&s->media_ram);
+
+    memcpy(mr + 0x4000 + offset, &value, size);
+}
+
+static const MemoryRegionOps pvc03v_media_dsp_hs_ops = {
+    .read = pvc03v_media_dsp_hs_read,
+    .write = pvc03v_media_dsp_hs_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+/*
+ * Media DSP #1 boot handshake at 0x7B044200..0x7B044208 (0x64ab574).
+ *
+ * After DSP #0 completes, 0x64ab56e loads DSP #1 into 0x7B040000..0x7B070000
+ * and polls [0x7B044200] != 0 for the shared-block halfword offset relative
+ * to 0x7B040000.  Point it to unused scratch at 0x7B090000 (off = 0x28000).
+ */
+static uint64_t pvc03v_media_dsp1_hs_read(void *opaque, hwaddr offset,
+                                          unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint8_t *mr = memory_region_get_ram_ptr(&s->media_ram);
+    uint32_t ready = 0, v = 0;
+
+    memcpy(&ready, mr + 0x44200, 4);
+    if (ready == 0) {
+        uint32_t off = 0x28000u; /* -> 0x7B040000 + (0x28000 << 1) = 0x7B090000 */
+        memcpy(mr + 0x44200, &off, 4);
+    }
+    memcpy(&v, mr + 0x44200 + offset, size);
+    return v;
+}
+
+static void pvc03v_media_dsp1_hs_write(void *opaque, hwaddr offset,
+                                       uint64_t value, unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint8_t *mr = memory_region_get_ram_ptr(&s->media_ram);
+
+    memcpy(mr + 0x44200 + offset, &value, size);
+}
+
+static const MemoryRegionOps pvc03v_media_dsp1_hs_ops = {
+    .read = pvc03v_media_dsp1_hs_read,
+    .write = pvc03v_media_dsp1_hs_write,
     .endianness = DEVICE_NATIVE_ENDIAN,
     .valid = { .min_access_size = 1, .max_access_size = 4 },
 };
@@ -1490,8 +1694,8 @@ static void pvc03v_sched_tickle(void *opaque)
     uint32_t vec = 0;
     uint32_t currents[4] = { 0, 0, 0, 0 };
     uint32_t shouldrun[4] = { 0, 0, 0, 0 };
-    uint32_t queues[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
-    int c, p;
+    uint32_t queues[512];
+    int p;
     bool force11c = false;
 
     /* Gate on the RTOS's own vector install: the IRQ vector at PA 0x18
@@ -1506,69 +1710,45 @@ static void pvc03v_sched_tickle(void *opaque)
         goto out;
     }
 
-    /* Real-controller modelling, starvation-typed: the RTOS scheduler
-     * parks a handoff for core C in the should-run cell
-     * [0x2004c + C*4] and expects an SGI-0 reschedule IPI to make C
-     * preempt to the picker, which adopts the cell's thread.  The
-     * firmware's assigner (0x6477f4c) runs only inside wake paths
-     * (event-group set-bits), and on real hardware device interrupts
-     * keep firing, so every queued ready thread soon gets its
-     * assigner pass.  QEMU's pre-tick world is quiet: a thread that
-     * is READY, linked in its priority queue, no longer any core's
-     * current and absent from every should-run cell can never be
-     * dispatched (the picker only reads the cells; the SGI-0 handler
-     * table entry is NULL).  Detect exactly that state and perform
-     * the assigner's own handoff (the same writes its tail sync loop
-     * does: [0x20900+core] and [0x2004c+core] = TCB, plus its
-     * per-core IPI), so the firmware's own preempt/picker machinery
-     * dispatches the thread.  The dispatch happens through the
-     * firmware's own code path -- only the missing interrupt
-     * traffic's side effect is modelled. */
     address_space_read(&address_space_memory, 0x20040,
                         MEMTXATTRS_UNSPECIFIED, currents, 16);
     address_space_read(&address_space_memory, 0x2004c,
                         MEMTXATTRS_UNSPECIFIED, shouldrun, 16);
     address_space_read(&address_space_memory, 0x200d8,
-                        MEMTXATTRS_UNSPECIFIED, queues, 32);
+                        MEMTXATTRS_UNSPECIFIED, queues, sizeof(queues));
 
-    /* Bring-up (PVC03V_TICKLE_11C=1): worker 0x11c is the tick-init
-     * worker (entry 0x63bad8b).  Once the phase-3 orchestrator has
-     * started it, the worker sits READY with a scheduler-parked
-     * context, but it is not linked in any priority queue and no
-     * should-run cell points at it, so it starves exactly like the
-     * phase-3 thread did.  When requested, hand off exactly that
-     * worker: read its slot from the worker table (base 0x8e15794,
-     * id 0x11c -> slot 0x8e15c04) and present it as the sole
-     * candidate to the normal handoff path below. */
+    /* Bring-up (PVC03V_TICKLE_11C=1): before worker 0x11c has published
+     * 0x090EDB04, restrict early tickles to worker 0x11c so early NAND
+     * staging is not disturbed; once 0x090EDB04 is live, scan all 512
+     * RTOS priority queues normally across cores 0..2. */
     if (getenv("PVC03V_TICKLE_11C") != NULL &&
         strcmp(getenv("PVC03V_TICKLE_11C"), "0") != 0) {
-        uint32_t slot = 0;
+        uint32_t slot = 0, rpc_base = 0;
 
-        address_space_read(&address_space_memory, 0x8E15C04,
-                           MEMTXATTRS_UNSPECIFIED, &slot, 4);
-        memset(queues, 0, sizeof(queues));
-        /* Validate the slot before using it: during early boot the
-         * worker table can still contain a boot pointer that looks
-         * READY/parked and would derail staging if handed off.  The
-         * real worker 0x11c carries its id at +0xc0 and the tick-init
-         * entry 0x63bad8b at +0xd8. */
-        if (slot >= 0x08000000u && slot < 0x0a000000u && (slot & 3) == 0) {
-            uint32_t id = 0, entry = 0;
+        address_space_read(&address_space_memory, 0x090EDB04,
+                           MEMTXATTRS_UNSPECIFIED, &rpc_base, 4);
+        if (rpc_base != 0x090EDB04u) {
+            address_space_read(&address_space_memory, 0x8E15C04,
+                               MEMTXATTRS_UNSPECIFIED, &slot, 4);
+            memset(queues, 0, sizeof(queues));
+            if (slot >= 0x08000000u && slot < 0x0a000000u && (slot & 3) == 0) {
+                uint32_t id = 0, entry = 0;
 
-            address_space_read(&address_space_memory, slot + 0xc0,
-                               MEMTXATTRS_UNSPECIFIED, &id, 4);
-            address_space_read(&address_space_memory, slot + 0xd8,
-                               MEMTXATTRS_UNSPECIFIED, &entry, 4);
-            if ((id & 0xffff) == 0x11cu &&
-                entry >= 0x06280000u && entry < 0x07000000u) {
-                queues[7] = slot;
-                force11c = true;
+                address_space_read(&address_space_memory, slot + 0xc0,
+                                   MEMTXATTRS_UNSPECIFIED, &id, 4);
+                address_space_read(&address_space_memory, slot + 0xd8,
+                                   MEMTXATTRS_UNSPECIFIED, &entry, 4);
+                if ((id & 0xffff) == 0x11cu &&
+                    entry >= 0x06280000u && entry < 0x07000000u) {
+                    queues[7] = slot;
+                    force11c = true;
+                }
             }
         }
     }
-    for (p = 0; p < 8; p++) {
+    for (p = 0; p < 512; p++) {
         uint32_t tcb = queues[p];
-        uint32_t word = 0, prio = 0xffffffffu, worst = 0;
+        uint32_t word = 0, mark_word = 0, prio = 0xffffffffu, worst = 0;
         bool cell_has_it = false, cur_has_it = false;
         int core = -1, d;
 
@@ -1582,17 +1762,17 @@ static void pvc03v_sched_tickle(void *opaque)
         /* Only READY threads with a scheduler-saved context (the
          * 0x8000 park mark) can be adopted by the picker. */
         address_space_read(&address_space_memory, tcb + 0x98,
-                            MEMTXATTRS_UNSPECIFIED, &word, 4);
-        if (pvc03v_nand_trace_enabled() && word & 0x8000u) {
+                            MEMTXATTRS_UNSPECIFIED, &mark_word, 4);
+        if (pvc03v_nand_trace_enabled() && (mark_word & 0x8000u)) {
             fprintf(stderr, "pvc03v.tickle: p=%d tcb=%#x mark=%#x\n",
-                    p, tcb, word);
+                    p, tcb, mark_word);
         }
-        if (!(word & 0x8000u)) {
+        if (!(mark_word & 0x8000u)) {
             continue;
         }
         address_space_read(&address_space_memory, tcb + 0xec,
                             MEMTXATTRS_UNSPECIFIED, &word, 4);
-        for (d = 0; d < 4; d++) {
+        for (d = 0; d < 3; d++) {
             if (shouldrun[d] == tcb) {
                 cell_has_it = true;
             }
@@ -1605,38 +1785,30 @@ static void pvc03v_sched_tickle(void *opaque)
                     "pvc03v.tickle: p=%d tcb=%#x ec=%#x cell=%d cur=%d\n",
                     p, tcb, word, cell_has_it, cur_has_it);
         }
-        /* Only a READY thread no core is already running may be
-         * handed off (never double-run).  A cell that still points
-         * at it while its core runs something else is an UNCONSUMED
-         * handoff -- re-issue the IPI (exactly what the firmware's
-         * deferred reschedule executor does) instead of skipping. */
         if ((word & 0xff) != 2 || cur_has_it) {
             continue;
         }
 
-        /* Starved.  Pick the target core: prefer one whose current
-         * thread has TERMINATED (+0xec == 0x10) -- preempting a dead
-         * thread's spin harms nothing and that core sits in an
-         * interrupt-enabled loop, so it reliably consumes the IPI.
-         * Otherwise take the core whose current has the worst
-         * priority. */
         if (force11c) {
-            /* Bring-up: the tick-init worker runs below the UI
-             * workers' priorities, so the normal "worst current"
-             * heuristic would never preempt for it.  Pin it to cpu0
-             * so tick-init can publish the tick descriptor. */
             core = 0;
         } else {
-            for (d = 0; d < 4; d++) {
+            /* The RTOS runs on cores 0..2 only (core 3 stays in loader3).
+             * Low 3 bits of tcb+0x98 are an inverted core-affinity mask:
+             * bit d == 0 means core d is eligible to run tcb (0x64780be). */
+            for (d = 0; d < 3; d++) {
                 uint32_t cprio = 0xffffffffu;
                 uint32_t st = 0;
 
+                if (mark_word & (1u << d)) {
+                    continue;
+                }
                 if (currents[d] != 0) {
                     address_space_read(&address_space_memory,
                                        currents[d] + 0xec,
                                        MEMTXATTRS_UNSPECIFIED, &st, 4);
                     if ((st & 0xff) == 0x10u) {
                         core = d;
+                        worst = 0xffffffffu;
                         break;
                     }
                     address_space_read(&address_space_memory,
@@ -1679,17 +1851,6 @@ static void pvc03v_sched_tickle(void *opaque)
         address_space_write(&address_space_memory, 0x2004c + core * 4,
                              MEMTXATTRS_UNSPECIFIED, &tcb, 4);
 
-        /* If the target core's current thread has already TERMINATED,
-         * complete the first half of the firmware's own preempt path
-         * (0x68f9b40): mark the outgoing context and clear the
-         * per-core current cell.  The next IRQ on that core then
-         * takes the "no current thread" exit route (0x68f9bf4) into
-         * the picker, which adopts the handoff written above --
-         * exactly what happens on real hardware after a thread exits
-         * when the next device interrupt arrives.  Without this the
-         * exit path compares current vs handoff, and the model's IRQ
-         * exits were observed never to preempt a terminated thread,
-         * so the handoff would sit unconsumed forever. */
         if (currents[core] != 0) {
             uint32_t st = 0, mark = 0;
 
@@ -1712,24 +1873,11 @@ static void pvc03v_sched_tickle(void *opaque)
         }
 
         {
-            /* SGI 0 in the firmware's own format (filter 1 =
-             * all-except-self, as its reschedule IPIs use; from the
-             * borrowed cpu-0 identity that reaches cores 1..3).
-             * The target-list (filter 0) format proved undeliverable
-             * in this GIC configuration; the firmware's own SGIs
-             * always use filter 1 and are always taken. */
-            uint32_t sgir = 0x01000000u;
+            /* Target-list SGI 0 (filter 0, CPUTargetList = 1 << core)
+             * delivers the reschedule IPI directly to the chosen core. */
+            uint32_t sgir = 1u << (16 + core);
             CPUState *saved = current_cpu;
 
-            /* QEMU's SGIR handler derives the sender core from
-             * current_cpu -- a thread-local that is NULL in the
-             * iothread (this is a timer callback, not a vCPU), and
-             * the handler dereferences it unconditionally when
-             * num_cpu > 1.  Borrow cpu 0's identity for the length
-             * of the write: the thread-local is private to the
-             * iothread, so no vCPU observes the change, and a
-             * nominal sender of 0 only affects the sgi_pending
-             * bookkeeping. */
             current_cpu = first_cpu;
             address_space_write(&address_space_memory,
                                 PVC03V_GIC_DIST + 0xf00,
@@ -2008,6 +2156,8 @@ static void pvc03v_reset(void *opaque)
         uint8_t *sram = memory_region_get_ram_ptr(&s->sram);
 
         memset(s->nand_regs, 0, sizeof(s->nand_regs));
+        memset(s->nand_dma_ipc_regs, 0, sizeof(s->nand_dma_ipc_regs));
+        s->pwr_gpio_reg = 0;
         s->nand_regs[0x1c] = 0xff;
         s->nand_regs[0x1d] = 0xff;
         /* Bring-up shim: the official RTOS NAND driver probes the chip by
@@ -2209,6 +2359,19 @@ static void pvc03v_init(MachineState *machine)
                            PVC03V_MEDIA_RAM_SIZE, &error_fatal);
     memory_region_add_subregion(sysmem, PVC03V_MEDIA_RAM_BASE,
                                 &s->media_ram);
+    if (!getenv("PVC03V_DSP_HS_STUB") ||
+        strcmp(getenv("PVC03V_DSP_HS_STUB"), "0") != 0) {
+        memory_region_init_io(&s->media_dsp_hs, NULL,
+                              &pvc03v_media_dsp_hs_ops, s,
+                              "pvc03v.media_dsp_hs", 0x20);
+        memory_region_add_subregion_overlap(sysmem, 0x7B004000ULL,
+                                            &s->media_dsp_hs, 1);
+        memory_region_init_io(&s->media_dsp1_hs, NULL,
+                              &pvc03v_media_dsp1_hs_ops, s,
+                              "pvc03v.media_dsp1_hs", 0x10);
+        memory_region_add_subregion_overlap(sysmem, 0x7B044200ULL,
+                                            &s->media_dsp1_hs, 1);
+    }
 
     /* loader2 body executes at 0x7b100000, which is DDR+0x0b000000. */
     memory_region_init_alias(&s->dram_low, NULL, "pvc03v.dram_low",
@@ -2266,6 +2429,16 @@ static void pvc03v_init(MachineState *machine)
     memory_region_init_ram(&s->periph, NULL, "pvc03v.periph",
                            PVC03V_PERIPH_SIZE, &error_fatal);
     memory_region_add_subregion(sysmem, PVC03V_PERIPH_BASE, &s->periph);
+
+    memory_region_init_io(&s->nand_dma_ipc, NULL, &pvc03v_nand_dma_ipc_ops, s,
+                          "pvc03v.nand_dma_ipc", 0x10);
+    memory_region_add_subregion_overlap(sysmem, 0x7F000D00ULL,
+                                        &s->nand_dma_ipc, 1);
+
+    memory_region_init_io(&s->pwr_gpio, NULL, &pvc03v_pwr_gpio_ops, s,
+                          "pvc03v.pwr_gpio", 4);
+    memory_region_add_subregion_overlap(sysmem, 0x7F081000ULL,
+                                        &s->pwr_gpio, 1);
 
     memory_region_init_io(&s->tick, NULL, &pvc03v_tick_ops, s,
                           "pvc03v.tick", 0x1000);

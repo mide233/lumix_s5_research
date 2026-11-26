@@ -96,12 +96,21 @@ directly.  The controller raises GIC line 100 when an enabled press latches.
 
 ### Firmware UI status
 
-The official firmware does **not** draw to the OSD planes in the current
-model: both planes are all-zero at RTOS idle.  program contains the
-`avio_lcd_*` / EVF / backlight stack, but the AVIO/IPU display path and the
-RTOS tick are not modelled yet, so no UI task reaches the point of writing
-pixels.  The scanout and key controller are ready for that work; the demo
-proves the end-to-end path.
+All 567 logical blocks (`L=0..566`) of the resource partition (`postboot1..5`,
+`dram_sleep`, `eep_*`, `osdover`, `osddata`, `music`, `menu_save`) are now
+populated in the 132 MiB `output/qemu/flash_full.bin` image using the camera's
+real `L -> P` block map (`output/qemu/feed_all.bin`) and read-only dumps.
+With the 512-queue RTOS scheduler handoff, SP804 INTID 36 tick pulse shaper,
+Media DSP #0/#1 handshakes and `0x7C160000` domain-ack mirror, all five real
+`postboot1..5` stages load, C++ `.init_array` (`0x63B007C`) and `postboot3` UI
+startup (`0x68AD8DC -> 0x786115C`) execute with zero GDB patches and zero CPU
+faults (~3.2 KiB on private UART at 20 s, 30 `postboot3` UI workers alive in
+message wait).
+
+OSD plane A (`0x8DC00000`) is still all-zero because `PVC03V_SKIP_RES_SVC=1`
+currently skips `0x63C8A7A -> 0x653EE1C` (`osddata`/`osdover` runtime load) and
+the AVIO VSync / `/dev/fb0` OpenVG display trigger is not yet signalled.  See
+`/work/HANDOFF.md` for the exact next steps.
 
 ## Legacy direct-loader3 path
 

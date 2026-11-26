@@ -4,11 +4,13 @@
 > 建立可重复的 QEMU 机器，运行官方 `program.bin`，作为后续自定义固件
 > 测试平台。
 >
-> 当前状态（2026-11-25）：官方 loader1→loader2→image3→program 全链已在
-> QEMU `pvc03v` 上跑通；program 完成初始化后 CPU0/1/2 进入 `0x063BE8AA`
-> 的 RTOS WFI 空闲循环，私有 UART 稳定输出 129 字节，CPU3 停在 loader3
-> 的 core3 邮箱等待（`0x384`）。全链使用 3 个 flash bring-up 补丁与
-> program 预载（见 §3/§4），官方镜像文件本身未改。
+> 当前状态（2026-11-26）：官方 `loader1→loader2→image3→program` 全链与真实资源分区
+> 全量 567 个逻辑块（`L=0..566`，132 MiB NAND 窗口）已在 QEMU `pvc03v` 上跑通；
+> 五段 `postboot1..5`（含 C++ `.init_array` 与 UI 入口 `0x68ad8dc → 0x786115c`）及
+> `dram_sleep`（`L=108`）全部从 NAND 装载初始化，无需任何 GDB 内存补丁；
+> SP804 INTID 36 系统节拍中断正常递增，CPU0/1/2 全部正常调度并在空闲时回到
+> `0x063BE8AA`（0 饥饿就绪线程、0 CPU 异常，20 秒私有 UART 稳定增长至 3224 字节）。
+> 下一步聚焦放开 `0x653ee1c` 资源服务（装载 `osddata`/`osdover`）及 AVIO/OpenVG 显示通路。
 
 ---
 
@@ -23,12 +25,13 @@
 | DDR | `0x80000000`，512 MiB | 主 RAM；`program.bin` 物理加载于 `0x86280000` |
 | 低地址 DDR 别名 | `0x00000000`，256 MiB | `machine->ram` 的 alias；固件页表把 VA `0x06280000` 恒等映射到 PA `0x06280000`，靠该别名落到 DDR `0x86280000` |
 | 低 RAM | `0x00000000`，1 MiB | 覆盖别名；loader3 低拷贝、异常向量、延时表 |
-| SRAM | `0x70000000`，256 KiB | 邮箱 `0x70029CE0`、trampoline `0x70029D00`、启动同步槽 |
-| GIC-400 | dist `0x70001000`（0x19000）；CPU IF `0x70002000 + i*0x8000` | `num-irq=544`，GICv2，无安全扩展 |
-| NAND 控制器 | `0x70021000`，0x1000 | 寄存器 stub：命令自清零、ready、R/B、capability |
-| 系统控制窗 | `0x7C000000`，2 MiB | RAM stub（`0x7C160148` GO 门、`0x7C148000` 握手、异常报告） |
-| 外设窗 | `0x7F000000`，2 MiB | RAM stub，后加设备优先 |
-| SP804 ×13 | `0x7F020000 + i*0x1000` | 双定时器；仅第 0 个的 IRQ 连到 GIC 24 |
+| SRAM | `0x70000000`，4 MiB | 邮箱 `0x70029CE0`、引导窗 `0x70028000`、RTOS 消息环 `0x70100Axx` |
+| GIC-400 | dist `0x70001000` + 每核别名 `+i*0x8000`；CPU IF `0x70002000 + i*0x8000` | `num-irq=544`，GICv2，独立每核 GICC 窗口代理 |
+| NAND 控制器与后端 | 寄存器 `0x70021000`；DMA IPC `0x7F000D00`；后端 `0x30000000`（132 MiB，65536×2112 B） | 完整 4-quarter FIFO、`+0x40` bit4 冲刷、奇偶物理块与 BCH 尾字节过滤 |
+| Media DSP 窗口 | `0x7B000000`，1 MiB | 协处理器微码区；DSP#0（`0x7B004000`）与 DSP#1（`0x7B044200`）启动握手模型 |
+| 系统控制窗 | `0x7C000000`，4 MiB | 含 `0x7C160000..0x7C16013F` 电源/通道状态模型（bits `4..7` 镜像至状态 bits `0..3`）与模式上下文区 |
+| 外设窗 | `0x7F000000`，2 MiB | RAM 底座，具体外设 overlap 优先（含 `0x7F081000` 电源拨杆 GPIO） |
+| SP804 ×13 | `0x7F020000 + i*0x1000` | 双定时器；INTID `36 + i` 经边沿脉冲整形器接入 GIC（INTID 36 为 RTOS 系统 tick） |
 | 自由运行计数器 | `0x7F02F000` | 1 MHz，`qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)/1000` |
 | 固件私有 UART ×7 | `0x7F040000 + i*0x1000` | 状态 `+0xC`、数据 `+0x8`、控制 `+0x4` |
 | PL011 ×5 | `0x7F050000 + i*0x1000` | IRQ 53/54/262/263/264，115200 |
@@ -312,32 +315,25 @@ SPI 中断源，idle 核不会被定时器唤醒。
   0x0F、控制回读 OR 0x110。轮询已放行，但系统仍停在同一 stage 处理
   循环（UART 207），说明后续还缺真实资源 blob 的处理结果或媒体通道事件。
 
-当前瓶颈（已定位到寄存器/调用链）：**资源助手缺失导致的 stage 处理器空转**
-——控制器状态被 stub 置为完成，但真实 0x1800 助手 blob 未运行、其 OUT
-参数与后续媒体处理没有产生，uiTSK001 在 phase-3 的通道循环中反复轮询；
-tick-init（`0x63bad8a` → `0x64a8ec6` 写 GIC ISENABLER）与 UI/OSD 位于其后。
+当前瓶颈与已验证进展（2026-11-26 下午更新）：
 
-待做：
+1. **真实资源分区全量组装完成（无需再连真机读取）**：
+   - 真机模式 3 已读回 `stage6_pairs.bin`（`L={0,36,37,100,101,108}`，1,622,016 B），并与 `resource_real.bin`（物理行 `9344..19583`，含真机独有的 `eep_*` `L=109..114`、`history` `L=115..116`、`lens_hist` `L=117..119`、`menu_save` `L=325`）、`feed_all.bin`（真机 `L→P` 物理块映射）以及官方容器明文分区逐字节比对一致。
+   - 关键粒度结论：每个逻辑索引 `L = sector >> 8` 对应 **128 KiB（1 个物理块 `P`，64×2048 B）**，槽内 `P+1` 为擦除态预留块。`mk_flash_full.py` 已按真机 `feed_all.bin` 将 `L=0..566` 全部编码写入 132 MiB `output/qemu/flash_full.bin`（`Unmapped in L=0..566: 0`）。
+2. **NAND 控制器、Media DSP 与状态寄存器修复**：
+   - NAND FIFO 仅在写 `+0x40` bit 4（`0x10`）时清空，修复了扫描预取队列被误清导致的 `BUF_LAG=256` 错位；`+0x12/+0x13` quarter 列地址 `{0,534,1060,1586}` 映射、RTOS 阶段保留奇数块 bit 6（`0x40`）、`0x7F000D00` IPC 通道 0 扇区 DMA 弹出与 quarter 1..3 第 8 spare 字节 `0xff` 过滤全部就位。
+   - 新增 Media DSP #0（`0x7B004000`）与 DSP #1（`0x7B044200`）启动握手；`0x70028000` SRAM 辅助返回桩对真实 `dram_sleep`（首字 `0x4606b51f`，实为关机/DRAM 自刷新例程）加 `vec == 0x06280000` 门控。
+   - `0x7C160000..0x7C160098` 状态寄存器确认为域请求/应答寄存器：`0x644e882` 写 bits `4..7`，`0x644e8d6` 读 bits `0..3`（上电等 `1`、下电等 `0`），改为 `(v & ~0xf) | ((v >> 4) & 0xf)` 后彻底消除了 `cpu2` 在 `0x644e8e0` 的轮询阻塞。
+3. **RTOS 多核调度器与真实系统 Tick 闭环（零 GDB 补丁、零异常）**：
+   - 反汇编 `0x6477f4c`（RTOS 分配器）证实：优先级队列头数组位于 `0x200d8`，共 **512 项**（而非 8 项）；RTOS 仅在 **core 0..2** 上调度（core 3 留给 Linux）；`tcb+0x98` 低 3 位为反相亲和掩码（`bit d == 0` 表示允许在 core `d` 运行）。修复 `pvc03v_sched_tickle` 后所有跨核就绪线程均被正常派发（`Remaining READY` 仅剩 3 个空闲线程）。
+   - 澄清中断语义：**SP804 Timer 0 → INTID 36（ISR `0x6485178`）才是真正的 RTOS 系统 Tick**（状态结构 `0x08AAA5EC` 实测持续递增）；`0x090EDB04`（`+0x474 = 14`）实为核间共享内存 RPC 门铃（ISR `0x64ac114`），切勿开启 `PVC03V_TICK_SGI14=1`（会在 `0x090EDFC8` 初始化前误触发 `cpu2` 访问残留 `image3` 数据异常）。
+   - **彻底移除 `/tmp/w6.gdb`**：此前 `w6.gdb` 跳过的是 `postboot3` C++ `.init_array`（`0x63b007c`）与 UI 启动入口（`0x68ad8dc → 0x786115c`）；真实 `postboot1..5` 就位后不加任何 GDB 补丁零异常运行，30 个 `postboot3` UI 工作线程（`#177..#217`）全部完成构造并进入消息等待循环（`ec=0x4`），20 秒私有 UART 增长至 **3224 字节**。
 
-1. **stage 处理器空转（当前主线）**：媒体通道状态 stub 已放行 32 个通道
-   的轮询，但 0x1800 资源助手（真实 blob）未运行，OUT 参数与后续媒体
-   处理结果缺失，uiTSK001 在 phase-3 通道循环中反复轮询。需真实资源
-   分区 dump（#2）或按 blob 的 OUT 契约补一个更完整的 bring-up 实现；
-   解除后应自然到达 tick-init → GIC ISENABLER → tick → UI/OSD。
-2. **资源分区真机 dump（忠实路径）**：用现有 NAND 读原语（`ll 0x86407618`）
-   从真机 dump 物理行 9344..~23039（约 14.6 MB），替换合成 overlay；
-   需要用户 + 相机。
-3. **program NAND 加载**：目前由 QEMU 预载；需定位 image3/loader3 读取
-   NAND page 256+ 的条件，去掉 `-device loader`。
-4. **CPU3 / core3**：查清 `0x80128000` 邮箱应填什么（Linux 入口？），
-   让第 4 核参与或明确保持 Linux 预留。
-5. SDHCI/SD 卡、传感器/PMIC/显示/USB 模型。
-6. 中断/tick：固件自身的 tick-init（worker 284 handler `0x63bad8a`）
-   会写 GIC ISENABLER——资源门通过后应自然到达，再补 SP804→GIC 需要时。
-5. **AVIO/IPU 显示通路 + RTOS tick**：让官方 UI 任务运行并写 OSD；
-   当前固件 OSD 全 0、按键也未接入官方 key 驱动。
-6. 逐步消除 3 个全链 flash 补丁，实现官方镜像零修改启动。
-7. Linux zImage / DTB 启动（可选）。
+待做（下一棒主线：点亮官方 UI/OSD `0x8DC00000`）：
+
+1. **放开 `PVC03V_SKIP_RES_SVC`（`0x63C8A7A → 0x653ee1c`）**：当前 `flash_full.bin` 已含完整 `eep_*`、`osdover`（`FDL Font`）、`osddata`，逐步关闭 `PVC03V_SKIP_RES_SVC=1`（及检查 `PVC03V_SKIP_MEDIA_INIT` `0x6449314`/`0x6449366`、`PVC03V_SKIP_SVC_WAIT` `0x6786FCA`），让固件完成 OSD 字库与图形资源装载。
+2. **打通 OpenVG / `/dev/fb0` 与 AVIO VSync 事件（写入 `0x8DC00000`）**：跟踪 `0x64df0ac` / `0x64df220` / `0x64e0298`（`/dev/fb0`、`/dev/fb1` 打开与物理帧缓冲查询 ioctl `0x8221` → `0x64d588e`，全局句柄 `0x08AB4F08`）以及 `AVIO_VFMT_FLG_LCD_VD_READY`（`0x646d5e8`）和 UI 线程 `#207/#209..#213` 的等待条件，补齐所需显示就绪/VBlank 信号使 UI 渲染落盘 `0x8DC00000`，用 `./qemu/screen.py` 验证非棋盘格画面。
+3. **后续清理**：`program` NAND 直读（去掉 `-device loader`）、收敛剩余环境变量开关。
 
 ## 8. 相关文件
 
