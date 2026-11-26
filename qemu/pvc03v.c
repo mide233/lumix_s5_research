@@ -32,6 +32,9 @@
 #include "hw/intc/arm_gic.h"
 #include "hw/loader.h"
 #include "hw/misc/unimp.h"
+#include "hw/sd/sdhci.h"
+#include "hw/sd/sd.h"
+#include "sysemu/blockdev.h"
 #include "hw/irq.h"
 #include "exec/address-spaces.h"
 #include "sysemu/reset.h"
@@ -149,6 +152,7 @@
  * The bitmap uses the firmware's keyevent codes (LEFT=2, RIGHT=0x10,
  * UP=8, DOWN=1, CENTER=0x20, Q_MENU=0x4000, ...). */
 #define PVC03V_KEY_BASE        0x7F03F000ULL
+#define PVC03V_SDHCI_BASE      0x7C300000ULL
 #define PVC03V_DEMO_BASE       0x88000000ULL
 
 /* Bring-up: per-channel control-register shim (see pvc03v_chan_ctl_write). */
@@ -341,6 +345,8 @@ typedef struct PVC03VState {
     uint32_t syscon_regs[0x1000 / 4];
     MemoryRegion key;
     qemu_irq key_irq;
+    /* Optional standard SDHCI controllers at 0x7C300000/0x7C302000. */
+    DeviceState *sdhci[3];
     uint32_t key_state;
     uint32_t key_latch;
     uint32_t key_irq_enable;
@@ -4469,6 +4475,40 @@ static void pvc03v_init(MachineState *machine)
     s->key_irq = qdev_get_gpio_in(s->gic, PVC03V_IRQ_KEY);
     s->key_trace = (getenv("PVC03V_KEY_TRACE") != NULL &&
                     strcmp(getenv("PVC03V_KEY_TRACE"), "0") != 0);
+
+    /* ---- standard SDHCI controllers (opt-in) ------------------------
+     * The RTOS drives the first two DTB nodes at 0x7C300000 and
+     * 0x7C302000.  Use QEMU's generic SDHCI model with an optional
+     * -drive if=sd card so update media can be tested without touching
+     * the baseline machine when PVC03V_SDHCI is unset. */
+    if (getenv("PVC03V_SDHCI") != NULL &&
+        strcmp(getenv("PVC03V_SDHCI"), "0") != 0) {
+        for (i = 0; i < 3; i++) {
+            DeviceState *dev = qdev_new(TYPE_SYSBUS_SDHCI);
+            DriveInfo *di;
+            SDBus *sdbus;
+
+            qdev_prop_set_uint8(dev, "sd-spec-version", 2);
+            qdev_prop_set_uint64(dev, "capareg", 0x057834b4);
+            sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+            sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0,
+                            PVC03V_SDHCI_BASE + i * 0x2000);
+            sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
+                               qdev_get_gpio_in(s->gic, 55 + i * 2));
+            s->sdhci[i] = dev;
+
+            di = drive_get(IF_SD, 0, i);
+            if (di) {
+                DeviceState *card = qdev_new(TYPE_SD_CARD);
+
+                qdev_prop_set_drive_err(card, "drive",
+                                        blk_by_legacy_dinfo(di),
+                                        &error_fatal);
+                sdbus = (SDBus *)qdev_get_child_bus(dev, "sd-bus");
+                qdev_realize_and_unref(card, BUS(sdbus), &error_fatal);
+            }
+        }
+    }
 
     /* ---- DMP SMAPH-H OpenVG/2D GPU at 0x7C168000 -------------------- */
     if (getenv("PVC03V_DMP_GPU") == NULL ||

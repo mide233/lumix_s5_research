@@ -33,7 +33,7 @@
 | **M0** | 基线、分支、计划文档 | ✅ 完成 | 分支建立；基线回归可复现 |
 | **M1a** | NAND 可写/可擦/持久化 | ✅ 完成 | `tools/nand_selftest.py`：擦除全 `0xFF`、写页回读一致、干净退出保存后冷进程仍在；基线哈希不变 |
 | **M1b** | NAND 坏块/OOB/ECC/掉电语义 | ✅ 完成 | `tools/nand_selftest.py`：坏块 `0x00` 标记擦除后保留；spare/OOB 可写回读；ECC 不可纠正位；SIGKILL 后不落盘 |
-| **M1c** | SDHCI + 虚拟 SD 卡 | ⏳ 待开始 | 固件识别卡；FAT32 可挂载；能读到 `.upd` |
+| **M1c** | SDHCI + 虚拟 SD 卡 | ⚠️ 部分完成 | 裸机 SDHCI 自检全通过（CMD0/8/55/41/2/3/7/16/17、MBR `0xaa55`）；基线启动不受影响。固件正常启动不访问控制器，FAT32 挂载/读取 `.upd` 被未建模的 RTOS media/SD 服务阻塞 |
 | **M1d** | 官方更新闭环 | ⚠️ 部分完成 | `s5_upd_main` 已能跑完并返回 0，45 项完整写入；但更新后镜像仍不能启动到 UI（见进度日志），冷启动/激活映射与 M4 相邻 |
 | **M2** | QEMU 服务 USB / 调试传输 | ⏳ 待开始 | 现有 `s5_status.py`/`s5_load_program.py` 协议可通；QMP 辅助可用 |
 | **M3a** | 完整输入矩阵/拨盘/快门/卡门/电池 | ⏳ 待开始 | 23 键逐键事件；半按/全按；模式/驱动拨盘；卡门状态 |
@@ -74,10 +74,10 @@
 
 ### M1c SDHCI + 虚拟 SD
 
-- 在 `0x7C300000`/`0x7C302000` 挂 `TYPE_SDHCI_SYSBUS`，接 GIC SPI 23/24（INTID 55/56）和 25/26（57/58）。
+- 在 `0x7C300000`/`0x7C302000`/`0x7C304000` 挂 `TYPE_SYSBUS_SDHCI`，分别接 GIC INTID 55、57、59（DTB IRQ 55/56、57/58、59/60）。
 - 先用 FAT32 镜像；把 `MC801.upd` 放进根目录。
-- 固件侧先验证卡检测、OCR/CSD、单块/多块读。
-- 若固件要求 Panasonic vendor 寄存器，再加最小 shim 并记录寄存器轨迹。
+- 裸机侧先验证卡检测、CMD0/8/55/41/2/3/7/16/17、单块读与 MBR。
+- 固件侧验证 `s5_sd_ensure_open`/`s5_sdd_read`；若固件要求 Panasonic vendor 寄存器，再加最小 shim 并记录寄存器轨迹。
 
 ### M1d 官方更新闭环
 
@@ -188,6 +188,32 @@ python3 tools/nand_selftest.py
 - 掉电语义：`PVC03V_FLASH_SAVE` 只在干净退出/显式 `+0x74` 时落盘；SIGKILL 不产生保存文件。
 - `tools/nand_selftest.py` 新增：坏块擦除保留、掉电不落盘、ECC 注入损坏后状态 `0xc2`/结果 `0x4e535531`；全套 PASS，基线 SHA256 不变。
 - 测试命令：`python3 tools/nand_selftest.py`（默认工作目录 `/tmp/nand_selftest`）。
+
+### 2026-11-27 — M1c 部分完成（SDHCI 与虚拟卡通过，固件挂载待服务层）
+
+已完成（控制器/虚拟卡层）：
+
+- `qemu/pvc03v.c` 增加 `PVC03V_SDHCI=1` 可选路径：在 `0x7C300000 + i*0x2000`（i=0..2）创建 QEMU `TYPE_SYSBUS_SDHCI`，`capareg=0x057834b4`、`sd-spec-version=2`，分别接 GIC INTID 55/57/59；每个控制器可按 `-drive if=sd,index=i` 挂一张卡。未设该环境变量时基线行为完全不变。
+- `tools/mk_sd_fat32.py`：生成 128 MiB MBR + FAT32 原始 SD 镜像，分区起始 LBA 2048、类型 `0x0c`、卷标 `LUMIX`，根目录放 `MC801.UPD`（默认取 `output/custom_v27/MC801.upd`）。QEMU 要求容量为 2 的幂，故填充到 128 MiB。
+- `tools/sdhci_selftest.S` + `tools/sdhci_selftest.py`：裸机直接驱动 SDHCI，实测 **PASS**：`magic=0x53444fff flags=0x0ff`，caps `0x057834b4`，present `0x01ff0000`，CMD8 `0x1aa`，ACMD41 `0x80ffff00`，RCA `0x45670500`，CMD17 R1 `0x900`，扇区 0 半字 `0xaa550000`（MBR 签名），缺失项为空。
+- `tools/s5_qemu_run.py` 新增 `--sd IMAGE`（自动设 `PVC03V_SDHCI=1` 并追加 SD drive）。带卡正常启动 25 s：UART 46,592 B、stderr 0、时区向导正常，证明新控制器不扰动基线。
+
+固件侧现状（尚未闭环）：
+
+- 正常启动到 20 s 时，SD 全局状态全为 0：`[0x08AB0774+0x28]` 打开标志、`[+0x30]` ctx、`0x08AF6018` 单员表、`0x08AF57C8` card_info 均未初始化；RTOS media/SD 服务未启动（与现有 `PVC03V_SKIP_MEDIA_INIT`/`SKIP_RES_SVC` 所跳过的是同一生态）。
+- `tools/sd_fw_payload.S` 在正常启动后注入尝试调用 `s5_sd_ensure_open`/`s5_sdd_read`。未 bootstrap 时分别返回 `0xA`/`9`；手工填 unit table、io 状态、信号量 8 和卡状态 1 后，`ensure_open` 仍返回 **5**（ioctl 状态异常），`s5_sdd_read` 返回 `9`。
+- QEMU SDHCI trace 只看到 vendor/保留偏移 `0x70/0x74/0x78/0x7C/0x90/0x94` 的读写，**从未访问标准命令/参数/传输寄存器**，因此固件根本没有发出 CMD0/CMD8。把控制器改映射到 base+0x100 或 base+0xC0 后访问数为 0，确认标准寄存器块就在 `0x7C300000`。
+- 读观察点命中 `0x7C300070` 的 PC 是 `0x0665134c` 的日志/错误辅助函数，不是 SD 驱动初始化。
+- GDB 注入 ARM payload 前必须清 CPSR.T（`set $cpsr = $cpsr & 0xffffffdf`），否则会把 ARM 当 Thumb 执行并在 `0x863711c2` 取指异常；之前的更新器 payload 是 Thumb，所以不需要这一步。
+
+结论：M1c 的“SDHCI 控制器 + 虚拟 FAT32 卡 + 扇区读”已可作为真机级硬件能力使用；固件自动识别/挂载/读取 `.upd` 仍被未建模的 RTOS media/SD 服务阻塞，留待服务层/冷启动阶段处理。**不得宣称固件已完成 FAT 挂载**。
+
+测试命令：
+
+```bash
+python3 tools/sdhci_selftest.py
+python3 tools/s5_qemu_run.py --tag m1c_boot --seconds 25 --sd /tmp/m1c/sd.img
+```
 
 ---
 

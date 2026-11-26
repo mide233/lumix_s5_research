@@ -74,6 +74,8 @@ def main():
     ap.add_argument("--no-screendump", action="store_true")
     ap.add_argument("--no-program-loader", action="store_true",
                     help="cold-boot program from NAND instead of a host loader")
+    ap.add_argument("--sd", metavar="IMAGE",
+                    help="attach IMAGE as SD card 0 and enable PVC03V_SDHCI")
     ap.add_argument("--program", default=None,
                     help="program image loaded at 0x86280000 (default: "
                          "output/decrypted/program.bin)")
@@ -85,6 +87,8 @@ def main():
     png = "/tmp/s5_%s.png" % args.tag
 
     env = dict(BASE_ENV)
+    if args.sd:
+        env["PVC03V_SDHCI"] = "1"
     env.update({k: v for k, v in
                 (item.split("=", 1) for item in args.env)})
 
@@ -96,6 +100,9 @@ def main():
            "-kernel", os.path.join(ROOT, "output/decrypted/loader1.bin")]
     if not args.no_program_loader:
         cmd += ["-device", "loader,file=%s,addr=0x86280000" % program]
+    if args.sd:
+        sd = os.path.abspath(args.sd)
+        cmd += ["-drive", "if=sd,index=0,format=raw,file=" + sd]
     cmd += ["-display", "none",
            "-serial", "file:" + uart,
            "-monitor", "none",

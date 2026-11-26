@@ -6,7 +6,10 @@ All scripts are executable directly (`./tools/<script>`) or via `/opt/venv/bin/p
 
 | Tool | Purpose |
 |---|---|
-| `s5_qemu_run.py` | Timed `pvc03v` QEMU run driver with QMP screendump (PNG), optional `--pmem` guest RAM capture, and UART/stderr logging. |
+| `s5_qemu_run.py` | Timed `pvc03v` QEMU run driver with QMP screendump (PNG), optional `--pmem` guest RAM capture, `--program`/`--no-program-loader` cold-boot controls, `--sd IMAGE` SDHCI card, and UART/stderr logging. |
+| `nand_selftest.py` / `.S` | Bare-metal NAND acceptance: erase all-`0xFF`, page program/readback, cold persistence, bad-block/ECC/power-loss semantics, baseline-hash protection. |
+| `mk_sd_fat32.py` | Builds an MBR + FAT32 SD image containing `MC801.UPD` for the QEMU SDHCI model. |
+| `sdhci_selftest.py` / `.S` | Bare-metal SDHCI + virtual-card acceptance (CMD0/8/55/41/2/3/7/16/17, sector-0 MBR signature). |
 | `run_gdb.sh` | Starts `pvc03v` halted at reset (`-S -gdb tcp::1234`) with the standard full-chain UI environment for `gdb-multiarch`. |
 | `parse_feed_all.py` | Decodes the real camera `L -> P` resource block map in `output/qemu/feed_all.bin`. |
 | `fnlookup.py` | Looks up VA/function entries in a local Ghidra decompilation `_index.csv` (if generated under `output/decompiled/program/`). |
