@@ -40,7 +40,7 @@
 | **M3b** | 音频捕获 | ✅ 完成 | `tools/audio_selftest.py`：官方 UI 音效队列消息（{id=1,variant=1}）→ 队列 #17 → 消费线程 → 声音表 → AVIO/DMA，捕获 44.1 kHz 单声道 s16le WAV（14,464 帧，非零样本 4,957）；PCM 音频覆盖层与基线保护通过。首次开机向导本身不产生提示音，故测试注入 UI 事件同款队列消息 |
 | **M3c** | 电源/休眠/掉电 | ✅ 完成 | `tools/power_selftest.py`：QMP stop/cont 休眠/唤醒（帧缓冲与 UART 冻结、服务仍可读、唤醒后按键继续）；虚拟电源杆 bit1 触发固件关机（960×640 黑屏、QEMU 保持存活）；新进程冷上电回到向导；`--nand` 复跑写入中 SIGKILL 掉电测试，断言不落盘、无假成功 |
 | **M4** | 无 `-device loader` 的冷启动 | ⚠️ 部分完成 | M4a 基线通过：`PVC03V_NAND_BOOT=1` 从 NAND page 256 预载 program，并恢复 image3 真实 NAND 扫描；`tools/nand_boot_selftest.py` 无 host loader 启动到 960×640 UI；M4b 自建 V2.7 镜像冷启动通过（版本字 `0x0270`），但官方更新器产物仍被 M1d 的 program 槽激活/坏块映射阻塞 |
-| **M5** | Live View 帧注入与 Linux/Core-3 | ⏳ 待开始 | 测试图进入取景；Linux 启动与 IPC（非 M1-M4 阻塞项） |
+| **M5** | Live View 帧注入与 Linux/Core-3 | ⚠️ 部分完成 | M5a 取景测试图：`PVC03V_LIVEVIEW_TEST_PATTERN=1` 在 DMP alpha=0 背景绘制彩条+灰阶，`tools/liveview_selftest.py` PASS（960×640，456,064 个彩条像素，官方 HUD 保留）；真实 sensor/IPU 帧流和 Core-3 Linux 仍未开始（非 M1-M4 阻塞项） |
 
 状态图例：✅ 完成；🚧 进行中；⏳ 待开始；⚠️ 有已知限制；❌ 失败/回退。
 
@@ -125,8 +125,11 @@
 
 ### M5 长期
 
-- Live View 测试图/帧注入，再接 sensor/IPU/JPEG/RAW。
-- Core-3 Linux + IPC + 网络。
+- M5a 取景测试图：已实现 `PVC03V_LIVEVIEW_TEST_PATTERN=1`，在 DMP
+  alpha=0 背景和 OSD 回退路径绘制 SMPTE 彩条 + 底部灰阶；官方 HUD 仍叠加
+  在上层。验收 `python3 tools/liveview_selftest.py`，960×640 截图中
+  456,064 个彩条像素，基线哈希不变。
+- 后续：真实 sensor/IPU 帧流、JPEG/RAW；Core-3 Linux + IPC + 网络。
 - 不作为 M1-M4 的阻塞项。
 
 ---
@@ -169,6 +172,9 @@ python3 tools/nand_boot_selftest.py
 
 # 自建 V2.7 镜像冷启动并验证版本字（M4b）
 python3 tools/custom_boot_selftest.py
+
+# Live View 取景测试图（M5a）
+python3 tools/liveview_selftest.py
 ```
 
 新增测试脚本统一放在 `tools/`，命名 `s5_qemu_*.py`，输出 JSON 到 `output/qemu/` 或 `/tmp`，并在本文档登记。
@@ -416,6 +422,26 @@ python3 tools/nand_boot_selftest.py
 
 ```bash
 python3 tools/custom_boot_selftest.py
+```
+
+### 2026-11-27 — M5a 取景测试图（部分完成）
+
+- 新增 `PVC03V_LIVEVIEW_TEST_PATTERN=1`：`pvc03v_osd_refresh()` 在 DMP
+  背景 alpha=0 处绘制 8 段 SMPTE 彩条 + 底部灰阶 ramp；OSD Plane A 回退
+  路径同样生效。仅机器模型环境变量，默认关闭，基线 UI 不受影响。
+- `tools/input_selftest.py` 的 `Runner` 增加 `extra_env` / `prefix`，
+  便于复用导航和 QMP 逻辑；默认行为不变。
+- 新增 `tools/liveview_selftest.py`：向导 → 时区图 → 时钟 → 无卡弹窗 →
+  Live View HUD，断言 960×640 截图中 ≥2000 个彩条像素、HUD 仍有 ≥20 色、
+  QEMU `rc=0`、基线 SHA256 不变。
+- 验收 **PASS**：960×640、278 色、456,064 个彩条像素，HUD 保留。
+- 边界：这是 HUD 背景测试图，不是 sensor/IPU 帧流；JPEG/RAW 与
+  Core-3 Linux 仍未开始。
+
+测试命令：
+
+```bash
+python3 tools/liveview_selftest.py
 ```
 
 ---

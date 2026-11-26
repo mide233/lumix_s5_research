@@ -87,13 +87,19 @@ def key_event(qcode, down):
 
 
 class Runner:
-    def __init__(self):
+    def __init__(self, extra_env=None, prefix="m3a"):
         self.proc = None
         self.qmp = None
         self.shots = []
+        self.extra_env = dict(extra_env or {})
+        self.prefix = prefix
+        self.qmp_path = "/tmp/s5_%s.qmp" % prefix
+        self.svc_path = "/tmp/s5_%s.sock" % prefix
+        self.uart_path = "/tmp/s5_%s.uart" % prefix
+        self.err_path = "/tmp/s5_%s.err" % prefix
 
     def start(self):
-        for p in (QMP, SVC, UART, ERR):
+        for p in (self.qmp_path, self.svc_path, self.uart_path, self.err_path):
             try:
                 os.unlink(p)
             except FileNotFoundError:
@@ -101,26 +107,27 @@ class Runner:
         env = dict(BASE_ENV)
         env["PVC03V_SVC"] = "1"
         env["PVC03V_KEY_TRACE"] = "1"
+        env.update(self.extra_env)
         cmd = [
             QEMU, "-M", "pvc03v", "-smp", "4",
             "-kernel", os.path.join(ROOT, "output/decrypted/loader1.bin"),
             "-device", "loader,file=%s,addr=0x86280000"
             % os.path.join(ROOT, "output/decrypted/program.bin"),
             "-display", "none",
-            "-serial", "file:" + UART,
+            "-serial", "file:" + self.uart_path,
             "-monitor", "none",
-            "-qmp", "unix:%s,server,nowait" % QMP,
+            "-qmp", "unix:%s,server,nowait" % self.qmp_path,
             "-chardev",
-            "socket,id=pvc03v-svc,path=%s,server=on,wait=off" % SVC,
+            "socket,id=pvc03v-svc,path=%s,server=on,wait=off" % self.svc_path,
         ]
         self.proc = subprocess.Popen(cmd, cwd="/tmp", env=env,
                                      stdout=subprocess.DEVNULL,
-                                     stderr=open(ERR, "wb"))
-        self.qmp_sock, self.qmp = qmp_connect(QMP)
+                                     stderr=open(self.err_path, "wb"))
+        self.qmp_sock, self.qmp = qmp_connect(self.qmp_path)
 
     def shot(self, name):
-        ppm = "/tmp/s5_m3a_%s.ppm" % name
-        png = "/tmp/s5_m3a_%s.png" % name
+        ppm = "/tmp/s5_%s_%s.ppm" % (self.prefix, name)
+        png = "/tmp/s5_%s_%s.png" % (self.prefix, name)
         r = self.qmp({"execute": "screendump",
                       "arguments": {"filename": ppm, "format": "ppm"}})
         if "error" in r:

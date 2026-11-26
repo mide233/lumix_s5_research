@@ -269,6 +269,7 @@ typedef struct PVC03VState {
     uint32_t dmp_fb_h;
     bool dmp_fb_active;
     bool dmp_surface_resized;
+    bool liveview_pattern;
     uint8_t *ram_ptr;
     QEMUTimer *dmp_timer;
     qemu_irq dmp_irq_render;
@@ -3318,6 +3319,35 @@ static const MemoryRegionOps pvc03v_key_ops = {
     .valid = { .min_access_size = 4, .max_access_size = 4 },
 };
 
+/* Emulator-only Live View test pattern.  The DMP background alpha=0 is
+ * replaced with SMPTE-style bars (plus a bottom grayscale ramp), which is
+ * useful for UI/layout work until a real sensor/IPU stream exists. */
+static void pvc03v_liveview_pixel(int x, int y, int w, int h,
+                                  uint8_t *r, uint8_t *g, uint8_t *b)
+{
+    static const uint8_t bars[8][3] = {
+        { 235, 235, 235 }, { 235, 235,  16 }, {  16, 235, 235 },
+        {  16, 235,  16 }, { 235,  16, 235 }, { 235,  16,  16 },
+        {  16,  16, 235 }, {  16,  16,  16 },
+    };
+    int bar;
+
+    if (y >= (h * 3) / 4) {
+        uint8_t v = (uint8_t)((x * 255) / (w > 0 ? w - 1 : 1));
+        *r = *g = *b = v;
+        return;
+    }
+    bar = (x * 8) / (w > 0 ? w : 1);
+    if (bar < 0) {
+        bar = 0;
+    } else if (bar > 7) {
+        bar = 7;
+    }
+    *r = bars[bar][0];
+    *g = bars[bar][1];
+    *b = bars[bar][2];
+}
+
 static void pvc03v_osd_refresh(PVC03VState *s)
 {
     DisplaySurface *surface;
@@ -3361,6 +3391,9 @@ static void pvc03v_osd_refresh(PVC03VState *s)
                 uint8_t b = px & 0xffu;
                 uint8_t bg_r = 22, bg_g = 25, bg_b = 30;
 
+                if (s->liveview_pattern) {
+                    pvc03v_liveview_pixel(x, y, w, h, &bg_r, &bg_g, &bg_b);
+                }
                 if (a == 0) {
                     r = bg_r; g = bg_g; b = bg_b;
                 } else if (a != 255) {
@@ -3395,13 +3428,17 @@ static void pvc03v_osd_refresh(PVC03VState *s)
             uint8_t g = src[2];
             uint8_t r = src[3];
             uint8_t bg = ((x >> 5) ^ (y >> 5)) & 1 ? 24 : 28;
+            uint8_t bg_r = bg, bg_g = bg + 2, bg_b = bg + 4;
 
+            if (s->liveview_pattern) {
+                pvc03v_liveview_pixel(x, y, w, h, &bg_r, &bg_g, &bg_b);
+            }
             if (a == 0) {
-                r = g = b = bg;
+                r = bg_r; g = bg_g; b = bg_b;
             } else if (a != 255) {
-                r = (r * a + bg * (255 - a)) / 255;
-                g = (g * a + (bg + 2) * (255 - a)) / 255;
-                b = (b * a + (bg + 4) * (255 - a)) / 255;
+                r = (r * a + bg_r * (255 - a)) / 255;
+                g = (g * a + bg_g * (255 - a)) / 255;
+                b = (b * a + bg_b * (255 - a)) / 255;
             }
             line[x] = (uint32_t)r << 16 | (uint32_t)g << 8 | b;
             src += 4;
@@ -4907,6 +4944,10 @@ static void pvc03v_init(MachineState *machine)
      * (pattern changed).  Purely a host-side observation aid; the guest
      * sees the same RAM it would otherwise see.
      */
+    s->liveview_pattern = getenv("PVC03V_LIVEVIEW_TEST_PATTERN") != NULL &&
+                          strcmp(getenv("PVC03V_LIVEVIEW_TEST_PATTERN"),
+                                 "0") != 0;
+
     if (getenv("PVC03V_OSD_SENTINEL") != NULL &&
         strcmp(getenv("PVC03V_OSD_SENTINEL"), "0") != 0) {
         memset(s->osd_ptr, 0xa5, (size_t)PVC03V_OSD_STRIDE * 720);

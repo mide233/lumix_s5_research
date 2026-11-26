@@ -82,6 +82,10 @@ the Live Shooting HUD; `enter` opens the Main Menu (navigable with `up`/`down`/
   so offscreen icon cache renders do not overwrite the display pointer; with
   `PVC03V_OSD_SELFTEST=1` it preserves Plane A (`0x8DC00000`, 1024×720,
   stride 4096, bytes `[A,B,G,R]`) for the factory self-test.
+- `PVC03V_LIVEVIEW_TEST_PATTERN=1` replaces the alpha=0 DMP background with
+  SMPTE-style color bars and a bottom grayscale ramp. This is an emulator-only
+  visual target for HUD/layout work; no sensor/IPU frame stream is modeled yet
+  (`tools/liveview_selftest.py`).
 
 ## Input model
 
