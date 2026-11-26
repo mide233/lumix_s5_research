@@ -37,7 +37,7 @@
 | **M1d** | 官方更新闭环 | ⚠️ 部分完成 | `s5_upd_main` 已能跑完并返回 0，45 项完整写入；但更新后镜像仍不能启动到 UI（见进度日志），冷启动/激活映射与 M4 相邻 |
 | **M2** | QEMU 服务 USB / 调试传输 | ✅ 完成 | `PVC03V_SVC` + chardev 承载 0x5C/0x9B/0x9C；`s5_status.py`/`s5_load_program.py` 经 `S5_SVC_BACKEND=qemu` 原样可通；`tools/s5_svc_selftest.py` PASS |
 | **M3a** | 完整输入矩阵/拨盘/快门/卡门/电池 | ✅ 完成 | `tools/input_selftest.py`：时区/时钟/弹窗/主菜单导航；新增 ISO/Fn1/Fn5/摇杆键位；模式/驱动拨盘、电池、AUX、卡门、电源杆 ADC/GPIO 全部可读写 |
-| **M3b** | 音频捕获 | ⏳ 待开始 | 声音表触发后可导出 WAV；至少 UI 提示音 |
+| **M3b** | 音频捕获 | ✅ 完成 | `tools/audio_selftest.py`：官方 UI 音效队列消息（{id=1,variant=1}）→ 队列 #17 → 消费线程 → 声音表 → AVIO/DMA，捕获 44.1 kHz 单声道 s16le WAV（14,464 帧，非零样本 4,957）；PCM 音频覆盖层与基线保护通过。首次开机向导本身不产生提示音，故测试注入 UI 事件同款队列消息 |
 | **M3c** | 电源/休眠/掉电 | ⏳ 待开始 | 关机、休眠、唤醒；写入中掉电后不产生“假成功” |
 | **M4** | 无 `-device loader` 的冷启动 | ⏳ 待开始 | 仅靠 NAND 启动到 UI；更新/回滚后仍可启动 |
 | **M5** | Live View 帧注入与 Linux/Core-3 | ⏳ 待开始 | 测试图进入取景；Linux 启动与 IPC（非 M1-M4 阻塞项） |
@@ -147,6 +147,9 @@ python3 tools/s5_svc_selftest.py
 
 # 输入矩阵/拨盘/卡门/电池（M3a）
 python3 tools/input_selftest.py
+
+# 音频队列/声音表/AVIO PCM 捕获（M3b）
+python3 tools/audio_selftest.py
 ```
 
 新增测试脚本统一放在 `tools/`，命名 `s5_qemu_*.py`，输出 JSON 到 `output/qemu/` 或 `/tmp`，并在本文档登记。
@@ -279,6 +282,47 @@ python3 tools/input_selftest.py
 python3 tools/s5_qemu_run.py --tag m3a --seconds 45 --svc /tmp/pvc03v-svc.sock
 # 另一终端按 qemu/keys.py 的别名发键（如 enter/back/i/f1/f5/joyleft）
 ```
+
+### 2026-11-27 — M3b 完成（音频捕获）
+
+QEMU 原先没有音频模型。M3b 在 `0x7C140600..0x7C140900` 加了一个只读镜像式
+overlay，保留 guest 对原 sysctl RAM 的写入语义，同时观察 AVIO 通道 1 的 DMA
+描述符：
+
+- 捕获触发点：`0x7C140618` 写入 PCM 源物理地址，`0x7C14061c` 写入字节长度；
+  同时把源缓冲区从 guest RAM 读出，写成 44 字节 RIFF/WAVE 头 + PCM。
+- 格式：44100 Hz、单声道、signed 16-bit little-endian；单次上限 16 MiB。
+- 环境变量：`PVC03V_AUDIO_CAPTURE=/path/out.wav` 开启捕获；
+  `PVC03V_AUDIO_TRACE=1` 打印所有音频寄存器访问。
+- 多次捕获会自动生成 `.01`、`.02`… 后缀（最多 32 个），不会覆盖首个 WAV。
+- 基线不受影响：仅设置环境变量时才注册 overlay。
+
+固件链路与触发方式：
+
+- `s5_sound_post_play_msg`（VA `0x064783b0`）把 `{type=0,id,variant,fg}` 发到
+  队列 #17；消费线程 `0x064783ea` 过滤后调用 `s5_sound_play_one
+  (0x0647994c)`，查 28 项声音表 `0x86E35100`、初始化 AVIO、写 DMA 描述符。
+- 首次开机向导/键盘导航不会产生可听提示音，`PVC03V_AUDIO_TRACE=1` 只看到
+  音频初始化写，没有 `0x618/0x61c` DMA 描述符；因此
+  `tools/audio_payload.S` 在 UI 启动后注入与 UI 事件同款的
+  `{id=1,variant=1}` 队列消息，触发完整官方播放链。
+- `tools/audio_selftest.py` 验收 **PASS**：GDB 注入 payload → 队列 #17 →
+  消费线程 → `s5_sound_play_one` → AVIO/DMA；捕获
+  `src=0x06aa3180 bytes=28,928`，WAV 14,464 帧、4,957 个非零样本、时长
+  0.328 s；QEMU `rc=0`，`guest result 0x00000000`，基线 SHA256 不变。
+
+测试命令：
+
+```bash
+python3 tools/audio_selftest.py
+# 手动带捕获启动（不注入 payload 时只会记录音频初始化写）
+python3 tools/s5_qemu_run.py --tag m3b --seconds 35 \
+  --env PVC03V_AUDIO_CAPTURE=/tmp/m3b.wav --env PVC03V_AUDIO_TRACE=1
+```
+
+已知限制：首次开机向导默认无按键提示音；真实 UI 按键/触摸触发点尚未在
+QEMU 中产生音频请求。音频捕获链路本身已由官方队列消息打通，后续接入触摸
+或完成向导进入拍摄态后可直接复用。
 
 ---
 

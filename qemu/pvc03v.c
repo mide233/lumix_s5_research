@@ -101,6 +101,12 @@
 #define PVC03V_NAND_EXIT_MAGIC 0x50565854u /* "PVXT" */
 /* Boot window switch (loader1 writes 0x102, loader2 writes 0x104). */
 #define PVC03V_BOOTWIN_BASE    0x7C148000ULL
+/* Audio DMA channel 1 register window (inside the 0x7C000000 sysctl RAM).
+ * Opt-in capture overlays this range so the PCM source/length written by the
+ * firmware's AVIO layer can be copied out without changing guest state. */
+#define PVC03V_AUDIO_BASE      0x7C140600ULL
+#define PVC03V_AUDIO_SIZE      0x300
+#define PVC03V_AUDIO_MAX_BYTES (16 * MiB)
 /* loader2's DDR handshake register. */
 #define PVC03V_DDR_HANDSHAKE   0x7C015210ULL
 /* DDR PHY register block touched by the loader2 body. */
@@ -244,6 +250,12 @@ typedef struct PVC03VState {
     /* Bring-up: entry stub for the resource-partition SRAM helper. */
     MemoryRegion sram_helper;
     MemoryRegion sysctl;
+    MemoryRegion audio_cap;
+    uint32_t audio_src;
+    uint32_t audio_len;
+    int audio_captures;
+    const char *audio_path;
+    bool audio_trace;
     MemoryRegion stage_status;
     /* DMP SMAPH-H OpenVG/2D GPU at 0x7C168000 (IRQs 256/257/258). */
     MemoryRegion dmp_gpu;
@@ -2801,6 +2813,146 @@ static const MemoryRegionOps pvc03v_media_dsp1_hs_ops = {
     .valid = { .min_access_size = 1, .max_access_size = 4 },
 };
 
+/* ---- Audio DMA capture (M3b) --------------------------------------------
+ * The AVIO layer programs DMA channel 1 through the sysctl window.  The
+ * registers at 0x7C140618 (source PA) and 0x7C14061c (byte length) are
+ * written for every PCM burst; the overlay below mirrors all accesses back
+ * into the original sysctl RAM and, when PVC03V_AUDIO_CAPTURE is set, copies
+ * the source buffer out as a 44.1 kHz mono s16le WAV. */
+static void pvc03v_audio_put16(uint8_t *p, uint16_t v)
+{
+    p[0] = v & 0xff;
+    p[1] = (v >> 8) & 0xff;
+}
+
+static void pvc03v_audio_put32(uint8_t *p, uint32_t v)
+{
+    p[0] = v & 0xff;
+    p[1] = (v >> 8) & 0xff;
+    p[2] = (v >> 16) & 0xff;
+    p[3] = (v >> 24) & 0xff;
+}
+
+static void pvc03v_audio_capture(PVC03VState *s)
+{
+    uint32_t len = s->audio_len & ~1u;
+    uint8_t *buf, hdr[44];
+    char *name;
+    FILE *f;
+    MemTxResult res;
+    uint32_t i, nonzero = 0;
+
+    if (!s->audio_path || s->audio_src == 0 || len < 2 ||
+        len > PVC03V_AUDIO_MAX_BYTES) {
+        if (s->audio_trace) {
+            error_report("pvc03v.audio: skip capture src=%#x len=%u",
+                         s->audio_src, s->audio_len);
+        }
+        return;
+    }
+    if (s->audio_captures >= 32) {
+        return;
+    }
+
+    name = s->audio_captures == 0 ? g_strdup(s->audio_path) :
+           g_strdup_printf("%s.%02d", s->audio_path, s->audio_captures);
+    buf = g_malloc(len);
+    res = address_space_read(&address_space_memory, s->audio_src,
+                             MEMTXATTRS_UNSPECIFIED, buf, len);
+    if (res != MEMTX_OK) {
+        error_report("pvc03v.audio: read failed src=%#x len=%u",
+                     s->audio_src, len);
+        g_free(buf);
+        g_free(name);
+        return;
+    }
+    for (i = 0; i + 1 < len; i += 2) {
+        if (buf[i] || buf[i + 1]) {
+            nonzero++;
+        }
+    }
+
+    memcpy(hdr, "RIFF", 4);
+    pvc03v_audio_put32(hdr + 4, 36 + len);
+    memcpy(hdr + 8, "WAVEfmt ", 8);
+    pvc03v_audio_put32(hdr + 16, 16);
+    pvc03v_audio_put16(hdr + 20, 1);       /* PCM */
+    pvc03v_audio_put16(hdr + 22, 1);       /* mono */
+    pvc03v_audio_put32(hdr + 24, 44100);
+    pvc03v_audio_put32(hdr + 28, 44100 * 2);
+    pvc03v_audio_put16(hdr + 32, 2);
+    pvc03v_audio_put16(hdr + 34, 16);
+    memcpy(hdr + 36, "data", 4);
+    pvc03v_audio_put32(hdr + 40, len);
+
+    f = fopen(name, "wb");
+    if (!f) {
+        error_report("pvc03v.audio: cannot open %s", name);
+        g_free(buf);
+        g_free(name);
+        return;
+    }
+    fwrite(hdr, 1, sizeof(hdr), f);
+    fwrite(buf, 1, len, f);
+    fclose(f);
+    error_report("pvc03v.audio: captured %s src=%#x bytes=%u nonzero=%u",
+                 name, s->audio_src, len, nonzero);
+    s->audio_captures++;
+    g_free(buf);
+    g_free(name);
+}
+
+static uint64_t pvc03v_audio_cap_read(void *opaque, hwaddr offset,
+                                      unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint8_t *p = memory_region_get_ram_ptr(&s->sysctl) +
+                 (PVC03V_AUDIO_BASE - PVC03V_SYSCTL_BASE);
+    uint64_t v = 0;
+    unsigned i;
+
+    if (offset + size > PVC03V_AUDIO_SIZE) {
+        return 0;
+    }
+    for (i = 0; i < size; i++) {
+        v |= (uint64_t)p[offset + i] << (8 * i);
+    }
+    return v;
+}
+
+static void pvc03v_audio_cap_write(void *opaque, hwaddr offset,
+                                   uint64_t value, unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint8_t *p = memory_region_get_ram_ptr(&s->sysctl) +
+                 (PVC03V_AUDIO_BASE - PVC03V_SYSCTL_BASE);
+    unsigned i;
+
+    if (offset + size > PVC03V_AUDIO_SIZE) {
+        return;
+    }
+    for (i = 0; i < size; i++) {
+        p[offset + i] = (value >> (8 * i)) & 0xff;
+    }
+    if (s->audio_trace) {
+        error_report("pvc03v.audio: write +%#x = %#x size=%u",
+                     (unsigned)offset, (unsigned)value, size);
+    }
+    if (offset == 0x18) {
+        s->audio_src = value;
+    } else if (offset == 0x1c) {
+        s->audio_len = value;
+        pvc03v_audio_capture(s);
+    }
+}
+
+static const MemoryRegionOps pvc03v_audio_cap_ops = {
+    .read = pvc03v_audio_cap_read,
+    .write = pvc03v_audio_cap_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
 /* Boot window selector: loader1 writes 0x102 to map the low VA window onto
  * SRAM+0x28000 (loader2 header), loader2 writes 0x104 to map it back to the
  * low RAM buffer that receives image3. */
@@ -4484,6 +4636,15 @@ static void pvc03v_init(MachineState *machine)
     memory_region_init_ram(&s->sysctl, NULL, "pvc03v.sysctl",
                            PVC03V_SYSCTL_SIZE, &error_fatal);
     memory_region_add_subregion(sysmem, PVC03V_SYSCTL_BASE, &s->sysctl);
+
+    s->audio_path = getenv("PVC03V_AUDIO_CAPTURE");
+    s->audio_trace = getenv("PVC03V_AUDIO_TRACE") != NULL;
+    if ((s->audio_path && s->audio_path[0]) || s->audio_trace) {
+        memory_region_init_io(&s->audio_cap, NULL, &pvc03v_audio_cap_ops, s,
+                              "pvc03v.audio_cap", PVC03V_AUDIO_SIZE);
+        memory_region_add_subregion_overlap(sysmem, PVC03V_AUDIO_BASE,
+                                            &s->audio_cap, 2);
+    }
 
     /* Bring-up: stage-completion bits (see pvc03v_stage_status_read). */
     if (getenv("PVC03V_STAGE_STATUS_STUB") == NULL ||

@@ -134,6 +134,12 @@ the OSD planes with 0xA5/0x5A as an observation aid.
 S5_QEMU_SVC=/tmp/pvc03v-svc.sock python3 tools/s5_status.py`. See
 `notes/QEMU_FIDELITY_ROADMAP.md` for the full M1/M2 acceptance record.
 
+Audio capture is opt-in: `PVC03V_AUDIO_CAPTURE=/tmp/out.wav` overlays the
+AVIO channel-1 descriptor registers at `0x7C140618`/`0x7C14061c` and writes
+each PCM burst as a 44.1 kHz mono s16le WAV; `PVC03V_AUDIO_TRACE=1` logs the
+register accesses. See `tools/audio_selftest.py` for the official queue →
+consumer → sound-table → AVIO path.
+
 `pvc03v.ctl` at `0x7F03E000` exposes the mode dial (`+0x00`), drive dial
 (`+0x04`), battery ADC (`+0x08`), AUX ADC (`+0x0C`) and control flags
 (`+0x10`, bit0 card door, bit1 power off). Initial values come from
