@@ -59,6 +59,7 @@ Thumbs.db
 .vscode/
 # --- RE 工具链大文件（ghidra/JDK 安装体，可重新下载）---
 tools_re/ghidra.zip
+tools_re/*.part
 tools_re/ghidra_install/
 tools_re/jdk/
 tools_re/jdk21/

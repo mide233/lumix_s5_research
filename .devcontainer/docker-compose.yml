@@ -5,8 +5,16 @@ services:
       dockerfile: Dockerfile
     image: s5-reverse-dev:latest
     privileged: true
+    # Host networking keeps the USB service interface and the OpenCode
+    # background server (default 127.0.0.1:4001) on the host's network stack.
     network_mode: host
     init: true
+    # Keep running after VS Code disconnects and across Docker restarts.
+    restart: unless-stopped
+    environment:
+      OPENCODE_SERVER_ENABLED: "${OPENCODE_SERVER_ENABLED:-1}"
+      OPENCODE_SERVER_PORT: "${OPENCODE_SERVER_PORT:-4001}"
+      OPENCODE_SERVER_HOST: "${OPENCODE_SERVER_HOST:-127.0.0.1}"
     working_dir: /work
     command: /bin/sh -c "while sleep 1000; do :; done"
     volumes:

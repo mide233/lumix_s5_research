@@ -1,9 +1,19 @@
 #!/bin/bash
 # Ghidra headless farm for S5 full RE (P0-P5). Sequential; validation-gated.
 set -u
-export JAVA_HOME="${JAVA_HOME:-$(ls -d /work/tools_re/jdk25/jdk-25* 2>/dev/null | head -1 || dirname "$(dirname "$(readlink -f "$(command -v java)")")")}"
+if [ -z "${JAVA_HOME:-}" ]; then
+  JAVA_HOME=$(ls -d /work/tools_re/jdk25/jdk-25* 2>/dev/null | head -1 || true)
+  if [ -z "$JAVA_HOME" ]; then
+    JAVA_HOME=$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")
+  fi
+fi
+export JAVA_HOME
 export PATH="$JAVA_HOME/bin:$PATH"
-AH=/work/tools_re/ghidra_install/ghidra_12.2_PUBLIC/support/analyzeHeadless
+AH=$(find /work/tools_re/ghidra_install -maxdepth 3 -name analyzeHeadless -type f 2>/dev/null | head -1 || true)
+if [ -z "$AH" ]; then
+  echo "Ghidra not found under /work/tools_re/ghidra_install; run .devcontainer/scripts/provision-re-tools.sh --ghidra" >&2
+  exit 1
+fi
 PROJDIR=/work/tools_re/ghidra_projects
 PROJ=Farm
 SDIR=/work/tools_re/ghidra_scripts
