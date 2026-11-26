@@ -39,7 +39,7 @@
 | **M3a** | 完整输入矩阵/拨盘/快门/卡门/电池 | ✅ 完成 | `tools/input_selftest.py`：时区/时钟/弹窗/主菜单导航；新增 ISO/Fn1/Fn5/摇杆键位；模式/驱动拨盘、电池、AUX、卡门、电源杆 ADC/GPIO 全部可读写 |
 | **M3b** | 音频捕获 | ✅ 完成 | `tools/audio_selftest.py`：官方 UI 音效队列消息（{id=1,variant=1}）→ 队列 #17 → 消费线程 → 声音表 → AVIO/DMA，捕获 44.1 kHz 单声道 s16le WAV（14,464 帧，非零样本 4,957）；PCM 音频覆盖层与基线保护通过。首次开机向导本身不产生提示音，故测试注入 UI 事件同款队列消息 |
 | **M3c** | 电源/休眠/掉电 | ✅ 完成 | `tools/power_selftest.py`：QMP stop/cont 休眠/唤醒（帧缓冲与 UART 冻结、服务仍可读、唤醒后按键继续）；虚拟电源杆 bit1 触发固件关机（960×640 黑屏、QEMU 保持存活）；新进程冷上电回到向导；`--nand` 复跑写入中 SIGKILL 掉电测试，断言不落盘、无假成功 |
-| **M4** | 无 `-device loader` 的冷启动 | ⚠️ 部分完成 | M4a 基线通过：`PVC03V_NAND_BOOT=1` 从 NAND page 256 预载 program，并恢复 image3 真实 NAND 扫描；`tools/nand_boot_selftest.py` 无 host loader 启动到 960×640 UI；M4b 更新/回滚镜像仍被 M1d 的 program 槽激活/资源 staging 阻塞 |
+| **M4** | 无 `-device loader` 的冷启动 | ⚠️ 部分完成 | M4a 基线通过：`PVC03V_NAND_BOOT=1` 从 NAND page 256 预载 program，并恢复 image3 真实 NAND 扫描；`tools/nand_boot_selftest.py` 无 host loader 启动到 960×640 UI；M4b 自建 V2.7 镜像冷启动通过（版本字 `0x0270`），但官方更新器产物仍被 M1d 的 program 槽激活/坏块映射阻塞 |
 | **M5** | Live View 帧注入与 Linux/Core-3 | ⏳ 待开始 | 测试图进入取景；Linux 启动与 IPC（非 M1-M4 阻塞项） |
 
 状态图例：✅ 完成；🚧 进行中；⏳ 待开始；⚠️ 有已知限制；❌ 失败/回退。
@@ -117,8 +117,11 @@
     让 image3 真实扫描路径运行。
   - 验收：`python3 tools/nand_boot_selftest.py`，无 host loader 到
     960×640/20 色时区向导，UART 129,689 B，基线哈希不变。
-- M4b 更新/回滚冷启动：依赖 M1d 的 program 槽激活、真实资源分区 staging；
-  当前更新镜像仍不能启动到 UI，未通过前 M4 总体保持“部分完成”。
+- M4b 更新/回滚冷启动：自建 `output/custom_v27/flash_v27.bin`
+  （基线资源 + page 256 的 V2.7 program）已能无 host loader 冷启动，
+  `tools/custom_boot_selftest.py` 读到版本字 `0x0270`。
+  官方更新器直接产出的镜像仍不能启动：M1d 的 program 槽激活、
+  坏块逻辑映射和真实资源分区 staging 尚未闭环，故 M4 总体仍为“部分完成”。
 
 ### M5 长期
 
@@ -163,6 +166,9 @@ python3 tools/power_selftest.py --nand
 
 # 无 host program loader 的 NAND 冷启动（M4a）
 python3 tools/nand_boot_selftest.py
+
+# 自建 V2.7 镜像冷启动并验证版本字（M4b）
+python3 tools/custom_boot_selftest.py
 ```
 
 新增测试脚本统一放在 `tools/`，命名 `s5_qemu_*.py`，输出 JSON 到 `output/qemu/` 或 `/tmp`，并在本文档登记。
@@ -387,6 +393,29 @@ M4a 用机器内的 boot-ROM assist 替代 host loader：
 
 ```bash
 python3 tools/nand_boot_selftest.py
+```
+
+### 2026-11-27 — M4b 自建 V2.7 镜像冷启动通过（官方更新产物仍待闭环）
+
+`output/custom_v27/flash_v27.bin` 是 `tools/mk_custom_v27.py` 生成的 132 MiB
+私有镜像：基线 loader/resource + page 256 的 V2.7 补丁 program。用
+`PVC03V_NAND_BOOT=1` 从该 NAND 预载 program，不加载任何 host
+`-device loader`：
+
+- 验收 **PASS**：`python3 tools/custom_boot_selftest.py`，UART 81,810 B，
+  截图 960×640/19 色；QMP 读 program VA `0x863B0000` 得到 `70 02 70 02`
+  （小端 `0x0270`），证明执行的是 V2.7 program；stderr 仅 preload 日志。
+- 这说明 boot-ROM assist + 真实 image3 扫描可以启动自建更新镜像。
+- **未闭环**：官方更新器 run20 产出的 1 GiB flash 仍不能启动。其 program
+  写入按坏块跳过写成多个不连续的 64-page 块，随后又被资源分配的 spare
+  块回收（stderr 可见 `erase ... page=9920`），说明当前 NAND 模型的
+  logical block mapping / 坏块表 / program 槽激活与真机不一致。M4b 的
+  “官方更新器产物 + 回滚”仍依赖 M1d/M1b 的 FTL 映射工作。
+
+测试命令：
+
+```bash
+python3 tools/custom_boot_selftest.py
 ```
 
 ---
