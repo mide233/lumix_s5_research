@@ -34,6 +34,7 @@
 | `tools/README.md` | `tools/` 脚本用途与风险分级（QEMU / 离线 / 只读 USB / 易失 RAM） |
 | `src/README.md` | 14 模块固件重建源码树导航（`boot`/`updater`/`sound`/`storage`/`koutei`/`input`/`psm`/`upnp`/`transfer`/`sysutil`/`platform`/`coproc`/`system`/`map`） |
 | `notes/QEMU.md` | QEMU `pvc03v` 完整技术参考（2 GiB 内存图、26 SP804、VD IRQ、DMP GPU、按键矩阵、回归与调试） |
+| `notes/CUSTOM_FW_AND_SD_EXPLORATION.md` | **V2.9→2.7 定制固件（“我要玩原神”）与零注入 SD 侧载双主题探索记录**（含 QEMU 实拍验收、48 分区 SD 审计终判、单机安全分阶段刷写与回滚方案） |
 | `notes/VERIFIED_FACTS.md` | **真机已验证事实总账**（冲突时以此为准） |
 | `notes/PROJECT_GOAL_AND_PLAN.md` | 相机 SD 侧载顶层目标、路线对比与阶段状态 |
 | `notes/CANDIDATE_PATHS_CHECKLIST.md` | SD 侧载 / 最小改机候选取证清单（含各路线当前判定） |

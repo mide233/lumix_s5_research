@@ -17,6 +17,7 @@ All scripts are executable directly (`./tools/<script>`) or via `/opt/venv/bin/p
 |---|---|
 | `s5_5round_scan.py` | Verifies 5-round / 10-round AES-128-CBC keys against `official_firmware/S5___V29.bin` partitions (reproduces the slot-88 41/41 PASS proof). |
 | `mk_sfx_bin.py` | Builds a standalone ARM Thumb `LUMIX_SFX.BIN` user binary for custom focus-beep PCM replacement via SD sideload. |
+| `mk_custom_v27.py` | Builds customized V2.90 -> V2.70 (`我要玩原神`) derived partitions, staged minimal UPD containers (`MC801*.upd`), and QEMU image `output/custom_v27/flash_v27.bin` (strictly read-only on official assets). |
 
 ## 3. Camera Service-USB — Read-Only (`04da:2370`, USB 2.0 High Speed)
 
