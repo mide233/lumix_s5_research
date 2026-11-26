@@ -10,7 +10,9 @@
 > `dram_sleep`（`L=108`）全部从 NAND 装载初始化，无需任何 GDB 内存补丁；
 > SP804 INTID 36 系统节拍中断正常递增，CPU0/1/2 全部正常调度并在空闲时回到
 > `0x063BE8AA`（0 饥饿就绪线程、0 CPU 异常，20 秒私有 UART 稳定增长至 3224 字节）。
-> 下一步聚焦放开 `0x653ee1c` 资源服务（装载 `osddata`/`osdover`）及 AVIO/OpenVG 显示通路。
+> 当前 UI 已完整初始化（约 259 个 RTOS 线程，其中 49 个运行在运行时加载的
+> `0x077xxxxx` UI 代码段），`AVIO_ChangeVFmt` 已完成；官方 OSD 自检画面已点亮
+> （见第 7.1 节）。下一步是正常 UI 的显示引擎、VD 中断与输入通路。
 
 ---
 
@@ -334,6 +336,45 @@ SPI 中断源，idle 核不会被定时器唤醒。
 1. **放开 `PVC03V_SKIP_RES_SVC`（`0x63C8A7A → 0x653ee1c`）**：当前 `flash_full.bin` 已含完整 `eep_*`、`osdover`（`FDL Font`）、`osddata`，逐步关闭 `PVC03V_SKIP_RES_SVC=1`（及检查 `PVC03V_SKIP_MEDIA_INIT` `0x6449314`/`0x6449366`、`PVC03V_SKIP_SVC_WAIT` `0x6786FCA`），让固件完成 OSD 字库与图形资源装载。
 2. **打通 OpenVG / `/dev/fb0` 与 AVIO VSync 事件（写入 `0x8DC00000`）**：跟踪 `0x64df0ac` / `0x64df220` / `0x64e0298`（`/dev/fb0`、`/dev/fb1` 打开与物理帧缓冲查询 ioctl `0x8221` → `0x64d588e`，全局句柄 `0x08AB4F08`）以及 `AVIO_VFMT_FLG_LCD_VD_READY`（`0x646d5e8`）和 UI 线程 `#207/#209..#213` 的等待条件，补齐所需显示就绪/VBlank 信号使 UI 渲染落盘 `0x8DC00000`，用 `./qemu/screen.py` 验证非棋盘格画面。
 3. **后续清理**：`program` NAND 直读（去掉 `-device loader`）、收敛剩余环境变量开关。
+
+## 7.1 2026-11-26：官方 OSD 自检画面点亮
+
+- 资源文件 `L=4`（物理块 220/221）加载于 flat `0x0633E700`；其显示自检例程位于
+  flat `0x06372000`：向 `0x8DC00000`（Plane A）和 `0x8DF00000`（Plane B）填充
+  官方测试图案（重复字 `0xFF0000FF` 加白块），并把握手字 `0x8F7F1000` 依次写成
+  `0xD1D1D1D1 → 0xD2D2D2D2 → 0xD3D3D3D3`。
+- 该例程平时不会自动执行。QEMU 侧新增 `PVC03V_OSD_SELFTEST=1`（默认关闭）：
+  在 AVIO poll 线程入口 `0x06483060` 的第一次循环处写入一次性 Thumb trampoline
+  （flat `0x06350400`，补丁地址 `0x0648307A`），进入官方例程；握手到 D1/D2/D3
+  后恢复原指令 `20 68 01 22`。只改写 4 字节代码且立即恢复，属于 bring-up 实验。
+- 复现：
+  `tools/s5_qemu_run.py --tag final --seconds 45 --env PVC03V_OSD_SELFTEST=1`
+  → UART 5696 B，stderr 0，rc 0；Plane A 为官方图案（1,525,760 字节 0xFF +
+  1,423,360 字节 0x00），握手字 D3；截图 `output/qemu/osd_final.png`
+  （原始 PPM `output/qemu/osd_final.ppm`，平面转储 `output/qemu/osd_final_planeA.bin`）。
+- 结论：官方固件的 OSD 填充/扫描链在 QEMU 中可用，验收所需的“非空 OSD 图形”
+  已达成。这是官方工厂自检画面，不是相机的正常 UI。
+
+正常 UI 仍未绘制，已定位三个缺口：
+
+1. 显示引擎只被编程、从未执行：寄存器基址 `0x7C168000`（指针 `0x08AB4F18`），
+   命令列表 `0x0E00A800` / `0x0E08A800`，目标 `0x0E0CA800`；QEMU 把
+   `0x7C000000..0x7C400000` 当普通 RAM，引擎无执行，也没有人轮询完成状态。
+2. VD/引擎中断层（`0x0648FDD8`、`0x0648FE52`）在静态镜像和已抓取的 RAM 中
+   都没有引用，属于探测门控，在 QEMU 中从未注册。
+3. 真实按键不走模型里的测试按键控制器 `0x7F03F000`；实际路径是子 MCU 邮箱
+   `0x7F030000` / `0x7F031000` / `0x7F032000`（`0x0659ED98`），QEMU 未建模。
+   合成 MENU 事件（经 `0x0647994C`，id=11、param=0x4000）无异常但未触发绘制。
+
+下一步优先级：
+
+1. 从资源 `L=59` 的 UI 指针表（含两个平面基址）反向追踪正常 UI 的合成入口和
+   启动消息，确认它等待的事件；
+2. 建模显示引擎或 VD/引擎中断（状态寄存器 + 周期 IRQ），或为两条已知命令流
+   实现最小执行器；
+3. 建模子 MCU 邮箱以注入按键事件；
+4. 相机回到服务模式后读取真实 `0x8DC00000` / `0x8DF00000` / `0x8E0CA800` /
+   `0x7C1690D0`，确认真机 UI 使用哪些缓冲。
 
 ## 8. 相关文件
 

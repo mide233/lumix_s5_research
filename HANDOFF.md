@@ -25,9 +25,12 @@ this project: non-empty OSD Plane A (`0x8DC00000`) captured through
   iteration of the AVIO poll thread (`0x06483060`) via a trampoline at
   `0x06350400`; the original instructions are restored on the D1 handshake.
   Result: plane A = `0xFF0000FF` pattern + a white block, magic `0xD3D3D3D3`,
-  screenshot `output/qemu/osd_selftest.png` (plane dump
-  `output/qemu/osd_selftest_planeA.bin`).
-- `./qemu/screen.py` / QMP screendump captures the model's OSD scanout correctly.
+  screenshot `output/qemu/osd_final.png` (raw PPM
+  `output/qemu/osd_final.ppm`, plane dump `output/qemu/osd_final_planeA.bin`).
+  Reproduce: `tools/s5_qemu_run.py --tag final --seconds 45
+  --env PVC03V_OSD_SELFTEST=1` (UART 5696 B, stderr 0, rc 0).
+  `./qemu/screen.py` / QMP screendump captures the model's OSD scanout correctly.
+  This is the official factory display self-test, not the camera's normal UI.
 
 ### Still open (normal UI content)
 - In a normal boot the official UI never writes the OSD planes; plane A stays
@@ -45,6 +48,10 @@ this project: non-empty OSD Plane A (`0x8DC00000`) captured through
   sub-MCU mailbox channels `0x7F030000` / `0x7F031000` / `0x7F032000`
   (`0x0659ED98`), which QEMU does not model, so QMP key injection cannot drive
   the UI.
+- A synthetic MENU event injected through the system event handler `0x0647994C`
+  (id=11, param=0x4000, one-shot trampoline from the AVIO poll thread) ran
+  without faults but produced no OSD writes — the id/param mapping or the
+  expected consumer state is still unknown.
 - No live-view sensor frames and no lens/sensor status, so the UI may legitimately
   choose a black screen; this needs confirmation against the real camera.
 
@@ -83,8 +90,9 @@ this project: non-empty OSD Plane A (`0x8DC00000`) captured through
 - Commit locally only, never push; no large binaries in git (`output/` ignored).
 
 ## Next steps
-1. Decide whether the factory OSD test pattern is acceptable as the OSD milestone;
-   if not, continue below.
+1. OSD milestone (official firmware drawing non-empty graphics into plane A) is
+   met by the factory self-test. If the camera's normal UI is required instead,
+   continue below.
 2. Find the normal UI's screen-composition trigger: the UI banks hold a data table
    (resource L=59) with the plane bases; trace its consumers to the render code and
    the event/message that starts composition.
