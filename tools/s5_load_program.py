@@ -12,7 +12,10 @@ import sys, struct, json
 
 import os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import s5svc_linux as S
+if os.environ.get("S5_SVC_BACKEND", "usb") == "qemu":
+    import s5svc_qemu as S
+else:
+    import s5svc_linux as S
 
 HOOK = 0x8647994C                       # focus-sound wrapper (called on half-press)
 HOOK_ORIG = bytes.fromhex('f0b591b00d460446')   # push/sub/mov r5/mov r4

@@ -76,6 +76,8 @@ def main():
                     help="cold-boot program from NAND instead of a host loader")
     ap.add_argument("--sd", metavar="IMAGE",
                     help="attach IMAGE as SD card 0 and enable PVC03V_SDHCI")
+    ap.add_argument("--svc", metavar="PATH",
+                    help="enable the pvc03v service protocol on Unix socket PATH")
     ap.add_argument("--program", default=None,
                     help="program image loaded at 0x86280000 (default: "
                          "output/decrypted/program.bin)")
@@ -89,6 +91,8 @@ def main():
     env = dict(BASE_ENV)
     if args.sd:
         env["PVC03V_SDHCI"] = "1"
+    if args.svc:
+        env["PVC03V_SVC"] = "1"
     env.update({k: v for k, v in
                 (item.split("=", 1) for item in args.env)})
 
@@ -103,6 +107,12 @@ def main():
     if args.sd:
         sd = os.path.abspath(args.sd)
         cmd += ["-drive", "if=sd,index=0,format=raw,file=" + sd]
+    if args.svc:
+        svc = os.path.abspath(args.svc)
+        if os.path.exists(svc):
+            os.unlink(svc)
+        cmd += ["-chardev",
+                "socket,id=pvc03v-svc,path=%s,server=on,wait=off" % svc]
     cmd += ["-display", "none",
            "-serial", "file:" + uart,
            "-monitor", "none",

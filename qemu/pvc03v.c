@@ -25,6 +25,7 @@
 #include "hw/boards.h"
 #include "hw/char/serial.h"
 #include "chardev/char.h"
+#include "chardev/char-fe.h"
 #include "hw/qdev-properties.h"
 #include "hw/sysbus.h"
 #include "hw/arm/boot.h"
@@ -153,6 +154,7 @@
  * UP=8, DOWN=1, CENTER=0x20, Q_MENU=0x4000, ...). */
 #define PVC03V_KEY_BASE        0x7F03F000ULL
 #define PVC03V_SDHCI_BASE      0x7C300000ULL
+#define PVC03V_SVC_BUF_SIZE    2048
 #define PVC03V_DEMO_BASE       0x88000000ULL
 
 /* Bring-up: per-channel control-register shim (see pvc03v_chan_ctl_write). */
@@ -347,6 +349,11 @@ typedef struct PVC03VState {
     qemu_irq key_irq;
     /* Optional standard SDHCI controllers at 0x7C300000/0x7C302000. */
     DeviceState *sdhci[3];
+    /* Optional out-of-band service char backend (PVC03V_SVC). */
+    CharBackend svc_chr;
+    uint8_t svc_buf[PVC03V_SVC_BUF_SIZE];
+    size_t svc_len;
+    bool svc_trace;
     uint32_t key_state;
     uint32_t key_latch;
     uint32_t key_irq_enable;
@@ -4000,6 +4007,194 @@ static void pvc03v_reset(void *opaque)
     }
 }
 
+/* ---- out-of-band service channel -------------------------------------
+ * The real camera exposes a vendor USB endpoint for diagnostics.  QEMU
+ * cannot be a USB peripheral, so PVC03V_SVC attaches the same fixed-size
+ * request/reply protocol to a chardev (normally a Unix socket).  The
+ * transport is intentionally outside the guest CPU: it reads/writes guest
+ * RAM like the service firmware does, without modifying the official
+ * boot chain or requiring guest-side code.
+ */
+
+static uint16_t pvc03v_svc_le16(const uint8_t *p)
+{
+    return p[0] | (p[1] << 8);
+}
+
+static uint32_t pvc03v_svc_le32(const uint8_t *p)
+{
+    return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint8_t pvc03v_svc_checksum(const uint8_t *p, size_t len)
+{
+    unsigned sum = 0;
+    size_t i;
+
+    for (i = 1; i + 2 < len; i++) {
+        sum += p[i];
+    }
+    return sum & 0xff;
+}
+
+static void pvc03v_svc_finish(uint8_t *reply, size_t len)
+{
+    reply[len - 2] = pvc03v_svc_checksum(reply, len);
+    reply[len - 1] = 0;
+}
+
+static void pvc03v_svc_handle(PVC03VState *s, const uint8_t *req, size_t len)
+{
+    uint8_t reply[1030];
+    size_t rlen = req[0] == 0x01 ? 1030 : 16;
+    uint8_t op = req[3];
+    uint32_t addr;
+    uint16_t value;
+    MemTxResult res;
+
+    memset(reply, 0, sizeof(reply));
+    reply[0] = req[0];
+    reply[1] = 0x00;
+    reply[2] = 0xff;
+
+    if (req[len - 1] != 0 ||
+        req[len - 2] != pvc03v_svc_checksum(req, len)) {
+        if (s->svc_trace) {
+            error_report("pvc03v.svc: bad checksum op=0x%02x", op);
+        }
+        reply[3] = 0x00;
+        pvc03v_svc_finish(reply, rlen);
+        qemu_chr_fe_write_all(&s->svc_chr, reply, rlen);
+        return;
+    }
+
+    switch (op) {
+    case 0x5c: {
+        uint32_t end;
+
+        if (len != 1030) {
+            reply[3] = 0x00;
+            break;
+        }
+        addr = pvc03v_svc_le32(req + 4);
+        end = pvc03v_svc_le32(req + 8);
+        if (end < addr || end - addr != 1024 || (addr & 1023)) {
+            if (s->svc_trace) {
+                error_report("pvc03v.svc: bad 0x5c range 0x%08x..0x%08x",
+                             addr, end);
+            }
+            reply[3] = 0x00;
+            break;
+        }
+        res = address_space_read(&address_space_memory, addr,
+                                 MEMTXATTRS_UNSPECIFIED, reply + 4, 1024);
+        if (res != MEMTX_OK) {
+            if (s->svc_trace) {
+                error_report("pvc03v.svc: 0x5c read failed at 0x%08x", addr);
+            }
+            reply[3] = 0x00;
+            break;
+        }
+        reply[3] = 0x05;
+        if (s->svc_trace) {
+            error_report("pvc03v.svc: read 0x%08x (1 KiB)", addr);
+        }
+        break;
+    }
+    case 0x9b:
+        addr = pvc03v_svc_le32(req + 4);
+        res = address_space_read(&address_space_memory, addr,
+                                 MEMTXATTRS_UNSPECIFIED, &value, 2);
+        if (res != MEMTX_OK) {
+            reply[3] = 0x00;
+            break;
+        }
+        reply[3] = 0x36;
+        reply[4] = value & 0xff;
+        reply[5] = value >> 8;
+        if (s->svc_trace) {
+            error_report("pvc03v.svc: read16 0x%08x = 0x%04x", addr, value);
+        }
+        break;
+    case 0x9c:
+        addr = pvc03v_svc_le32(req + 4);
+        value = pvc03v_svc_le16(req + 8);
+        res = address_space_write(&address_space_memory, addr,
+                                  MEMTXATTRS_UNSPECIFIED, &value, 2);
+        if (res != MEMTX_OK) {
+            reply[3] = 0x00;
+            break;
+        }
+        reply[3] = 0x01;
+        if (s->svc_trace) {
+            error_report("pvc03v.svc: write16 0x%08x = 0x%04x", addr, value);
+        }
+        break;
+    default:
+        if (s->svc_trace) {
+            error_report("pvc03v.svc: unsupported op=0x%02x", op);
+        }
+        reply[3] = 0x00;
+        break;
+    }
+
+    pvc03v_svc_finish(reply, rlen);
+    qemu_chr_fe_write_all(&s->svc_chr, reply, rlen);
+}
+
+static int pvc03v_svc_can_read(void *opaque)
+{
+    PVC03VState *s = opaque;
+
+    return sizeof(s->svc_buf) - s->svc_len;
+}
+
+static void pvc03v_svc_read(void *opaque, const uint8_t *buf, int size)
+{
+    PVC03VState *s = opaque;
+
+    if (size <= 0 || (size_t)size > sizeof(s->svc_buf) - s->svc_len) {
+        return;
+    }
+    memcpy(s->svc_buf + s->svc_len, buf, size);
+    s->svc_len += size;
+
+    while (s->svc_len >= 4) {
+        size_t need = s->svc_buf[0] == 0x01 ? 1030 : 16;
+
+        if (s->svc_len < need) {
+            break;
+        }
+        pvc03v_svc_handle(s, s->svc_buf, need);
+        memmove(s->svc_buf, s->svc_buf + need, s->svc_len - need);
+        s->svc_len -= need;
+    }
+}
+
+static void pvc03v_svc_init(PVC03VState *s)
+{
+    const char *id = getenv("PVC03V_SVC_CHARDEV");
+    Chardev *chr;
+
+    if (!id || !id[0]) {
+        id = "pvc03v-svc";
+    }
+    chr = qemu_chr_find(id);
+    if (!chr) {
+        error_report("pvc03v: PVC03V_SVC=1 but chardev '%s' does not exist",
+                     id);
+        exit(1);
+    }
+    if (!qemu_chr_fe_init(&s->svc_chr, chr, &error_fatal)) {
+        error_report("pvc03v: cannot attach service chardev '%s'", id);
+        exit(1);
+    }
+    s->svc_trace = getenv("PVC03V_SVC_TRACE") != NULL &&
+                   strcmp(getenv("PVC03V_SVC_TRACE"), "0") != 0;
+    qemu_chr_fe_set_handlers(&s->svc_chr, pvc03v_svc_can_read,
+                             pvc03v_svc_read, NULL, NULL, s, NULL, true);
+}
+
 static void pvc03v_unimp(MachineState *machine, const char *name,
                          hwaddr base, hwaddr size)
 {
@@ -4508,6 +4703,12 @@ static void pvc03v_init(MachineState *machine)
                 qdev_realize_and_unref(card, BUS(sdbus), &error_fatal);
             }
         }
+    }
+
+    /* ---- out-of-band service chardev (opt-in) ----------------------- */
+    if (getenv("PVC03V_SVC") != NULL &&
+        strcmp(getenv("PVC03V_SVC"), "0") != 0) {
+        pvc03v_svc_init(s);
     }
 
     /* ---- DMP SMAPH-H OpenVG/2D GPU at 0x7C168000 -------------------- */

@@ -125,6 +125,15 @@ pre-arms `*0x06F498F0=0x3F` and triggers the five NAND resource waves via
 `PVC03V_POWER_OFF=1` turns the power lever off. `PVC03V_OSD_SENTINEL=1` fills
 the OSD planes with 0xA5/0x5A as an observation aid.
 
+`PVC03V_SDHCI=1` enables the three standard SDHCI controllers at
+`0x7C300000/0x7C302000/0x7C304000`; attach a raw image with
+`-drive if=sd,index=0,format=raw,file=...` (or use `tools/s5_qemu_run.py --sd`).
+`PVC03V_SVC=1` attaches the out-of-band service protocol to a chardev (default id
+`pvc03v-svc`); for example `tools/s5_qemu_run.py --tag svc --seconds 45
+--svc /tmp/pvc03v-svc.sock`, then run `S5_SVC_BACKEND=qemu
+S5_QEMU_SVC=/tmp/pvc03v-svc.sock python3 tools/s5_status.py`. See
+`notes/QEMU_FIDELITY_ROADMAP.md` for the full M1/M2 acceptance record.
+
 Never pre-arm `*0x06F498B8` directly: it can wake the UI before bank 4 is
 loaded and fault in the C++ constructors.
 

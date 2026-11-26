@@ -16,7 +16,10 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import s5svc_linux as S
+if os.environ.get("S5_SVC_BACKEND", "usb") == "qemu":
+    import s5svc_qemu as S
+else:
+    import s5svc_linux as S
 
 BODY_VERSION = 0x863B0000
 SIG_FLAG = 0x8631801A

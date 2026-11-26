@@ -35,7 +35,7 @@
 | **M1b** | NAND 坏块/OOB/ECC/掉电语义 | ✅ 完成 | `tools/nand_selftest.py`：坏块 `0x00` 标记擦除后保留；spare/OOB 可写回读；ECC 不可纠正位；SIGKILL 后不落盘 |
 | **M1c** | SDHCI + 虚拟 SD 卡 | ⚠️ 部分完成 | 裸机 SDHCI 自检全通过（CMD0/8/55/41/2/3/7/16/17、MBR `0xaa55`）；基线启动不受影响。固件正常启动不访问控制器，FAT32 挂载/读取 `.upd` 被未建模的 RTOS media/SD 服务阻塞 |
 | **M1d** | 官方更新闭环 | ⚠️ 部分完成 | `s5_upd_main` 已能跑完并返回 0，45 项完整写入；但更新后镜像仍不能启动到 UI（见进度日志），冷启动/激活映射与 M4 相邻 |
-| **M2** | QEMU 服务 USB / 调试传输 | ⏳ 待开始 | 现有 `s5_status.py`/`s5_load_program.py` 协议可通；QMP 辅助可用 |
+| **M2** | QEMU 服务 USB / 调试传输 | ✅ 完成 | `PVC03V_SVC` + chardev 承载 0x5C/0x9B/0x9C；`s5_status.py`/`s5_load_program.py` 经 `S5_SVC_BACKEND=qemu` 原样可通；`tools/s5_svc_selftest.py` PASS |
 | **M3a** | 完整输入矩阵/拨盘/快门/卡门/电池 | ⏳ 待开始 | 23 键逐键事件；半按/全按；模式/驱动拨盘；卡门状态 |
 | **M3b** | 音频捕获 | ⏳ 待开始 | 声音表触发后可导出 WAV；至少 UI 提示音 |
 | **M3c** | 电源/休眠/掉电 | ⏳ 待开始 | 关机、休眠、唤醒；写入中掉电后不产生“假成功” |
@@ -213,6 +213,39 @@ python3 tools/nand_selftest.py
 ```bash
 python3 tools/sdhci_selftest.py
 python3 tools/s5_qemu_run.py --tag m1c_boot --seconds 25 --sd /tmp/m1c/sd.img
+```
+
+### 2026-11-27 — M2 完成（服务传输经 chardev 打通）
+
+QEMU 不能把自身枚举成宿主可见的 USB 外设，因此采用与真机服务固件等价的**带外**通道：服务协议走 QEMU chardev（通常是 Unix socket），由机器模型直接读写 guest RAM，不经过 guest CPU，也不改动官方启动链。
+
+- 机器新增 `PVC03V_SVC=1` 开关；`PVC03V_SVC_CHARDEV` 指定 chardev id（默认 `pvc03v-svc`）。启动示例：
+  ```bash
+  -chardev socket,id=pvc03v-svc,path=/tmp/pvc03v-svc.sock,server=on,wait=off
+  PVC03V_SVC=1
+  ```
+- 支持真机协议帧：16 字节控制帧和 1030 字节块帧，校验和/终止字节一致。
+  - `0x5C`：绝对地址 1 KiB 读；
+  - `0x9B`：绝对地址半字读；
+  - `0x9C`：绝对地址半字写（需要显式写许可）。
+  - `0x38/0x35/0x75` 暂未实现，返回错误帧；现有状态/加载工具不使用它们。
+- `tools/s5svc_qemu.py`：与 `s5svc_linux.Service` 同 API 的 QEMU 后端，含 `read/read16/write/status/selftest` CLI。
+- `tools/s5_status.py` 与 `tools/s5_load_program.py` 增加 `S5_SVC_BACKEND=qemu` 选择；同一个脚本无需改逻辑即可跑 QEMU。
+- `tools/s5_qemu_run.py` 新增 `--svc PATH`，自动创建 Unix socket chardev 并设置 `PVC03V_SVC=1`。
+- `tools/s5_svc_selftest.py` 自动验收：启动官方链，等待 program 版本可读，运行 `s5_status.py`，再用 `s5_load_program.py` 写入 16 字节 payload、验证读回、恢复 hook。实测 **PASS**：
+  - `body version = 0x0290`，`sig flag = 0x0000`，hook 原字节 `f0b591b00d460446`；
+  - `push/verify/restore` 全部 `"ok": true`；
+  - 基线 `flash_full.bin` SHA256 不变，QEMU `rc=0`。
+
+测试命令：
+
+```bash
+python3 tools/s5_svc_selftest.py
+# 或分步：
+# 终端 A
+python3 tools/s5_qemu_run.py --tag m2 --seconds 45 --svc /tmp/pvc03v-svc.sock
+# 终端 B
+S5_SVC_BACKEND=qemu S5_QEMU_SVC=/tmp/pvc03v-svc.sock python3 tools/s5_status.py
 ```
 
 ---
