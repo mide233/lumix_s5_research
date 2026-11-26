@@ -268,6 +268,13 @@ typedef struct PVC03VState {
     QEMUTimer *res_timer;
     /* Bring-up: periodic SGI-14 tick source (see pvc03v_tick_sgi14). */
     QEMUTimer *tick_sgi_timer;
+    /* Bring-up: LCD VD event-state shim (see pvc03v_lcd_vd_shim). */
+    QEMUTimer *lcd_vd_timer;
+    uint32_t lcd_vd_phase;
+    /* Bring-up experiment: official factory OSD self-test (see
+     * pvc03v_osd_selftest). */
+    QEMUTimer *osd_selftest_timer;
+    uint32_t osd_selftest_phase;
     /* Bring-up: SP804 timer-IRQ pulse shapers (see PVC03VTimerPulse). */
     PVC03VTimerPulse sp804_pulse[PVC03V_SP804_COUNT];
     uint8_t *osd_ptr;
@@ -2120,6 +2127,246 @@ static const GraphicHwOps pvc03v_gfx_ops = {
     .gfx_update = pvc03v_gfx_update,
 };
 
+/*
+ * Bring-up shim (PVC03V_LCD_VD_SHIM, default enabled, =0 to disable).
+ *
+ * The UI pipeline parks because the LCD power-sequence state machine is
+ * advanced by the display controller's VD (vertical drive) interrupt
+ * layer, which this machine model does not implement.  Static and
+ * runtime analysis (see notes/QEMU.md) shows the layer is wired at
+ * runtime: no code literal or RAM word anywhere references the layer's
+ * entry points (VD handler 0x0648FDD8, VD advance callback 0x0648FE52),
+ * so on this model nothing ever invokes them.  The layer's whole
+ * guest-visible effect is a three-step state walk:
+ *
+ *   start   (0x06481598): [0x08AB4860+0x2C] 1 -> 2   (requires the
+ *                         armed state machine; a struct-field copy at
+ *                         0x06486948 and a mode query at 0x06480B9E
+ *                         are RAM-only and skipped here)
+ *   advance (0x064815C8): [0x08AB4860+0x2C] 2 -> 3 and event 8
+ *                         (the registered event handler 0x0647DCF6
+ *                         answers id 8 by storing 1 at
+ *                         [0x08A9C7E8+0x10])
+ *   advance again:        [0x08AB4860+0x2C] 3 -> 4 and event 9
+ *                         (the handler stores 2 -- the value the LCD
+ *                         sequence thread 0x0647DD0C polls for), then
+ *                         clears the one-shot handler slot
+ *                         [0x08AB4860+0x30], copies the mode record
+ *                         ([+0x0C] -> [+0x10]) and bumps the frame
+ *                         counter at 0x09119710.
+ *
+ * Everything downstream runs as genuine guest code: the LCD sequence
+ * thread (uiTSK island timer case) wakes from its step-6 poll, walks
+ * the remaining panel steps, and the AVIO engine completes
+ * AVIO_ChangeVFmt.  This timer reproduces the three state writes in the
+ * handler's own order and pacing, plus the one group flag the real
+ * advance layer raises at its last step (see the flag poke below).
+ */
+static void pvc03v_lcd_vd_shim(void *opaque)
+{
+    PVC03VState *s = opaque;
+    uint32_t vec = 0, handler = 0, state = 0, seq = 0, word = 0, cur = 0;
+
+    /* Gate on the RTOS vector install exactly like the sched tickle. */
+    address_space_read(&address_space_memory, 0x448,
+                        MEMTXATTRS_UNSPECIFIED, &vec, 4);
+    if (vec == 0x06280000u) {
+        address_space_read(&address_space_memory, 0x08AB4860 + 0x30,
+                           MEMTXATTRS_UNSPECIFIED, &handler, 4);
+        address_space_read(&address_space_memory, 0x08AB4860 + 0x2c,
+                           MEMTXATTRS_UNSPECIFIED, &state, 4);
+        address_space_read(&address_space_memory, 0x08A9C7E8 + 0x10,
+                           MEMTXATTRS_UNSPECIFIED, &seq, 4);
+
+        /*
+         * Bring-up: raise the display-transition completion flag.
+         *
+         * The real advance routine (0x064815C8) raises mask 0x80 in
+         * event group A when it moves the display state from 3 to 4.
+         * The AVIO parameter-apply path (0x064813DA) waits for that flag
+         * with mode-1 semantics on the same group; since this shim feeds
+         * the state walk directly, the flag would otherwise never be
+         * raised and that thread would block.
+         *
+         * Group A is selected by the handle stored at 0x06F49724.  The
+         * RTOS maps a handle to its object through the static table at
+         * 0x08E18D80 (object = table[handle - 1], flag word at +8).
+         * Validate the handle, the object pointer and its alignment
+         * before touching memory.  Re-arming the bit every tick is
+         * harmless: the poll loop only waits on 0x0001000F, and a
+         * successful mode-1 wait consumes the bit through the guest's
+         * own wait/clear sequence.
+         */
+        {
+            uint32_t handle = 0, obj = 0, flags = 0;
+
+            address_space_read(&address_space_memory, 0x06F49724,
+                               MEMTXATTRS_UNSPECIFIED, &handle, 4);
+            if (handle >= 1u && handle <= 0x7FFEu) {
+                address_space_read(&address_space_memory,
+                                   0x08E18D80u + 4u * handle - 4u,
+                                   MEMTXATTRS_UNSPECIFIED, &obj, 4);
+                if (obj >= 0x08000000u && obj < 0x09000000u &&
+                    (obj & 3u) == 0) {
+                    address_space_read(&address_space_memory, obj + 8u,
+                                       MEMTXATTRS_UNSPECIFIED, &flags, 4);
+                    if ((flags & 0x80u) == 0) {
+                        flags |= 0x80u;
+                        address_space_write(&address_space_memory, obj + 8u,
+                                            MEMTXATTRS_UNSPECIFIED,
+                                            &flags, 4);
+                    }
+                }
+            }
+        }
+
+        if (state >= 4u) {
+            /* Completed (by us or by the guest): idle until the guest
+             * re-arms the state machine at 1. */
+            s->lcd_vd_phase = 0;
+        } else if (handler != 0x0647DCF7u) {
+            /* One-shot handler not armed: nothing to feed. */
+            s->lcd_vd_phase = 0;
+        } else if (s->lcd_vd_phase == 0) {
+            if (state == 1u && seq == 0u) {
+                /* VD start: state machine 1 -> 2. */
+                word = 2;
+                address_space_write(&address_space_memory,
+                                   0x08AB4860 + 0x2c,
+                                   MEMTXATTRS_UNSPECIFIED, &word, 4);
+                s->lcd_vd_phase = 1;
+            }
+        } else if (s->lcd_vd_phase == 1) {
+            if (state == 2u) {
+                /* First advance: 2 -> 3 plus event 8. */
+                word = 3;
+                address_space_write(&address_space_memory,
+                                   0x08AB4860 + 0x2c,
+                                   MEMTXATTRS_UNSPECIFIED, &word, 4);
+                word = 1;
+                address_space_write(&address_space_memory,
+                                   0x08A9C7E8 + 0x10,
+                                   MEMTXATTRS_UNSPECIFIED, &word, 4);
+                s->lcd_vd_phase = 2;
+            }
+        } else if (s->lcd_vd_phase == 2) {
+            if (state == 3u) {
+                /* Second advance: 3 -> 4 plus event 9, one-shot clear,
+                 * mode-record copy and frame counter bump. */
+                word = 4;
+                address_space_write(&address_space_memory,
+                                   0x08AB4860 + 0x2c,
+                                   MEMTXATTRS_UNSPECIFIED, &word, 4);
+                word = 2;
+                address_space_write(&address_space_memory,
+                                   0x08A9C7E8 + 0x10,
+                                   MEMTXATTRS_UNSPECIFIED, &word, 4);
+                word = 0;
+                address_space_write(&address_space_memory,
+                                   0x08AB4860 + 0x30,
+                                   MEMTXATTRS_UNSPECIFIED, &word, 4);
+                address_space_read(&address_space_memory,
+                                   0x08AB4860 + 0x0c,
+                                   MEMTXATTRS_UNSPECIFIED, &word, 4);
+                address_space_read(&address_space_memory,
+                                   0x08AB4860 + 0x10,
+                                   MEMTXATTRS_UNSPECIFIED, &cur, 4);
+                if (word != cur) {
+                    address_space_write(&address_space_memory,
+                                       0x08AB4860 + 0x10,
+                                       MEMTXATTRS_UNSPECIFIED, &word, 4);
+                }
+                address_space_read(&address_space_memory, 0x09119710,
+                                   MEMTXATTRS_UNSPECIFIED, &word, 4);
+                word++;
+                address_space_write(&address_space_memory, 0x09119710,
+                                    MEMTXATTRS_UNSPECIFIED, &word, 4);
+                s->lcd_vd_phase = 0;
+            }
+        }
+    }
+    timer_mod(s->lcd_vd_timer,
+              qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 20);
+}
+
+/*
+ * Bring-up experiment (PVC03V_OSD_SELFTEST=1, default off):
+ * run the official factory OSD self-test through the guest CPU.
+ *
+ * Resource file L=4 (physical blocks 220/221, loaded at 0x0633E700)
+ * contains the factory display test at flat 0x06372000.  Guest code at
+ * that address fills the two OSD planes 0x8DC00000 / 0x8DF00000 with the
+ * official display-test pattern and raises the D1/D2/D3 handshake word
+ * at 0x8F7F1000.  In the normal boot nothing calls it (it belongs to the
+ * factory/service command path), so the planes stay untouched.
+ *
+ * This shim redirects the first loop iteration of the AVIO poll thread
+ * (0x06483060, reached once per boot) through a small trampoline that
+ * calls the test and then replays the two displaced instructions.  The
+ * trampoline lives in a 0xff-filled gap inside the loaded L=4 image
+ * (0x06350400).  As soon as the test raises its D1 handshake, the
+ * original instructions are restored, so the redirection happens once.
+ * Guest code and data are otherwise unchanged; this follows the same
+ * clearly-marked RAM-patch approach as the SKIP_* bring-up experiments.
+ */
+static void pvc03v_osd_selftest(void *opaque)
+{
+    PVC03VState *s = opaque;
+    uint32_t vec = 0, code = 0, magic = 0;
+
+    address_space_read(&address_space_memory, 0x448,
+                       MEMTXATTRS_UNSPECIFIED, &vec, 4);
+    if (vec != 0x06280000u) {
+        goto rearm;
+    }
+
+    if (s->osd_selftest_phase == 0) {
+        /* Wait until the resource module that holds the test is loaded. */
+        address_space_read(&address_space_memory, 0x86372000,
+                           MEMTXATTRS_UNSPECIFIED, &code, 4);
+        if (code != 0x4826b5ffu) {
+            goto rearm;
+        }
+        {
+            static const uint8_t tramp[12] = {
+                0x21, 0xf0, 0xfe, 0xfd,     /* bl 0x06372000   */
+                0x20, 0x68,                 /* ldr r0,[r4]     */
+                0x01, 0x22,                 /* movs r2,#1      */
+                0x32, 0xf1, 0x39, 0xbe,     /* b.w 0x0648307e  */
+            };
+            static const uint8_t patch[4] = {
+                0xcd, 0xf6, 0xc1, 0xf9,     /* bl 0x06350400   */
+            };
+
+            address_space_write(&address_space_memory, 0x86350400,
+                                MEMTXATTRS_UNSPECIFIED, tramp, sizeof(tramp));
+            address_space_write(&address_space_memory, 0x8648307a,
+                                MEMTXATTRS_UNSPECIFIED, patch, sizeof(patch));
+        }
+        s->osd_selftest_phase = 1;
+    } else if (s->osd_selftest_phase == 1) {
+        address_space_read(&address_space_memory, 0x8F7F1000,
+                           MEMTXATTRS_UNSPECIFIED, &magic, 4);
+        if (magic == 0xd1d1d1d1u || magic == 0xd2d2d2d2u ||
+            magic == 0xd3d3d3d3u) {
+            static const uint8_t orig[4] = {
+                0x20, 0x68, 0x01, 0x22,     /* ldr r0,[r4]; movs r2,#1 */
+            };
+
+            address_space_write(&address_space_memory, 0x8648307a,
+                                MEMTXATTRS_UNSPECIFIED, orig, sizeof(orig));
+            s->osd_selftest_phase = 2;
+            return;
+        }
+    } else {
+        return;
+    }
+
+rearm:
+    timer_mod(s->osd_selftest_timer,
+              qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 50);
+}
+
 static void pvc03v_reset(void *opaque)
 {
     PVC03VState *s = opaque;
@@ -2537,6 +2784,18 @@ static void pvc03v_init(MachineState *machine)
     /* ---- OSD scanout ------------------------------------------------ */
     s->osd_ptr = memory_region_get_ram_ptr(machine->ram) +
                  PVC03V_OSD_RAM_OFFSET;
+    /*
+     * Bring-up diagnostic (PVC03V_OSD_SENTINEL=1, default off): pre-fill
+     * the OSD plane with a sentinel so a run can tell "guest never
+     * touched the plane" (pattern intact) from "guest cleared/drew it"
+     * (pattern changed).  Purely a host-side observation aid; the guest
+     * sees the same RAM it would otherwise see.
+     */
+    if (getenv("PVC03V_OSD_SENTINEL") != NULL &&
+        strcmp(getenv("PVC03V_OSD_SENTINEL"), "0") != 0) {
+        memset(s->osd_ptr, 0xa5, (size_t)PVC03V_OSD_STRIDE * 720);
+        memset(s->osd_ptr + 0x300000, 0x5a, (size_t)PVC03V_OSD_STRIDE * 720);
+    }
     s->osd_con = graphic_console_init(NULL, 0, &pvc03v_gfx_ops, s);
     {
         DisplaySurface *surface =
@@ -2574,6 +2833,26 @@ static void pvc03v_init(MachineState *machine)
                                     pvc03v_res_service_stub, s);
         timer_mod(s->res_timer,
                   qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 1000);
+    }
+
+    /* Bring-up: LCD VD event-state shim (see pvc03v_lcd_vd_shim).
+     * Default enabled; PVC03V_LCD_VD_SHIM=0 disables it. */
+    if (getenv("PVC03V_LCD_VD_SHIM") == NULL ||
+        strcmp(getenv("PVC03V_LCD_VD_SHIM"), "0") != 0) {
+        s->lcd_vd_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL,
+                                       pvc03v_lcd_vd_shim, s);
+        timer_mod(s->lcd_vd_timer,
+                  qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 2000);
+    }
+
+    /* Bring-up experiment: official factory OSD self-test
+     * (see pvc03v_osd_selftest).  Default off. */
+    if (getenv("PVC03V_OSD_SELFTEST") != NULL &&
+        strcmp(getenv("PVC03V_OSD_SELFTEST"), "0") != 0) {
+        s->osd_selftest_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL,
+                                             pvc03v_osd_selftest, s);
+        timer_mod(s->osd_selftest_timer,
+                  qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 2000);
     }
 
     /* Bring-up: periodic SGI-14 tick source (see pvc03v_tick_sgi14). */
