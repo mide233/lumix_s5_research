@@ -36,6 +36,19 @@ RUN apt-get update \
       libnewlib-arm-none-eabi \
       gdb-multiarch \
       squashfs-tools \
+      unzip \
+      wget \
+      xz-utils \
+      flex \
+      bison \
+      ninja-build \
+      meson \
+      libglib2.0-dev \
+      libpixman-1-dev \
+      zlib1g-dev \
+      libfdt-dev \
+      libslirp-dev \
+      openjdk-21-jdk-headless \
  && rm -rf /var/lib/apt/lists/*
 
 # Node 24 LTS + the OpenCode agent harness.
@@ -55,7 +68,9 @@ RUN python3 -m venv /opt/venv \
       numpy \
       pillow \
       zstandard \
-      lz4
+      lz4 \
+      pyelftools \
+      unicorn==2.1.4
 
 # Non-root user with the same UID/GID as the typical host user. This keeps
 # bind-mounted workspace and OpenCode config files writable without root.

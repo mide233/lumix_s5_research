@@ -1,23 +1,25 @@
 # pvc03v QEMU machine
 
 Custom QEMU 8.2.2 machine for the Panasonic LUMIX DC-S5 (`panasonic,pvc03v`,
-4× Cortex-A7).  The full official boot chain **loader1 → loader2 → image3 →
-program** now runs: CPU0/1/2 reach the RTOS idle WFI loop, CPU3 stays in the
-loader3 core-3 mailbox wait.  The full-chain path uses a patched flash copy and
-preloads `program.bin`; details and the remaining gaps are below.
+4× Cortex-A7). The complete official chain **loader1 → loader2 → image3 →
+program** boots from `output/qemu/flash_full.bin` (all 567 resource blocks),
+the RTOS starts the official UI, and the modelled DMP SMAPH-H OpenVG GPU
+renders the normal camera screen. A modelled hardware ADC/GPIO matrix delivers
+real button events into the firmware's own key pipeline.
 
 ## Layout
 
 | Path | Purpose |
 |---|---|
-| `pvc03v.c` | machine model (copy into `hw/arm/`) |
+| `pvc03v.c` | machine model (copy into `hw/arm/`; must stay identical to `tools_re/qemu-8.2.2/hw/arm/pvc03v.c`) |
 | `patches/` | meson/Kconfig registration + SP804 virtual-counter patch |
-| `build_qemu.sh` | install the files into a QEMU 8.2.2 tree and build |
-| `mk_flash.py` | build the plain NAND image from the 2 MiB dump + `program.bin` |
-| `mk_flash_full.py` | build the full-chain NAND image and apply the three bring-up shims |
+| `build_qemu.sh` | install the model into a QEMU 8.2.2 tree and build |
+| `mk_flash.py` | plain NAND image from the 2 MiB dump + `program.bin` |
+| `mk_flash_full.py` | full-chain NAND image from the real resource partition |
 | `run_full.sh` | start the full loader1 → program chain |
-| `mk_shims.py` | legacy direct-loader3 shim images |
-| `run.sh` | legacy direct-loader3 launcher |
+| `screen.py` | QMP screendump → PNG |
+| `keys.py` | QMP key injection (`enter`, arrows, `esc`, `d`, `p`, `back`, …) |
+| `mk_shims.py`, `run.sh`, `demo/` | legacy direct-loader3 self-test path |
 
 ## Build
 
@@ -32,190 +34,124 @@ cd ..
 # -> tools_re/qemu-build/qemu-system-arm
 ```
 
-Dependencies: `ninja-build`, `meson`, `libglib2.0-dev`, `libpixman-1-dev`.
-The build only enables `arm-softmmu` and uses TCG.
+Dependencies: `ninja-build`, `meson`, `libglib2.0-dev`, `libpixman-1-dev`,
+`zlib1g-dev` (plus a normal C toolchain and Python 3 for the helper scripts).
+Only `arm-softmmu` is enabled; TCG is used.
 
-## Run the full boot chain
-
-```sh
-./qemu/mk_flash_full.py          # -> output/qemu/flash_full.bin (8398 pages)
-./qemu/run_full.sh /tmp/s5.uart  # UART to a file; no arg = mon:stdio
-```
-
-Expected result:
-
-- private firmware UART emits **129 bytes** of 3-byte commands (`04 xx yy`);
-- CPU0/1/2 settle in the RTOS idle WFI loop at `0x063BE8AA`;
-- CPU3 remains at `0x00000384` waiting for the loader3 core-3 mailbox
-  (`0x80128000`), which is reserved for the next stage / Linux;
-- no UDEF, data abort or prefetch abort.
-
-There is no ASCII console output; the firmware's private UART is not the
-Linux `ttyAMA`.
-
-## Display and keys
-
-The machine models the two OSD planes as a QEMU console.  Plane A is at
-`0x8DC00000`, 1024 pixels wide, row stride 4096, pixels are 32-bit with
-memory bytes `[A, B, G, R]`; the visible area is 1024x720.  The machine
-refreshes the console from plane A at 10 Hz, so `screendump`, VNC and any
-QEMU display backend show live OSD content.
-
-### Interactive self-test
+## Run the normal camera UI
 
 ```sh
-./qemu/run_demo.sh
-# VNC on 127.0.0.1:5901 (port 5901 for display :1)
-./qemu/screen.py /tmp/demo.png
-./qemu/keys.py right --hold 600
+# reproduce a timed run, capture UART + screenshot
+tools/s5_qemu_run.py --tag ui --seconds 45 --env PVC03V_DMP_TRACE=1
+# screenshot: /tmp/s5_ui.png (960x640)
+
+# interactive session (QMP socket for screen.py / keys.py)
+PVC03V_BOOT=loader1 \
+PVC03V_FLASH=$PWD/output/qemu/flash_full.bin \
+PVC03V_TICKLE_11C=1 \
+PVC03V_SKIP_MEDIA_INIT=1 PVC03V_SKIP_RES_SVC=1 PVC03V_SKIP_PARK=1 \
+PVC03V_SKIP_CONSOLE=1 PVC03V_SKIP_SVC_WAIT=1 \
+tools_re/qemu-build/qemu-system-arm -M pvc03v -smp 4 \
+  -kernel output/decrypted/loader1.bin \
+  -device loader,file=output/decrypted/program.bin,addr=0x86280000 \
+  -display none -serial file:/tmp/s5.uart -monitor none \
+  -qmp unix:/tmp/pvc03v.qmp,server,nowait -vnc :1
 ```
 
-`run_demo.sh` loads `qemu/demo/keydemo.c` at `0x88000000` and starts it
-instead of the camera firmware.  It draws a 1024x720 test UI and responds to
-arrows / Enter / Space / Esc.  This is an emulator self-test, not the camera
-firmware UI.
+Then:
 
-### Key controller
+```sh
+./qemu/screen.py /tmp/shot.png
+./qemu/keys.py enter --hold 1800     # hardware center pad (MENU/SET)
+./qemu/keys.py right --hold 1500
+```
 
-The virtual key controller is at `0x7F03F000`:
+The first-boot screen is the official Chinese **“请设置时区”** dialog with the
+bottom-right **“设置”** button. With the current model it is pixel-identical to
+`output/qemu/ui_normal_boot.png` (0 pixels differ by more than 10).
 
-| Offset | Access | Meaning |
-|---|---|---|
-| `+0x00` | RO | pressed bitmap |
-| `+0x04` | W1C | press-event latch |
-| `+0x08` | RW | IRQ enable mask |
-| `+0x0c` | RO/W1C | IRQ status |
+## Display model
 
-Bits follow the firmware keyevent codes: `UP=0x8`, `DOWN=0x1`, `LEFT=0x2`,
-`RIGHT=0x10`, `CENTER=0x20`, `PLAY=0x40`, `DISPLAY=0x80`,
-`SHUTTER_HALF=0x200`, `MOVIE=0x400`, `SHUTTER_FULL=0x800`,
-`AF_AE_LOCK=0x2000`, `Q_MENU=0x4000`.
+- **DMP SMAPH-H OpenVG/2D GPU** at `0x7C168000` (size `0x3000`, GIC INTID
+  256/257/258; `PVC03V_DMP_GPU=0` disables, `PVC03V_DMP_TRACE=1` traces jobs and
+  strips). Executes `cmd1` geometry (`0x40` register writes with byte mask,
+  `0x28` MOVE_TO, `0x29` LINE_TO, `0x30` QUAD_TO, `0x33` CUBIC, `0x2a..0x2c`
+  stroke meta; 24-bit `s1e7m16` matrices) and `cmd2` shading/compositing
+  (solid / texture / gradient paint, scissor, SRC / SRC_OVER, fill and stroke,
+  2x vertical AA, 256-entry gradient LUT). The active color buffer is
+  `0x8DA0A800` (1024×768; the LCD viewport is 960×640 at OpenVG `y=128..768`,
+  Y-flipped).
+- `pvc03v_osd_refresh` scans out the active DMP buffer; with
+  `PVC03V_OSD_SELFTEST=1` it instead preserves Plane A (`0x8DC00000`, 1024×720,
+  stride 4096, bytes `[A,B,G,R]`) for the factory self-test.
+- Indirect cmd2 surface jobs (`0x00a0..0x00a6`, tiny `cmd1` region) are detected
+  and skipped instead of being rasterized; this removed a spurious black band
+  over the “设置” button.
 
-`keys.py` sends QMP `input-send-event`; a VNC viewer can send the same keys
-directly.  The controller raises GIC line 100 when an enabled press latches.
+## Input model
 
-### Firmware UI status
+- Real hardware path: 3 ADC blocks (`0x7F030000`/`1000`/`2000`) for the mode
+  dial, AF joystick and rear D-pad, plus 10 GPIO button pads (`0x7F08xxxx`).
+  The firmware's own poller `0x06544974` reads them and feeds the normal key
+  pipeline.
+- QMP keys map through `pvc03v_key_event()`: `ret` → `KEY_CENTER` (center pad
+  `0x7F080050`), arrows → rear D-pad ladder / right pad, `esc` → `Q_MENU`,
+  `d` → DISPLAY, `p` → PLAY, `back` → DELETE, etc.
+- The poller runs about 4 times per second in TCG wall time; debounced keys need
+  three consecutive polls, so hold keys for ~1.5 s.
+- The old test controller at `0x7F03F000` is still present but the official
+  firmware does not use it. `PVC03V_KEY_TRACE=1` logs QMP events and guest GPIO
+  reads.
+- Verified: `enter` sets bit `0x20`, the guest reads the center pad
+  `pressed=1`/`0`, and the key pipeline consumes/frees Pool 11. The current
+  open issue is that ENTER does not yet advance the timezone dialog.
 
-All 567 logical blocks (`L=0..566`) of the resource partition (`postboot1..5`,
-`dram_sleep`, `eep_*`, `osdover`, `osddata`, `music`, `menu_save`) are now
-populated in the 132 MiB `output/qemu/flash_full.bin` image using the camera's
-real `L -> P` block map (`output/qemu/feed_all.bin`) and read-only dumps.
-With the 512-queue RTOS scheduler handoff, SP804 INTID 36 tick pulse shaper,
-Media DSP #0/#1 handshakes and `0x7C160000` domain-ack mirror, all five real
-`postboot1..5` stages load, C++ `.init_array` (`0x63B007C`) and `postboot3` UI
-startup (`0x68AD8DC -> 0x786115C`) execute with zero GDB patches and zero CPU
-faults (~3.2 KiB on private UART at 20 s, 30 `postboot3` UI workers alive in
-message wait).
+## Memory / devices
 
-OSD plane A (`0x8DC00000`) is still all-zero because `PVC03V_SKIP_RES_SVC=1`
-currently skips `0x63C8A7A -> 0x653EE1C` (`osddata`/`osdover` runtime load) and
-the AVIO VSync / `/dev/fb0` OpenVG display trigger is not yet signalled.  See
-`/work/HANDOFF.md` for the exact next steps.
+- **2 GiB DDR** matching firmware table `0x06FF11B0`: Bank 0
+  `0x80000000..0xBFFFFFFF` (low alias `0x00000000..0x3FFFFFFF`), Bank 1
+  `0xC0000000..0xFFFFFFFF` (alias `0x40000000..0x6FFFFFFF`); NAND backing at
+  `0x100000000`.
+- Low 1 MiB SRAM at `0`; 4 MiB SRAM at `0x70000000` for loader trampolines,
+  mailboxes and the RTOS ring.
+- NAND controller at `0x70021000`, 2112-byte pages (`512+22 / 512+14 ×3`),
+  double-buffered block FIFO; pages come from `flash_full.bin`.
+- **26 SP804 timer channels** at `0x7F020000 + (ch/2)*0x1000 + (ch%2)*0x20`,
+  wired to GIC INTID 36..61. AVIO VD IRQs 230/232 and sensor SOF/EOF VD IRQs
+  192/193 default ON (`PVC03V_VD_IRQ=0`, `PVC03V_SENSOR_VD_IRQ=0` disable).
+- Sysctl window `0x7C000000..0x7C400000` (4 MiB RAM); DMP registers live at
+  `0x7C168000`.
+- 7-channel private firmware UART at `0x7F040000`; 5 PL011s; GICv2 with
+  per-core distributor aliases at `0x70009000/0x70011000/0x70019000`.
+
+## Bring-up switches
+
+`PVC03V_LINUX_HS_STUB` (default ON) reports the Core-3 IPC ring offline,
+pre-arms `*0x06F498F0=0x3F` and triggers the five NAND resource waves via
+`*0x06F498B4=0x1F`. `PVC03V_SKIP_SVC_WAIT=1` covers four remote-RPC waits.
+`PVC03V_POWER_OFF=1` turns the power lever off. `PVC03V_OSD_SENTINEL=1` fills
+the OSD planes with 0xA5/0x5A as an observation aid.
+
+Never pre-arm `*0x06F498B8` directly: it can wake the UI before bank 4 is
+loaded and fault in the C++ constructors.
+
+## Current status / next work
+
+- Normal official UI: **rendered and pixel-exact** on the first-boot timezone
+  screen.
+- Open: make ENTER advance past the timezone dialog, then verify MENU, D-pad
+  navigation, playback and DISPLAY. See `HANDOFF.md` and `notes/QEMU.md` §7.2.
+- Factory OSD self-test regression:
+  `tools/s5_qemu_run.py --tag final --seconds 45 --env PVC03V_OSD_SELFTEST=1`
+  → Plane A byte-identical to `output/qemu/osd_final_planeA.bin`.
 
 ## Legacy direct-loader3 path
 
-Kept as a quick regression path and as a fallback if the flash model changes:
+Kept only as a quick model regression:
 
 ```sh
 ./qemu/mk_shims.py
 ./qemu/run.sh /tmp/s5.uart
 ```
 
-Expected: 69 bytes on the private UART, three cores in the RTOS idle loop.
-
-## Bring-up shims
-
-### Full chain (`mk_flash_full.py`, flash file offsets)
-
-| Offset | Image | Change | Why |
-|---|---|---|---|
-| `0x5C20` | loader2 body | ARM `beq` → `nop` | current platform probe returns 1, which skips the image3 NAND read |
-| `0x6CA0` | loader2 body | Thumb `b .` → `nop` | loader2's platform/UART probe returns failure in the model |
-| `0x13F6C` | image3 | NAND probe entry → `movs r0,#0; bx lr` | image3 NAND init cannot probe the controller yet |
-
-`run_full.sh` also passes:
-
-```sh
--device loader,file=output/decrypted/program.bin,addr=0x86280000
-```
-
-image3 currently does not read program pages 256+ from NAND in this model, so
-program is preloaded at its physical address.  The rest of the chain
-(loader1, loader2, image3) executes from the synthesized NAND image.
-
-### Legacy shims (`mk_shims.py`, file offsets)
-
-| Image | Offset | Change | Why |
-|---|---|---|---|
-| loader3 | `0x2D4` | `wfi` → `nop` | secondaries reach WFI before core0 publishes their slots |
-| loader3 | `0x5DC8` | NAND probe → `movs r0,#0; bx lr` | avoids the NAND probe in the direct path |
-| program | `0x1CFABA` / `0x1CFC22` | `blx r6` → `nop` | target mailbox slot `0x70029CE0` is `-1` |
-| program | `0x130136` | `cmp/bne` → two `nop` | three-core startup barrier |
-
-## Memory / device notes
-
-- RAM 512 MiB at `0x80000000`; low 256 MiB alias at `0x00000000` (VA
-  `0x06280000` → PA `0x86280000`).
-- Low 1 MiB SRAM at `0` for loader1/reset; 4 MiB SRAM at `0x70000000` for
-  loader trampolines, mailboxes, the boot window and the RTOS message ring
-  (0x70100Axx access observed during phase 3; the earlier 256 KiB model
-  bus-faulted there).
-- NAND controller at `0x70021000` with a 2112-byte physical page layout
-  (`512+22 / 512+14 / 512+14 / 512+14`) and a double-buffered block FIFO.
-  Pages 0..255 come from `s5_flash_A_0_2MB.bin`; program pages are synthesized
-  from `program.bin`.
-- Boot window at `0x7C148000` (`0x102`/`0x104`), DDR handshake at
-  `0x7C015210`, DDR PHY stub at `0x7C3C0000`; the sysctl window
-  `0x7C000000..0x7C400000` is 4 MiB of RAM (the RTOS per-mode context save
-  uses 0x7C3C8300/0x7C3E8300).
-- 7-channel private firmware UART at `0x7F040000`; 5 PL011s, 13 SP804s and
-  a GICv2 are modelled, with per-core distributor aliases at
-  `0x70009000/0x70011000/0x70019000` (the firmware addresses SGIR as
-  `0x70001F00 + MPIDR*0x8000`).
-- Bring-up env switches: `PVC03V_RTOS_TICKLE=0` disables the optional
-  SGI-0 heartbeat; `PVC03V_SRAM_HELPER_STUB=0` disables the two-call
-  resource-helper stub; `PVC03V_STAGE_STATUS_STUB=0` disables the media
-  status window emulation.
-
-## Known limitations
-
-- Full chain currently needs the three flash patches above, a preloaded
-  `program.bin`, and (for the resource staging) the synthetic overlay
-  below.
-- **Resource staging passes; stage-processor loop (2026-11-26,
-  GDB-proven)**: all five official staging jobs pass their "LOAD" cookie.
-  The per-core GIC distributor aliases (0x70009000/0x70011000/0x70019000)
-  let the firmware's own SGI-0 reschedule IPIs work, so no heartbeat is
-  needed; UART reaches 207 bytes and uiTSK001 runs the phase-3 body. The
-  0x1800-byte resource helper blob (L=108 / sector 0x6C00) is absent from
-  the synthetic image, so a two-call SRAM stub
-  (`PVC03V_SRAM_HELPER_STUB=0` disables) restores the caller stack and
-  returns. The media-channel status window at 0x7C160000 is emulated by
-  `PVC03V_STAGE_STATUS_STUB` (default on): status reads report 0x0F and
-  control readbacks OR 0x110. The stage processor loops through its 32
-  channels without the real helper results; tick-init/GIC-enable/UI sit
-  downstream. The faithful completion is the real resource-partition dump
-  (~14.6 MB via the existing RTOS read primitive).
-- The RTOS NAND probe passes with clearly-marked bring-up models in the
-  controller stub: a fabricated chip ID latch (`0x8006` trigger serves
-  `0xd398`; real ID never recorded — override with `PVC03V_NAND_ID`), an
-  ECC-tail mask (the 8th spare byte of data blocks 1..3 reads as 0xFF),
-  out-of-image reads returning 0xFF (erased-flash semantics), a
-  stored-value status register at +0x6 (the driver arms bit4 as a
-  per-quarter valid flag), a consumer-typed block-advance prune, and a
-  DMA emulation for the stage copies (the driver routes stage data
-  through a controller DMA window at [0x06F165EC], not the data port).
-- CPU3 waits on `0x80128000`; the fourth-core next stage (Linux) is not
-  modelled.
-- NAND data is page-accurate for the boot images but the controller is a
-  simplified FIFO model, not cycle-accurate.
-- DDR PHY and DDR handshake are readiness stubs, not training models.
-- The private 7-channel UART returns a zero ACK for every TX byte; echoing the
-  byte back causes an init retry storm.
-- SP804 counters are virtualised when `ENABLE` is clear; the firmware uses
-  them as free-running time bases with only the interrupt-enable bit set.
-- No sensor/PMIC/display/USB models, so the firmware does not reach a
-  visible UI.
-
-See `notes/QEMU.md` for the memory map, device list, debug recipes and the
-next modelling steps.
+See `notes/QEMU.md` for the memory map, device details and debug recipes.

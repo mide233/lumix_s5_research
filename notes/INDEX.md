@@ -24,7 +24,7 @@
 
 ## 2. 当前状态（一句话）
 
-相机健康、2.90、签名开关 0、未刷 flash；服务 USB + RAM 代码执行实证；**V29 容器 AES key 已恢复（槽 0x88AB4E88 + 5 轮 AES），全 48 分区明文落地 output/decrypted/（47/47 SHA 复验）**；SD 侧载改为 **exFAT-only**（RE_EXFAT.md，固件原生 exFAT 驱动已实证，等用户 exFAT 卡实测轮）；**QEMU `pvc03v` 已跑通官方全链与真实资源分区，UI 完整初始化（约 259 个 RTOS 线程）；官方 OSD 自检画面已点亮（Plane A 1024×720，截图 `output/qemu/osd_final.png`，见 `notes/QEMU.md` §7.1）；正常 UI 的显示引擎/中断/输入通路仍待建模**；psm 线等联网轮。
+相机健康、2.90、签名开关 0、未刷 flash；服务 USB + RAM 代码执行实证；**V29 容器 AES key 已恢复（槽 0x88AB4E88 + 5 轮 AES），全 48 分区明文落地 output/decrypted/（47/47 SHA 复验）**；SD 侧载改为 **exFAT-only**（RE_EXFAT.md，固件原生 exFAT 驱动已实证，等用户 exFAT 卡实测轮）；**QEMU `pvc03v` 已跑通官方全链与真实资源分区，DMP SMAPH-H GPU 执行器让正常官方 UI 与参考截图逐像素一致（`output/qemu/ui_normal_boot.png`），26 路 SP804/VD 中断与硬件 ADC/GPIO 按键矩阵已建模；当前卡在“请设置时区”弹窗的 ENTER 前进（按键已被轮询器读到）**；psm 线等联网轮。
 
 ---
 

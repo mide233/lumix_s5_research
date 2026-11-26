@@ -7,7 +7,11 @@ set -e
 ZIP=/work/tools_re/ghidra.zip
 URL_FILE=/work/tools_re/gh_url.txt
 GH=/work/tools_re/ghidra_install
-JDK25=$(ls -d /work/tools_re/jdk25/jdk-25* | head -1)
+JDK25=$(ls -d /work/tools_re/jdk25/jdk-25* 2>/dev/null | head -1 || true)
+if [ -z "$JDK25" ]; then
+  # 迁移后不再打包 JDK：退回容器内 openjdk-21。
+  JDK25=$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")
+fi
 
 echo "[1/4] zip 来源检查"
 if [ ! -f "$ZIP" ]; then

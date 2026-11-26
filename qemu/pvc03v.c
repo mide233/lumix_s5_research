@@ -188,6 +188,7 @@ typedef struct PVC03VBtnGpioCtx {
     hwaddr addr;
     uint32_t key_mask;
     bool active_high;
+    bool last_pressed;   /* bring-up: edge logging for PVC03V_KEY_TRACE */
 } PVC03VBtnGpioCtx;
 
 #define PVC03V_BTN_GPIO_COUNT 10
@@ -311,6 +312,7 @@ typedef struct PVC03VState {
     uint32_t key_state;
     uint32_t key_latch;
     uint32_t key_irq_enable;
+    bool key_trace;      /* bring-up: PVC03V_KEY_TRACE input logging */
     QemuInputHandlerState *key_handler;
     QemuConsole *osd_con;
     QEMUTimer *osd_timer;
@@ -975,6 +977,23 @@ static void pvc03v_dmp_raster_strip(PVC03VState *s, const DmpEdgeList *el,
     }
     y_start = MAX(sy0, (int)a4);
     y_end = MIN(sy1 + 1, (int)(a4 + h_strip));
+    if (s->dmp_trace) {
+        float ex0 = 1e9f, ey0 = 1e9f, ex1 = -1e9f, ey1 = -1e9f;
+        for (size_t ti = 0; ti < el->count; ti++) {
+            const DmpEdge *te = &el->data[ti];
+            ex0 = MIN(ex0, MIN(te->x0, te->x1));
+            ex1 = MAX(ex1, MAX(te->x0, te->x1));
+            ey0 = MIN(ey0, MIN(te->y0, te->y1));
+            ey1 = MAX(ey1, MAX(te->y0, te->y1));
+        }
+        fprintf(stderr,
+                "[dmp] strip fb=0x%08x clip=%d..%d x=%d..%d edges=%zu"
+                " geom=(%.1f,%.1f)-(%.1f,%.1f) paint=%u"
+                " solid=0x%08x a4=%u a5=0x%08x r83=0x%08x blend=%u\n",
+                fb_pa, y_start, y_end - 1, sx0, sx1, el->count,
+                ex0, ey0, ex1, ey1,
+                paint_mode, solid, a4, a5, r83, blend_over);
+    }
     if (y_start >= y_end || sx0 > sx1) {
         return;
     }
@@ -1127,6 +1146,7 @@ static void pvc03v_dmp_execute_render(PVC03VState *s)
             if (reg == 0x007cu && val != 0) {
                 /* Advance cmd2 until matching 0x01a6 kick. */
                 bool kicked = false;
+                bool indirect = false;
                 while (p2 + 4u <= l2_len) {
                     uint32_t w2;
                     memcpy(&w2, b2 + p2, 4);
@@ -1140,6 +1160,8 @@ static void pvc03v_dmp_execute_render(PVC03VState *s)
                             s->dmp_grad_idx = 0;
                         } else if (reg2 == 0x016cu && s->dmp_grad_idx < 256u) {
                             s->dmp_grad_lut[s->dmp_grad_idx++] = v2;
+                        } else if (reg2 == 0x00a0u) {
+                            indirect = true;
                         } else if (reg2 == 0x01a6u && v2 != 0) {
                             kicked = true;
                             break;
@@ -1149,7 +1171,40 @@ static void pvc03v_dmp_execute_render(PVC03VState *s)
                     }
                 }
                 if (kicked) {
-                    pvc03v_dmp_raster_strip(s, &el, s->dmp_c1_regs, s->dmp_c2_regs);
+                    /*
+                     * Bring-up: indirect full-surface jobs.
+                     *
+                     * The driver also submits jobs whose cmd2 segment holds
+                     * the 0x00a0..0x00a6 descriptor (a0 = sub-surface PA,
+                     * a2 = stride, a3 = (h<<16)|w) instead of screen
+                     * geometry.  These program an overlay/scratch surface;
+                     * the tiny cmd1 that accompanies them (usually a
+                     * full-viewport rectangle) is a region definition, not
+                     * something to rasterize into the visible buffer.
+                     * Rasterizing it produced a spurious opaque band over
+                     * the already drawn button.  Detect the full-surface
+                     * clear variant (1024x768, tiny stride, no paint setup)
+                     * and leave the visible buffer untouched.
+                     */
+                    bool surf_job = indirect &&
+                        (s->dmp_c2_regs[0x00a3] == 0x03000400u) &&
+                        ((s->dmp_c2_regs[0x00a2] & 0xffffu) <= 0x20u) &&
+                        (s->dmp_c2_regs[0x00a5] == 0u) &&
+                        (s->dmp_c2_regs[0x0185] == 0xff010101u) &&
+                        ((s->dmp_c2_regs[0x0115] & 1u) == 0u);
+
+                    if (s->dmp_trace && surf_job) {
+                        fprintf(stderr,
+                                "[dmp] skip indirect surf a0=0x%08x a2=0x%x "
+                                "a3=0x%08x a4=0x%x edges=%zu\n",
+                                s->dmp_c2_regs[0x00a0], s->dmp_c2_regs[0x00a2],
+                                s->dmp_c2_regs[0x00a3], s->dmp_c2_regs[0x00a4],
+                                el.count);
+                    }
+                    if (!surf_job) {
+                        pvc03v_dmp_raster_strip(s, &el, s->dmp_c1_regs,
+                                                s->dmp_c2_regs);
+                    }
                 }
                 el.count = 0;
             }
@@ -2152,6 +2207,13 @@ static uint64_t pvc03v_btn_gpio_read(void *opaque, hwaddr offset, unsigned size)
     uint32_t v = 0;
     bool pressed = (ctx->key_mask != 0) && ((s->key_state & ctx->key_mask) != 0);
 
+    if (s->key_trace && pressed != ctx->last_pressed) {
+        fprintf(stderr, "[key] gpio 0x%08" HWADDR_PRIx
+                " mask=0x%x pressed=%d (guest read)\n",
+                ctx->addr, ctx->key_mask, pressed);
+        ctx->last_pressed = pressed;
+    }
+
     memcpy(&v, pr + (ctx->addr - PVC03V_PERIPH_BASE), 4);
     if (ctx->active_high ? pressed : !pressed) {
         v |= 0x10u;
@@ -2527,6 +2589,10 @@ static void pvc03v_key_event(DeviceState *dev, QemuConsole *src,
         s->key_latch |= bit;
     } else {
         s->key_state &= ~bit;
+    }
+    if (s->key_trace) {
+        fprintf(stderr, "[key] event bit=0x%x down=%d state=0x%x latch=0x%x\n",
+                bit, ke->down, s->key_state, s->key_latch);
     }
     pvc03v_key_update_irq(s);
 }
@@ -3957,6 +4023,8 @@ static void pvc03v_init(MachineState *machine)
     memory_region_add_subregion_overlap(sysmem, PVC03V_KEY_BASE,
                                         &s->key, 1);
     s->key_irq = qdev_get_gpio_in(s->gic, PVC03V_IRQ_KEY);
+    s->key_trace = (getenv("PVC03V_KEY_TRACE") != NULL &&
+                    strcmp(getenv("PVC03V_KEY_TRACE"), "0") != 0);
 
     /* ---- DMP SMAPH-H OpenVG/2D GPU at 0x7C168000 -------------------- */
     if (getenv("PVC03V_DMP_GPU") == NULL ||

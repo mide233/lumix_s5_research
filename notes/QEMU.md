@@ -405,6 +405,13 @@ SPI 中断源，idle 核不会被定时器唤醒。
      960×640 DMP 帧缓冲，同时保持 `PVC03V_OSD_SELFTEST=1` 的 Plane A 扫描兼容。
    - **实机验证截图**：`output/qemu/ui_normal_boot.png` 清晰渲染官方中文首次开机界面
      “请设置时区”弹窗及右下角圆角纹理底图“设置”按钮（4 个 OpenVG 渲染 Pass）。
+   - **间接表面任务修正**：驱动会把 `0x00a0..0x00a6` 描述符（`a0` 指向 scratch/overlay
+     表面 `0x0e20a800`/`0x0e0ca800`，`a3=0x03000400`，`a2<=0x20`）连同极小的 `cmd1`
+     区域一起提交；此前模型把这些任务当作屏幕几何光栅化，导致“设置”按钮上出现一条
+     不透明黑色竖带。现按精确条件识别（间接、`a3=0x03000400`、`a2<=0x20`、`a5=0`、
+     `0x0185=0xff010101`、SRC 混合）并跳过光栅化。修正后 45 秒截图与
+     `output/qemu/ui_normal_boot.png` **逐像素一致**（差值>10 的像素为 0），
+     `PVC03V_DMP_TRACE=1` 时可见 `[dmp] skip indirect surf ...`。
 3. **硬件 ADC 与 GPIO 按键矩阵建模（`PVC03V_HW_INPUT`，默认开）**：
    - 从固件 `0x08AA89E4`（文件偏移 `0xE4939C`）与 `0x06F10040..0x06F10250` 提取完整
      23 项原始位到逻辑键码映射表，建模 3 组 ADC（`0x7F030000`/`1000`/`2000`，模式旋钮
@@ -412,13 +419,16 @@ SPI 中断源，idle 核不会被定时器唤醒。
      （`0x7F080050` 为 `KEY_CENTER`/`MENU-SET`，`0x7F08106C` 为 `KEY_Q_MENU`，
      `0x7F082814` 为 `KEY_RIGHT`，`0x7F08103C` 高有效为 `KEY_DELETE` 等）以及子 MCU SPI
      空闲态 `0x08AA0976=0xFFFF`。
-   - **实机交互验证**：通过 QMP 发送 `enter`（`KEY_CENTER`）成功经 `0x06544974 → 0x06543cfe
-     → dtq 0x115 → TCB#284 → 0x06642d22` 消费并释放 Pool 11，触发第 5 次 DMP 渲染清除
-     “请设置时区”弹窗（`output/qemu/ui_after_enter.png`）；`right` 键亦正常投递。
-   - **待续问题**：(a) 跟踪第 5 次渲染后进入时区/拍摄主界面及菜单的下一步转换（检查是否存在
-     局部清屏黑条及是否需实现 `0x001c`/`0x0c18` 或额外事件）；(b) 复测
-     `PVC03V_OSD_SELFTEST=1` 回归并修复 `tools/s5_qemu_run.py` 截图格式/返回值判断；
-     (c) 全部验收通过后本地提交。
+   - **按键链路验证**：QMP `enter`（`KEY_CENTER`）经 `0x06544974 → 0x06543cfe
+     → dtq 0x115 → TCB#284 → 0x06642d22` 消费并释放 Pool 11；`PVC03V_KEY_TRACE=1`
+     证明硬件轮询器确实读到中心键 `pressed=1` / 释放后 `pressed=0`。但当前
+     “请设置时区”弹窗不因 ENTER 前进（DMP Pass 与画面不变），怀疑该界面还等待
+     RTC/EEPROM/时钟值、需要不同的按键语义（释放沿/焦点），或 UI 逻辑在更下游停滞。
+   - **待续问题**：(a) 在按下期间转储按键管线缓冲/dtq 0x115/Pool 11 与
+     `TCB#284`/`0x06642d22` 的执行状态，并检查时区/时钟设置路径的 RTC/EEPROM 依赖；
+     (b) 打通后验证主菜单、回放与方向键导航；(c) 全部验收通过后本地提交
+     （`PVC03V_OSD_SELFTEST=1` 回归已通过：Plane A 与
+     `output/qemu/osd_final_planeA.bin` 前 2,949,120 字节一致，stderr 0、rc 0）。
 
 ## 8. 相关文件
 

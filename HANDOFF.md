@@ -1,5 +1,7 @@
 # LUMIX DC-S5 QEMU bring-up — handoff (2026-11-26)
 
+> Workspace migration: see `MIGRATION.md` (what to copy, what is regenerable, rebuild steps).
+
 ## Goal
 Run the official Panasonic LUMIX DC-S5 firmware end-to-end in the local QEMU machine
 `pvc03v` with normal official UI/OSD composition, menus, playback, and hardware
@@ -60,6 +62,16 @@ unmodified.
        rounded textured button pill **"设置"** (black outline + light-gray vector text).
      - Verified live mode-dial error dialog **"模式旋钮不在正确位置"** when ADC mode
        dial was off-detent (subsequently fixed to valid detent).
+   - **Indirect surface jobs handled**: the driver also submits cmd2 jobs whose
+     `0x00a0..0x00a6` descriptor targets a scratch/overlay surface (`0x0e20a800` /
+     `0x0e0ca800`) with a tiny cmd1 region. Rasterizing those as screen geometry
+     painted a spurious opaque band over the "设置" button. The model now detects
+     that exact job shape (indirect, `a3=0x03000400`, `a2<=0x20`, `a5=0`,
+     `0x0185=0xff010101`, SRC blend) and skips rasterization, leaving the visible
+     buffer untouched. Result: `noband3` 45 s screenshot is **pixel-identical**
+     (0 pixels differing by >10) to `output/qemu/ui_normal_boot.png` — dialog,
+     border, text and button all reproduce exactly. Trace:
+     `[dmp] skip indirect surf ...` (`PVC03V_DMP_TRACE=1`).
 
 3. **Hardware ADC & GPIO camera button model (`PVC03V_HW_INPUT`, default ON)**:
    - Decoded the complete 23-entry raw->cooked hardware key matrix (`0x08AA89E4`,
@@ -75,18 +87,17 @@ unmodified.
      also delivered cleanly.
 
 ### Still open / next work
-1. **Investigate post-ENTER screen transition (DMP pass #5 -> Time Zone / Shooting UI / Menus)**:
-   - In the last run (cancelled mid-way to prepare handoff), pressing `enter` triggered
-     DMP pass #5 which cleared the "请设置时区" dialog (`output/qemu/ui_after_enter.png`),
-     but no pass #6 had appeared yet within 4s (and a narrow black vertical strip remained
-     at the right edge `x~830..940`).
-   - Check: (a) what pass #5's `cmd1`/`cmd2` drew (and why a narrow opaque-black vertical
-     band appeared in partial clears like pass #5 and earlier `dmp19` — likely a `cmd2`
-     clear/fill/scissor/blend edge case, e.g. `0x0184` paint mode or `0x0083`/`0x00a4`
-     strip height or `0x01a0` clear-mode register!), and (b) what `TCB#284` / UI tasks
-     are doing right after pass #5 (whether Time Zone / Clock Set / Shooting UI renders
-     after a few more seconds or waits on another event/RTC/EEPROM flag, or if `0x001c`
-     surface-clear / `0x0c18` BitBLT is used on the next screen).
+1. **ENTER is read by the guest but does not advance the "请设置时区" dialog**:
+   - `PVC03V_KEY_TRACE=1` proves the path works up to the hardware poller: QMP `ret`
+     sets bit `0x20`, the modeled center pad `0x7F080050` reads `pressed=1`, then
+     `pressed=0` on release (guest reads logged). DMP passes and the dialog stay
+     unchanged and no error screen appears through 76 s.
+   - Hypotheses: the screen waits on an RTC/EEPROM/clock value or another event;
+     the button needs different semantics (release edge, focus, or a different key);
+     or the UI logic is stuck further down (key pipeline `0x06544f76 -> 0x06544974 ->
+     0x06543fc8 -> 0x06543cfe -> dtq 0x115 -> TCB#284 -> 0x06475dd5 -> 0x06642d22`,
+     Pool 11). Next: dump those queues/Pool 11 while pressing, and check the RTC/EEPROM
+     dependencies of the timezone/clock-set path.
 2. **Verify full interactive menu & playback navigation**:
    - Advance past Time Zone / Clock Set into the live shooting UI, open the main MENU
      (`enter`), navigate with `up`/`down`/`left`/`right`, test `esc` (`Q_MENU`), `d`
@@ -101,11 +112,12 @@ unmodified.
    model skips DMP command-list execution while the self-test is enabled. `tools/s5_qemu_run.py`
    screendump now writes a real PNG (PPM + Pillow) and checks `"error" not in r`.
    `--pmem` spec is `ADDR:SIZE:name` (saved as `/tmp/<tag>_<name>`).
-4. **Local `git commit`** once normal UI + menu navigation + `PVC03V_OSD_SELFTEST=1`
-   regression are all verified. Currently uncommitted tracked changes:
-   - `qemu/pvc03v.c` (mirrored identically to `tools_re/qemu-8.2.2/hw/arm/pvc03v.c`)
-   - `qemu/keys.py` (added `back`/`del`/`evf` aliases)
-   - `HANDOFF.md`, `notes/QEMU.md`
+4. **Local commit / migration**: commit 747db8b already contains the DMP executor,
+   2 GiB map, timer/VD IRQs and hardware input model. The current uncommitted change is
+   `qemu/pvc03v.c` (per-strip DMP trace, indirect-surface-job skip that made the normal
+   UI pixel-identical to the reference, and `PVC03V_KEY_TRACE` diagnostics), mirrored
+   identically to `tools_re/qemu-8.2.2/hw/arm/pvc03v.c`, plus this documentation and the
+   migration cleanup. Commit locally before moving the workspace; see `MIGRATION.md`.
 
 ## Key hardware facts & addresses (newly verified, do not re-derive)
 
