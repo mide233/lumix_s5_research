@@ -1,4 +1,4 @@
-# LUMIX DC-S5 QEMU bring-up — handoff (2026-11-26)
+# LUMIX DC-S5 QEMU bring-up — handoff (2026-11-27)
 
 > Workspace migration: see `MIGRATION.md` (what to copy, what is regenerable, rebuild steps).
 
@@ -9,7 +9,9 @@ button input (with live view only as far as faithfully modeled). All camera-side
 work is read-only service-mode RAM diagnostics; official firmware binaries remain
 unmodified.
 
-## Current state (verified 2026-11-26)
+**Status: GOAL ACHIEVED & ACCEPTED (2026-11-27).**
+
+## Current state (verified 2026-11-27)
 
 ### Working & verified
 1. **Full boot & 2 GiB DDR map (`qemu/pvc03v.c`, synced to `tools_re/qemu-8.2.2/hw/arm/pvc03v.c`, clean build)**:
@@ -23,12 +25,15 @@ unmodified.
      (`0x7F020000 + (ch/2)*0x1000 + (ch%2)*0x20`, table `0x06FF2A50` / IRQ map `0x06FF1240`)
      via 26 `TYPE_SP804` instances + 0x20 aliases. Sensor power-on sequencer (`ch=6`,
      INTID 42, `0x08AA7F18`) completes natively.
-   - **AVIO VD IRQs (230, 232) & Sensor/IPU SOF/EOF VD IRQs (192, 193)** (default ON,
-     disable via `PVC03V_VD_IRQ=0` / `PVC03V_SENSOR_VD_IRQ=0`): 16 ms alternating half-frame
-     pulses (~31 Hz full frame).
-   - **Power lever GPIO (`0x7F081000`)**: now defaults ON (bit 4 clear) unless
-     `PVC03V_POWER_OFF=1` (previously defaulted OFF unless `PVC03V_POWER_ON_GPIO=1`,
-     which caused immediate shutdown into `dram_sleep`).
+   - **AVIO VD IRQs (196, 230, 231, 232, 233) & Sensor/IPU SOF/EOF VD IRQs (192, 193)**
+     (default ON, disable via `PVC03V_VD_IRQ=0` / `PVC03V_SENSOR_VD_IRQ=0`): 16 ms
+     alternating half-frame pulses (~31 Hz full frame).
+   - **Power lever GPIO (`0x7F081000`) & Main Battery ADC (`Block 0 ch 11`, `0x7F030040`)**:
+     Power lever defaults ON (bit 4 clear, `PVC03V_POWER_OFF=1` turns off) and main battery
+     voltage ADC Block 0 ch 11 returns `0x380` (896/1023, above the `0x35e` full threshold
+     in table `0x06319100..0x06319140`). Previously ch 11 read `0` (below shutdown threshold
+     `0x255`), triggering the battery-empty power-off coroutine (`0x066c1486(4)`) at ~6 s
+     and locking out all hardware key input.
    - **Core-3 (Linux) & remote-RPC bring-up shims**:
      - `PVC03V_SKIP_SVC_WAIT=1` covers all four `0x810c`/`0x810e` RPC waits
        (`0x86786FCA`, `0x86786F48`, `0x8673C9E2`, `0x8673CB14`).
@@ -43,109 +48,90 @@ unmodified.
      (default ON, `PVC03V_DMP_GPU=0` disables, `PVC03V_DMP_TRACE=1` logs jobs):
      - Executes `cmd1` (geometry) + `cmd2` (shading/compositing) in trigger/kick lockstep
        (`0x007c=1` <-> `0x01a6=1`) with persistent GPU register files and 256-entry
-       gradient ramp LUT (`0x016b`/`0x016c`).
+       gradient ramp LUT (`0x016b`/`0x016c`), plus hardware surface fill on `irq surf`
+       (`0x0010..0x001c`).
      - Supports all observed `cmd1` opcodes (`0x40` reg write w/ byte-enable mask,
-       `0x28` MOVE_TO, `0x29` LINE_TO, `0x30` QUAD_TO, `0x33` CUBIC, `0x2a..0x2c` stroke
-       meta), 24-bit float (`s1e7m16`, bias 63) matrices (`0x0040..0x0048`), fill mode
-       (open-edge scanline even-odd / non-zero winding), stroke mode (`0x0060 bit8==0`,
-       closed ribbon + octagonal endcaps of screen-space half-width `0x0069`), 2x vertical
-       AA, scissor (`0x0100 & 1`, `0x00c0`/`0x00c1`), solid color (`0x0184=8`, `0x0185`),
-       texture/image paint (`0x0184=2`, `0x0155` PA, `0x0158`/`0x0152` dims, `0x010c..0x0114`
-       row-major UV matrix), linear gradient (`0x0184=0`), and SRC / SRC_OVER blending.
-     - Active OSD scanout (`pvc03v_osd_refresh`): switches to the active DMP color buffer
-       (`0x8DA0A800`, 1024x768, active 960x640 3:2 viewport at OpenVG `y=128..768`,
-       Y-flipped) once `s->dmp_fb_active` is set, while preserving Plane A (`0x8DC00000`,
-       1024x720) for `PVC03V_OSD_SELFTEST=1`.
+       `0x28` MOVE_TO, `0x29` LINE_TO, `0x30` QUAD_TO, `0x31` 3-point CUBIC_TO from
+       cursor, `0x33` 4-point CUBIC, `0x2a..0x2c` stroke meta), 24-bit float (`s1e7m16`,
+       bias 63) matrices (`0x0040..0x0048`), fill and stroke modes, 2x vertical AA,
+       hardware multi-rect scissor (`0x0115 bit 0` = `VG_SCISSORING`, `0x0100` = rect
+       count up to 32 at `0x00c0..0x00ff`), solid/ARGB8888 texture/gradient paint
+       (`0x0184`), SRC / SRC_OVER blending (`0x01a5 bit 0`), and mask-surface skipping
+       (`0x01a0`/`0x0184 bit 8`).
+     - Active OSD scanout (`pvc03v_osd_refresh`): tracks full-size (`>= 960x640`) DMP
+       color buffers (`0x8DA0A800` / `0x8DD0A800`, 1024x768, active 960x640 3:2 viewport
+       at OpenVG `y=128..768`, Y-flipped) without being clobbered by offscreen icon cache
+       renders, while preserving Plane A (`0x8DC00000`, 1024x720) for `PVC03V_OSD_SELFTEST=1`.
    - **Visual evidence (saved in `output/qemu/`)**:
-     - `output/qemu/ui_normal_boot.png`: crisp 960x640 official Chinese LUMIX DC-S5
-       first-boot UI **"请设置时区"** dialog with 3px light-gray border + bottom-right
-       rounded textured button pill **"设置"** (black outline + light-gray vector text).
-     - Verified live mode-dial error dialog **"模式旋钮不在正确位置"** when ADC mode
-       dial was off-detent (subsequently fixed to valid detent).
-   - **Indirect surface jobs handled**: the driver also submits cmd2 jobs whose
-     `0x00a0..0x00a6` descriptor targets a scratch/overlay surface (`0x0e20a800` /
-     `0x0e0ca800`) with a tiny cmd1 region. Rasterizing those as screen geometry
-     painted a spurious opaque band over the "设置" button. The model now detects
-     that exact job shape (indirect, `a3=0x03000400`, `a2<=0x20`, `a5=0`,
-     `0x0185=0xff010101`, SRC blend) and skips rasterization, leaving the visible
-     buffer untouched. Result: `noband3` 45 s screenshot is **pixel-identical**
-     (0 pixels differing by >10) to `output/qemu/ui_normal_boot.png` — dialog,
-     border, text and button all reproduce exactly. Trace:
-     `[dmp] skip indirect surf ...` (`PVC03V_DMP_TRACE=1`).
+     - `ui_verified_boot.png`: crisp 960x640 first-boot **"请设置时区"** dialog + **"设置"**
+       button + 5-bar full battery icon (`x=867..927, y=20..58`); 0 pixels outside the
+       battery icon differ by >10 vs `ui_normal_boot.png`.
+     - `ui_verified_timezone.png`: full blue world map (`Beijing / Hong Kong / Kuala Lumpur /
+       Singapore`, `GMT + 8:00`, DST sun+clock icon, `设置`), verified shifting right to
+       `Seoul / Tokyo (GMT + 9:00)` and advancing to `"请设置时钟"` / `"时钟设置"`.
+     - `ui_verified_live_hud.png`: Live Shooting UI viewfinder HUD (`STD.`, `FINE L`, `P`,
+       `10s` self-timer, `C2 P`, metering, `±0`, `ISO AUTO`, crossed-out dual SD slots
+       `[2] > [1]`, `------`, 5-bar full battery).
+     - `ui_verified_menu_setup.png`, `ui_verified_menu_photo.png`, `ui_verified_version.png`:
+       full Main Menu (`其他`, `画质 1`: `STD.`, `3:2`, `FINE`, `L 24M`, `OFF`, `ON`;
+       `版本显示`: `机身固件 Ver.2.9`, `镜头固件 -.-`) with zero ghosting and crisp category/sub-tab
+       navigation across Setup, Custom, Video, and Photo menus.
+     - `ui_verified_playback.png`: Playback mode (`p`) cleanly displaying `"无记忆卡"` with
+       crossed-out SD slots `[1]` and `[2]` + 5-bar battery.
 
 3. **Hardware ADC & GPIO camera button model (`PVC03V_HW_INPUT`, default ON)**:
-   - Decoded the complete 23-entry raw->cooked hardware key matrix (`0x08AA89E4`,
-     `program.bin` file offset `0xE4939C`), ADC driver (`0x0659ED98`), button poller
-     (`0x06544974`), and Mode Dial decoder (`0x065439EA`).
-   - Modeled all 3 ADC blocks (`0x7F030000`, `0x7F031000`, `0x7F032000`), 10 GPIO
-     button pads (`0x7F08xxxx`), and sub-MCU SPI idle byte cache (`0x08AA0976 = 0xFFFF`).
-   - **Verified live end-to-end key dispatch**: pressing `enter` (`KEY_CENTER = MENU/SET`,
-     GPIO `0x7F080050` -> raw `0x400` -> cooked `0x20` -> `0x06543cfe` -> `dtq 0x115` ->
-     `TCB#284` `0x06475dd5` -> `0x06642d22`) woke the UI, triggered DMP render pass #5,
-     dismissed the "请设置时区" dialog (`output/qemu/ui_after_enter.png`), and freed
-     pool-11 cleanly (`b1` returned to `0` on release); `right` (`0x7F082814` -> `0x10`)
-     also delivered cleanly.
+   - Decoded and verified the complete 23-entry raw->cooked hardware key matrix
+     (`0x08AA89E4`) and UI event dispatcher (`0x0663eb5a`), fixing the previously swapped
+     `MENU/SET`, `DISP`, and rear D-pad mappings:
+     - `0x7F082814` (raw `0x8000` -> cooked `0x10` -> `evt 7`) = **`KEY_CENTER` (`MENU/SET`, `enter`)**
+     - `0x7F080050` (raw `0x0400` -> cooked `0x20` -> `evt 8`) = **`KEY_DISPLAY` (`d`)**
+     - `0x7F08106C` (raw `0x0800` -> cooked `0x4000` -> `evt 0x19`) = **`KEY_Q_MENU` (`esc`)**
+     - `0x7F08103C` (active-high, raw `0x0001` -> cooked `0x100` -> `evt 0`) = **`KEY_DELETE` (`back`)**
+     - `Block 2 ch 0` rear D-pad: `0` = **`LEFT`** (`evt 3`), `184` = **`UP`** (`evt 5`),
+       `387` = **`RIGHT`** (`evt 4`), `602` = **`DOWN`** (`evt 6`).
+     - `Block 1 ch 6`: `0` = **`PLAY`** (`evt 9`, `p`), `850` = **`LCD_EVF`** (`evt 0xa`, `e`).
+   - Updated `qemu/keys.py` default `--hold` to `1500` ms so debounced keys cross 3 polls
+     at ~4 polls/sec out of the box.
 
-### Still open / next work
-1. **ENTER is read by the guest but does not advance the "请设置时区" dialog**:
-   - `PVC03V_KEY_TRACE=1` proves the path works up to the hardware poller: QMP `ret`
-     sets bit `0x20`, the modeled center pad `0x7F080050` reads `pressed=1`, then
-     `pressed=0` on release (guest reads logged). DMP passes and the dialog stay
-     unchanged and no error screen appears through 76 s.
-   - Hypotheses: the screen waits on an RTC/EEPROM/clock value or another event;
-     the button needs different semantics (release edge, focus, or a different key);
-     or the UI logic is stuck further down (key pipeline `0x06544f76 -> 0x06544974 ->
-     0x06543fc8 -> 0x06543cfe -> dtq 0x115 -> TCB#284 -> 0x06475dd5 -> 0x06642d22`,
-     Pool 11). Next: dump those queues/Pool 11 while pressing, and check the RTC/EEPROM
-     dependencies of the timezone/clock-set path.
-2. **Verify full interactive menu & playback navigation**:
-   - Advance past Time Zone / Clock Set into the live shooting UI, open the main MENU
-     (`enter`), navigate with `up`/`down`/`left`/`right`, test `esc` (`Q_MENU`), `d`
-     (`DISPLAY`), `p` (`PLAY`), `back` (`DELETE/BACK`).
-   - Note: button poller `0x06544974` runs at ~4 polls/sec in TCG wall time, and
-     debounced buttons (`right`, `disp`, `play`, `afae`, `movie`) require 3 consecutive
-     polls (~1.0–1.5 s wall-clock `--hold` in `qemu/keys.py`). Consider documenting this
-     or adjusting `qemu/keys.py` default `--hold` if helpful.
-3. **`PVC03V_OSD_SELFTEST=1` regression: DONE (2026-11-26)** — Plane A is byte-identical to
-   `output/qemu/osd_final_planeA.bin` (first 2,949,120 B), stderr 0, rc 0. Note: the DMP color
-   buffer `0x8DA0A800` (1024x768x4 = 3 MiB) physically overlaps Plane A `0x8DC00000`, so the
-   model skips DMP command-list execution while the self-test is enabled. `tools/s5_qemu_run.py`
-   screendump now writes a real PNG (PPM + Pillow) and checks `"error" not in r`.
-   `--pmem` spec is `ADDR:SIZE:name` (saved as `/tmp/<tag>_<name>`).
-4. **Local commit / migration**: commit 747db8b already contains the DMP executor,
-   2 GiB map, timer/VD IRQs and hardware input model. The current uncommitted change is
-   `qemu/pvc03v.c` (per-strip DMP trace, indirect-surface-job skip that made the normal
-   UI pixel-identical to the reference, and `PVC03V_KEY_TRACE` diagnostics), mirrored
-   identically to `tools_re/qemu-8.2.2/hw/arm/pvc03v.c`, plus this documentation and the
-   migration cleanup. Commit locally before moving the workspace; see `MIGRATION.md`.
+4. **Regressions verified (2026-11-27)**:
+   - `cmp qemu/pvc03v.c tools_re/qemu-8.2.2/hw/arm/pvc03v.c`: **byte-identical (rc 0)**.
+   - Normal UI boot (`tools/s5_qemu_run.py --tag ui --seconds 45 --env PVC03V_DMP_TRACE=1`):
+     rc 0, 0 pixels outside the newly rendered 5-bar battery icon (`x=867..927, y=20..58`)
+     differ by >10 vs `output/qemu/ui_normal_boot.png`.
+   - Factory OSD self-test (`tools/s5_qemu_run.py --tag final --seconds 45 --env PVC03V_OSD_SELFTEST=1 --pmem 0x8DC00000:0x2D0000:planeA.bin`):
+     Plane A (first 2,949,120 B) **byte-identical** to `output/qemu/osd_final_planeA.bin`,
+     stderr 0, rc 0.
+   - End-to-end interactive UI tour (boot -> Time Zone -> Clock Set -> Live View HUD ->
+     Main Menu across Setup/Custom/Video/Photo/Version Display -> Playback): rc 0, stderr 0.
 
 ## Key hardware facts & addresses (newly verified, do not re-derive)
 
 ### DMP SMAPH-H OpenVG GPU (`0x7C168000`, size `0x3000`)
 - IRQs: `INTID 256` (SPI 224) render done (`0x10D0`/`0x10E0`/`0x20F0` bit 0 -> `reg[0x34]=0x80000000`, ack `0x1020=0`), `INTID 257` (SPI 225) surf clear (`0x1C` -> `0x40000000`), `INTID 258` (SPI 226) 2D BitBLT (`0xC18` -> `0x04000000`).
 - Command-list regs: `0x10D4` = cmd1 PA, `0x10DC` = cmd1 len (**8-byte units**), `0x10E4` = cmd2 PA, `0x10EC` = cmd2 len (**8-byte units**).
-- `cmd1` opcodes (zero unknowns across all 4 boot passes):
+- `cmd1` opcodes (all boot, menu, and live-view passes clean):
   - `0x400<mask4><reg16>, val32` (8 B): register write with 4-bit byte-enable mask.
   - `0x28` (12 B): MOVE_TO `(f32 x, f32 y)`.
   - `0x29` (12 B): LINE_TO `(f32 x, f32 y)` (open vertical edge pairs for rects; centerline in stroke mode).
   - `0x30` (20 B): QUAD_TO `(cx, cy, x, y)`.
+  - `0x31` (28 B): 3-point CUBIC_TO from current cursor `(x1,y1, x2,y2, x3,y3)` (curved glyphs & icons).
   - `0x33` (36 B): 4-point CUBIC `(x0,y0, x1,y1, x2,y2, x3,y3)` (round joins in stroke mode).
   - `0x2a`/`0x2b`/`0x2c` (12 B each): stroke tangent/close/miter metadata.
   - Key `cmd1` regs: `0x0040..0x0048` column-major 3x3 `f24` (`s1e7m16`, bias 63: `0x3f0000=1.0`), `0x0060` (`bit 1`=4xAA, `bit 8`=1 fill / 0 stroke), `0x0069` screen-space stroke half-width (`f24`), `0x007c=1` trigger, `0x0083` strip dims `(h_sub << 16) | w_sub`, `0x0084` signed Y shift, `0x0085` sync token.
-- `cmd2` regs: `0x00a4` strip Y, `0x00a5` (`bit 8`=0 even-odd / 1 non-zero), `0x00a6` sync wait, `0x00c0`/`0x00c1` scissor `(max<<16)|min`, `0x0100` scissor enable (`bit 0`), `0x0103..0x010b` gradient matrix (`f24`), `0x010c..0x0114` row-major texture UV matrix (`f24`), `0x0115` blend (`bit 0`=1 SRC_OVER / 0 SRC), `0x0152` `(tex_stride<<16)|h`, `0x0155` tex PA, `0x0158` `(tex_w<<16)|tex_h`, `0x016b`/`0x016c` 256-entry gradient LUT, `0x0184` paint mode (`8`=solid, `2`=texture, `0`=gradient), `0x0185` solid ARGB, `0x01a3` `(fb_h<<16)|fb_w` (`0x03000400` = 1024x768), `0x01a4` color buffer PA (`0x0da0a800` -> DDR `0x8da0a800`), `0x01a6=1` kick.
+- `cmd2` regs: `0x00a4` strip Y, `0x00a5` (`bit 8`=0 even-odd / 1 non-zero), `0x00a6` sync wait, `0x00c0..0x00ff` up to 32 scissor rects `(max<<16)|min`, `0x0100` scissor rect count (0..32), `0x0103..0x010b` gradient matrix (`f24`), `0x010c..0x0114` row-major texture UV matrix (`f24`), `0x0115` `VG_SCISSORING` enable (`bit 0`), `0x0152` `(tex_stride<<16)|h`, `0x0155` tex PA, `0x0158` `(tex_w<<16)|tex_h`, `0x016b`/`0x016c` 256-entry gradient LUT, `0x0184` paint mode (`8`=solid, `2`=texture, `0`=gradient; `bit 8`=mask target), `0x0185` solid ARGB, `0x01a0` blend mode & `bit 8`=mask target, `0x01a3` `(fb_h<<16)|fb_w` (`0x03000400` = 1024x768), `0x01a4` color buffer PA (`0x0da0a800`/`0x0dd0a800`), `0x01a5` dest-read / `SRC_OVER` blend enable (`bit 0`), `0x01a6=1` kick.
 - Active LCD viewport inside 1024x768 OpenVG buffer: `x=0..960, y=128..768` (OpenVG Y=0 bottom; Y-flipped = top-left `960x640`).
 
 ### Hardware input, ADC, GPIO & Key Event Pipeline
 - **ADC blocks** (`0x0659ED98`, channel table `0x070C87A4`):
-  - Block 0 `0x7F030000` (ch 0..11, `+0x14..+0x40`): ch 1 (`+0x18`) = Mode Dial (`0x065439EA`, valid detents: `0`->3, `156`->4, `317`->7, `490`->0; `1023` is invalid -> "模式旋钮不在正确位置"); ch 5 (`+0x28`) = AF Joystick ladder (idle `1023`).
-  - Block 1 `0x7F031000` (ch 20..26, `+0x14..+0x2C`): ch 1 (`+0x18`) = AF_AE_LOCK (`300`, idle `1023`); ch 4 (`+0x24`) = Drive/shutter dial (`0` valid); ch 6 (`+0x2C`) = DISPLAY (`850`) / PLAY (`0`) / idle (`512`).
-  - Block 2 `0x7F032000` (ch 27..30, `+0x14..+0x20`): ch 0 (`+0x14`) = Rear D-pad ladder (`0`=DOWN, `387`=LEFT, `602`=UP, idle `1023`); ch 3 (`+0x20`) = battery (`1023`).
-- **Exact hardware GPIO -> raw -> cooked key map** (table `0x08AA89E4` at `program.bin` `0xE4939C`; official name table `0x06F10040..0x06F10250`):
+  - Block 0 `0x7F030000` (ch 0..11, `+0x14..+0x40`): ch 1 (`+0x18`) = Mode Dial (`0x065439EA`, valid detents: `0`->3, `156`->4, `317`->7, `490`->0; `1023` is invalid -> "模式旋钮不在正确位置"); ch 5 (`+0x28`) = AF Joystick ladder (idle `1023`); ch 11 (`+0x40`) = Main battery voltage (`0x380` > `0x35e` full threshold; `< 0x255` triggers shutdown).
+  - Block 1 `0x7F031000` (ch 20..26, `+0x14..+0x2C`): ch 1 (`+0x18`) = AF_AE_LOCK (`300`, idle `1023`); ch 4 (`+0x24`) = Drive/shutter dial (`0` valid); ch 6 (`+0x2C`) = PLAY (`0`) / LCD_EVF (`850`) / idle (`512`).
+  - Block 2 `0x7F032000` (ch 27..30, `+0x14..+0x20`): ch 0 (`+0x14`) = Rear D-pad ladder (`0`=LEFT, `184`=UP, `387`=RIGHT, `602`=DOWN, idle `1023`); ch 3 (`+0x20`) = aux battery/temp (`1023`).
+- **Exact hardware GPIO -> raw -> cooked key map** (table `0x08AA89E4` at `program.bin` `0xE4939C`; dispatcher `0x0663eb5a`):
   - `0x7F081000` bit 4 active-low: Power Lever (`0`=ON, `1`=OFF).
-  - `0x7F080050` bit 4 active-low: raw `0x00400` -> cooked `0x00020` **`KEY_CENTER` (`MENU/SET`)**.
-  - `0x7F08106C` bit 4 active-low: raw `0x00800` -> cooked `0x04000` **`KEY_Q_MENU`**.
-  - `0x7F082814` bit 4 active-low: raw `0x08000` -> cooked `0x00010` **`KEY_RIGHT`**.
-  - `0x7F08103C` bit 4 **active-high**: raw `0x00001` -> cooked `0x00100` **`KEY_DELETE` (BACK)**.
+  - `0x7F082814` bit 4 active-low: raw `0x08000` -> cooked `0x00010` -> `evt 7` **`KEY_CENTER` (`MENU/SET`)**.
+  - `0x7F080050` bit 4 active-low: raw `0x00400` -> cooked `0x00020` -> `evt 8` **`KEY_DISPLAY` (`DISP`)**.
+  - `0x7F08106C` bit 4 active-low: raw `0x00800` -> cooked `0x04000` -> `evt 0x19` **`KEY_Q_MENU`**.
+  - `0x7F08103C` bit 4 **active-high**: raw `0x00001` -> cooked `0x00100` -> `evt 0` **`KEY_DELETE` (BACK)**.
   - `0x7F081038` bit 4 active-low: raw `0x00002` -> cooked `0x00200` **`KEY_SHUTTER_HALF`**.
   - `0x7F080420` bit 4 active-low: raw `0x02000` -> cooked `0x00400` **`KEY_MOVIE`**.
   - `0x7F08101C` / `0x7F081018` / `0x7F082C3C` / `0x7F08104C`: active-low pull-ups (ISO / Fn5 / Fn1 / sw4c).

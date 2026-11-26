@@ -83,7 +83,7 @@ def key_event(qcode, down):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("keys", nargs="+", help="key names (see mapping above)")
-    ap.add_argument("--hold", type=int, default=120,
+    ap.add_argument("--hold", type=int, default=1500,
                     help="hold time in ms (default: %(default)s)")
     ap.add_argument("--qmp", default="/tmp/pvc03v.qmp",
                     help="QMP socket (default: %(default)s)")

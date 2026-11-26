@@ -395,41 +395,21 @@ SPI 中断源，idle 核不会被定时器唤醒。
      `*0x06F498F0=0x3F`，并预置资源装载触发标志 `*0x06F498B4=0x1F`，使 `TCB#253`
      （`0x06548f6a`）从 `flash_full.bin` 原生装载 5 个资源段后自然置位 `*0x06F498B8=0x7FFFFFFF`
      唤醒主事件循环 `TCB#284`（`uiTSK285`）。
-2. **DMP SMAPH-H OpenVG GPU 建模与实机 UI 渲染**：
+2. **DMP SMAPH-H OpenVG GPU 建模与实机 UI 渲染（2026-11-27 完备化）**：
    - `0x7C168000`（大小 `0x3000`，GIC INTID 256/257/258，`PVC03V_DMP_GPU=0` 可关，
-     `PVC03V_DMP_TRACE=1` 可跟踪）：实现 `cmd1`（几何，`0x40`/`0x28`/`0x29`/`0x30`/`0x33`/
-     `0x2a..0x2c`，24-bit 浮点矩阵 `s1e7m16`）与 `cmd2`（着色/合成，纯色 `0x0184=8`、
-     纹理 `0x0184=2`、线性渐变 `0x0184=0`、裁剪框 `0x0100`/`0x00c0`/`0x00c1`、
-     SRC/SRC_OVER 混合、填充与描边胶囊展开）的同步触发执行器，直接写入颜色缓冲
-     `0x8DA0A800`（1024×768，有效视口为 OpenVG `x=0..960, y=128..768`，Y 翻转后 960×640）。
-   - `pvc03v_osd_refresh` 在 `s->dmp_fb_active` 置位且未运行工厂自检时自动切换扫描输出
-     960×640 DMP 帧缓冲，同时保持 `PVC03V_OSD_SELFTEST=1` 的 Plane A 扫描兼容。
-   - **实机验证截图**：`output/qemu/ui_normal_boot.png` 清晰渲染官方中文首次开机界面
-     “请设置时区”弹窗及右下角圆角纹理底图“设置”按钮（4 个 OpenVG 渲染 Pass）。
-   - **间接表面任务修正**：驱动会把 `0x00a0..0x00a6` 描述符（`a0` 指向 scratch/overlay
-     表面 `0x0e20a800`/`0x0e0ca800`，`a3=0x03000400`，`a2<=0x20`）连同极小的 `cmd1`
-     区域一起提交；此前模型把这些任务当作屏幕几何光栅化，导致“设置”按钮上出现一条
-     不透明黑色竖带。现按精确条件识别（间接、`a3=0x03000400`、`a2<=0x20`、`a5=0`、
-     `0x0185=0xff010101`、SRC 混合）并跳过光栅化。修正后 45 秒截图与
-     `output/qemu/ui_normal_boot.png` **逐像素一致**（差值>10 的像素为 0），
-     `PVC03V_DMP_TRACE=1` 时可见 `[dmp] skip indirect surf ...`。
-3. **硬件 ADC 与 GPIO 按键矩阵建模（`PVC03V_HW_INPUT`，默认开）**：
-   - 从固件 `0x08AA89E4`（文件偏移 `0xE4939C`）与 `0x06F10040..0x06F10250` 提取完整
-     23 项原始位到逻辑键码映射表，建模 3 组 ADC（`0x7F030000`/`1000`/`2000`，模式旋钮
-     Block 0 ch1 置有效档位 0、按键梯形电阻通道默认 1023/512）、10 个 GPIO 按键焊盘
-     （`0x7F080050` 为 `KEY_CENTER`/`MENU-SET`，`0x7F08106C` 为 `KEY_Q_MENU`，
-     `0x7F082814` 为 `KEY_RIGHT`，`0x7F08103C` 高有效为 `KEY_DELETE` 等）以及子 MCU SPI
-     空闲态 `0x08AA0976=0xFFFF`。
-   - **按键链路验证**：QMP `enter`（`KEY_CENTER`）经 `0x06544974 → 0x06543cfe
-     → dtq 0x115 → TCB#284 → 0x06642d22` 消费并释放 Pool 11；`PVC03V_KEY_TRACE=1`
-     证明硬件轮询器确实读到中心键 `pressed=1` / 释放后 `pressed=0`。但当前
-     “请设置时区”弹窗不因 ENTER 前进（DMP Pass 与画面不变），怀疑该界面还等待
-     RTC/EEPROM/时钟值、需要不同的按键语义（释放沿/焦点），或 UI 逻辑在更下游停滞。
-   - **待续问题**：(a) 在按下期间转储按键管线缓冲/dtq 0x115/Pool 11 与
-     `TCB#284`/`0x06642d22` 的执行状态，并检查时区/时钟设置路径的 RTC/EEPROM 依赖；
-     (b) 打通后验证主菜单、回放与方向键导航；(c) 全部验收通过后本地提交
-     （`PVC03V_OSD_SELFTEST=1` 回归已通过：Plane A 与
-     `output/qemu/osd_final_planeA.bin` 前 2,949,120 字节一致，stderr 0、rc 0）。
+     `PVC03V_DMP_TRACE=1` 可跟踪）：实现 `cmd1`（几何，`0x40`/`0x28`/`0x29`/`0x30`/
+     `0x31` 三点相对三次贝塞尔/`0x33`/`0x2a..0x2c`，24-bit 浮点矩阵 `s1e7m16`）、`cmd2`
+     （着色/合成，纯色 `0x0184=8`、ARGB8888 纹理 `0x0184=2`、线性渐变 `0x0184=0`、多矩形裁剪
+     `0x0115 bit0` + 矩形计数 `0x0100` + `0x00c0..0x00ff`、SRC/SRC_OVER 混合 `0x01a5 bit0`、
+     掩码目标跳过 `0x01a0`/`0x0184 bit8`）以及 `irq surf` 硬件清屏（`0x0010..0x001c`）。
+   - `pvc03v_osd_refresh` 仅在主帧尺寸（`>= 960×640`）时更新 `dmp_fb_pa`（防止 48×40 离屏图标缓存覆盖显示指针），扫描输出 960×640 视口，同时保持 `PVC03V_OSD_SELFTEST=1` 的 Plane A 扫描兼容。
+3. **电池电压 ADC、AVIO VD 中断与精确按键矩阵（2026-11-27 验收通过）**：
+   - **根因 1（电池 ADC Block 0 ch 11）**：`0x06777978` 读取 `0x7F030040` 得到 `0`（低于关机阈值 `0x255`），在启动约 6 秒后触发低电关机协程 `0x066c1486(4)` 锁死全部按键输入。补全 ch 11 返回 `0x380`（高于满电阈值 `0x35e`）后，系统稳定保持 REC 开机状态并正常显示右上角 5 格满电图标。
+   - **根因 2（按键硬件映射修正）**：对照实时 `0x08AA89E4` 23 项映射表与 `0x0663eb5a` 分发器，修正 `0x7F082814` → `MENU/SET`（`ENTER`，evt 7）、`0x7F080050` → `DISP`（evt 8）、`0x7F08106C` → `Q_MENU`（evt 0x19）、`0x7F08103C`（高有效）→ `DELETE/BACK`（evt 0）、`Block 2 ch 0` 方向键 `0=LEFT / 184=UP / 387=RIGHT / 602=DOWN`、`Block 1 ch 6` `0=PLAY / 850=LCD_EVF`；补齐 AVIO VD GIC 中断 196/231/233；并将 `qemu/keys.py` 默认 `--hold` 调至 1500 ms。
+   - **端到端交互与回归验收（2026-11-27）**：
+     - 全链路交互实测通过（rc 0、stderr 0，证据截图保存于 `output/qemu/ui_verified_*.png`）：首次开机“请设置时区” → 世界地图时区选择（`Beijing` → 右移 `Seoul / Tokyo GMT+9:00`）→ 时钟设置 → 实时取景 HUD（`STD.`/`FINE L`/`P`/`ISO AUTO`/`±0`/双卡槽/5 格电池）→ 主菜单全分类浏览（设置/自定义/视频/画质 1 `3:2`/`L 24M`/`OFF`/`ON`/版本显示 `Ver.2.9`）→ 回放模式（`p`，“无记忆卡”）。
+     - 正常开机回归（45 s）：除新渲染的右上角 5 格满电图标（`x=867..927, y=20..58`）外，其余像素与 `output/qemu/ui_normal_boot.png` 差值 >10 为 **0**。
+     - 工厂 OSD 自检回归（`PVC03V_OSD_SELFTEST=1`，45 s）：Plane A 前 2,949,120 字节与 `output/qemu/osd_final_planeA.bin` **完全字节一致**（diff 0、stderr 0、rc 0）。
 
 ## 8. 相关文件
 

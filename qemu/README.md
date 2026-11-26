@@ -62,49 +62,49 @@ Then:
 
 ```sh
 ./qemu/screen.py /tmp/shot.png
-./qemu/keys.py enter --hold 1800     # hardware center pad (MENU/SET)
-./qemu/keys.py right --hold 1500
+./qemu/keys.py enter                 # MENU/SET (default --hold 1500 ms)
+./qemu/keys.py right
 ```
 
 The first-boot screen is the official Chinese **“请设置时区”** dialog with the
-bottom-right **“设置”** button. With the current model it is pixel-identical to
-`output/qemu/ui_normal_boot.png` (0 pixels differ by more than 10).
+bottom-right **“设置”** button and top-right 5-bar battery indicator. Pressing
+`enter` advances into the Time Zone map and Clock Set screens; `back` enters
+the Live Shooting HUD; `enter` opens the Main Menu (navigable with `up`/`down`/
+`left`/`right`/`enter`/`back`); `p` switches to Playback mode.
 
 ## Display model
 
 - **DMP SMAPH-H OpenVG/2D GPU** at `0x7C168000` (size `0x3000`, GIC INTID
   256/257/258; `PVC03V_DMP_GPU=0` disables, `PVC03V_DMP_TRACE=1` traces jobs and
   strips). Executes `cmd1` geometry (`0x40` register writes with byte mask,
-  `0x28` MOVE_TO, `0x29` LINE_TO, `0x30` QUAD_TO, `0x33` CUBIC, `0x2a..0x2c`
-  stroke meta; 24-bit `s1e7m16` matrices) and `cmd2` shading/compositing
-  (solid / texture / gradient paint, scissor, SRC / SRC_OVER, fill and stroke,
-  2x vertical AA, 256-entry gradient LUT). The active color buffer is
-  `0x8DA0A800` (1024×768; the LCD viewport is 960×640 at OpenVG `y=128..768`,
+  `0x28` MOVE_TO, `0x29` LINE_TO, `0x30` QUAD_TO, `0x31` 3-point CUBIC_TO,
+  `0x33` 4-point CUBIC, `0x2a..0x2c` stroke meta; 24-bit `s1e7m16` matrices),
+  `cmd2` shading/compositing (solid / ARGB8888 texture / gradient paint,
+  multi-rect scissor via `0x0115 bit 0` + `0x0100` + `0x00c0..0x00ff`,
+  SRC / SRC_OVER via `0x01a5 bit 0`, mask-target skipping via `0x01a0`/`0x0184 bit 8`,
+  fill and stroke, 2x vertical AA, 256-entry gradient LUT), and hardware surface
+  fill on `irq surf` (`0x0010..0x001c`). Active color buffers are `0x8DA0A800` /
+  `0x8DD0A800` (1024×768; active LCD viewport is 960×640 at OpenVG `y=128..768`,
   Y-flipped).
-- `pvc03v_osd_refresh` scans out the active DMP buffer; with
-  `PVC03V_OSD_SELFTEST=1` it instead preserves Plane A (`0x8DC00000`, 1024×720,
+- `pvc03v_osd_refresh` scans out the active full-size (`>= 960×640`) DMP buffer
+  so offscreen icon cache renders do not overwrite the display pointer; with
+  `PVC03V_OSD_SELFTEST=1` it preserves Plane A (`0x8DC00000`, 1024×720,
   stride 4096, bytes `[A,B,G,R]`) for the factory self-test.
-- Indirect cmd2 surface jobs (`0x00a0..0x00a6`, tiny `cmd1` region) are detected
-  and skipped instead of being rasterized; this removed a spurious black band
-  over the “设置” button.
 
 ## Input model
 
 - Real hardware path: 3 ADC blocks (`0x7F030000`/`1000`/`2000`) for the mode
-  dial, AF joystick and rear D-pad, plus 10 GPIO button pads (`0x7F08xxxx`).
-  The firmware's own poller `0x06544974` reads them and feeds the normal key
-  pipeline.
-- QMP keys map through `pvc03v_key_event()`: `ret` → `KEY_CENTER` (center pad
-  `0x7F080050`), arrows → rear D-pad ladder / right pad, `esc` → `Q_MENU`,
-  `d` → DISPLAY, `p` → PLAY, `back` → DELETE, etc.
+  dial, main battery voltage (Block 0 ch 11 = `0x380`), AF joystick, PLAY/LVF
+  and rear D-pad (`Block 2 ch 0`: `0`=LEFT, `184`=UP, `387`=RIGHT, `602`=DOWN),
+  plus 10 GPIO button pads (`0x7F08xxxx`). The firmware's own poller `0x06544974`
+  reads them and feeds the normal key pipeline.
+- QMP keys map through `pvc03v_key_event()`: `ret`/`enter` → `KEY_CENTER`
+  (`MENU/SET`, `0x7F082814`), arrows → rear D-pad ladder, `esc` → `Q_MENU`
+  (`0x7F08106C`), `d` → `DISPLAY` (`0x7F080050`), `p` → `PLAY` (Block 1 ch 6 = 0),
+  `e` → `LCD_EVF` (Block 1 ch 6 = 850), `back` → `DELETE/BACK` (`0x7F08103C`, active-high).
 - The poller runs about 4 times per second in TCG wall time; debounced keys need
-  three consecutive polls, so hold keys for ~1.5 s.
-- The old test controller at `0x7F03F000` is still present but the official
-  firmware does not use it. `PVC03V_KEY_TRACE=1` logs QMP events and guest GPIO
-  reads.
-- Verified: `enter` sets bit `0x20`, the guest reads the center pad
-  `pressed=1`/`0`, and the key pipeline consumes/frees Pool 11. The current
-  open issue is that ENTER does not yet advance the timezone dialog.
+  three consecutive polls, so `qemu/keys.py` defaults to `--hold 1500` ms.
+- `PVC03V_KEY_TRACE=1` logs QMP events and guest GPIO reads.
 
 ## Memory / devices
 
@@ -135,12 +135,12 @@ the OSD planes with 0xA5/0x5A as an observation aid.
 Never pre-arm `*0x06F498B8` directly: it can wake the UI before bank 4 is
 loaded and fault in the C++ constructors.
 
-## Current status / next work
+## Current status
 
-- Normal official UI: **rendered and pixel-exact** on the first-boot timezone
-  screen.
-- Open: make ENTER advance past the timezone dialog, then verify MENU, D-pad
-  navigation, playback and DISPLAY. See `HANDOFF.md` and `notes/QEMU.md` §7.2.
+- Normal official UI & hardware input: **verified end-to-end** — first-boot
+  Time Zone / Clock Set wizard, Live Shooting HUD, Main Menu navigation across
+  all categories and sub-menus (Setup, Custom, Video, Photo, Version Display),
+  and Playback mode (`p`) all render cleanly with zero stderr and rc 0.
 - Factory OSD self-test regression:
   `tools/s5_qemu_run.py --tag final --seconds 45 --env PVC03V_OSD_SELFTEST=1`
   → Plane A byte-identical to `output/qemu/osd_final_planeA.bin`.
