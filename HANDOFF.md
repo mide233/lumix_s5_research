@@ -1,6 +1,6 @@
 # LUMIX DC-S5 QEMU bring-up — handoff (2026-11-27)
 
-> Workspace migration: see `MIGRATION.md` (what to copy, what is regenerable, rebuild steps).
+> Entry point: `README.md` | Full docs map: `notes/INDEX.md` | Tool catalog: `tools/README.md` | Workspace migration: `MIGRATION.md`
 
 ## Goal
 Run the official Panasonic LUMIX DC-S5 firmware end-to-end in the local QEMU machine
@@ -143,10 +143,10 @@ unmodified.
 - Sync & build:
   `cp /work/qemu/pvc03v.c /work/tools_re/qemu-8.2.2/hw/arm/pvc03v.c && cd /work/tools_re/qemu-build && ninja qemu-system-arm`
 - Normal UI boot (with DMP trace):
-  `tools/s5_qemu_run.py --tag ui --seconds 65 --env PVC03V_DMP_TRACE=1`
+  `tools/s5_qemu_run.py --tag ui --seconds 45 --env PVC03V_DMP_TRACE=1`
 - Live interactive session (QMP for `./qemu/screen.py` & `./qemu/keys.py`):
-  Use `-M pvc03v -smp 4 -kernel output/decrypted/loader1.bin -device loader,file=output/decrypted/program.bin,addr=0x86280000 -display none -serial file:/tmp/s5.uart -monitor none -qmp unix:/tmp/pvc03v.qmp,server,nowait` with `BASE_ENV` from `tools/s5_qemu_run.py`.
-  Note: QEMU's single QMP socket accepts one client at a time; hold keys for `--hold 1500`..`2000` ms so debounced keys cross 3 polls at ~4 polls/sec.
+  `./qemu/run_full.sh /tmp/s5.uart` (add `PVC03V_VNC=:1` for VNC; all required `BASE_ENV` switches and `/tmp/pvc03v.qmp` are enabled by default).
+  Note: QEMU's single QMP socket accepts one client at a time; `qemu/keys.py` defaults to `--hold 1500` ms so debounced keys cross 3 polls at ~4 polls/sec.
 - Factory OSD self-test regression:
   `tools/s5_qemu_run.py --tag final --seconds 45 --env PVC03V_OSD_SELFTEST=1`
 

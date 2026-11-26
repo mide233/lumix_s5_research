@@ -1,7 +1,7 @@
 # S5 项目总目标与侧载路线计划
 
-> 版本：2026-11-24  
-> 本文是项目顶层文档。固件解密的技术细节见 `notes/DECRYPTION_WORKLOG.md`，文档索引见 `notes/INDEX.md`。
+> 最后更新：2026-11-27（同步自 2026-11-24 初始规划）  
+> 本文记录相机侧载主线目标与路线对比；当前全局交接见 [`HANDOFF.md`](../HANDOFF.md)，文档索引见 [`notes/INDEX.md`](INDEX.md)，QEMU 仿真已达标详情见 [`notes/QEMU.md`](QEMU.md)。
 
 ---
 
@@ -60,7 +60,7 @@
 | `output/s5_loader_region_ram.bin` | 0x80000000 起 1 MiB |
 | `output/s5_boot_region_ram.bin` | 0x80100000..0x80130000（zboot/DTB） |
 | `output/s5_rootfs1_ram.bin` / `rootfs2` | Linux squashfs |
-| `analysis/k32/music_v29_plain.bin` | 官方 music 精确明文（5 轮破案探针材料） |
+| `output/decrypted/music.bin` | 官方 music 精确明文（48 分区已全解密至 `output/decrypted/`） |
 
 ### 2.3 关键地址
 
@@ -156,60 +156,26 @@ SHA compress            0x068C32FA
 
 ---
 
-## 6. 分阶段计划
+## 6. 分阶段计划与进展
 
-### Phase 0：文档与基线（当前）
+### Phase 0：文档、解密与仿真基线（已完成）
 
-- [x] 建立 `PROJECT_GOAL_AND_PLAN.md`、`INDEX.md`；
-- [x] 记录当前相机状态、dump、工具；
-- [x] 明确“工程模式=服务模式”；
-- [x] 把 `DECRYPTION_WORKLOG.md` 标为子文档；
-- [ ] 整理 `tools/` 里的脚本清单和用途（部分完成，见 INDEX §6）。
+- [x] 建立 `README.md`、`HANDOFF.md`、`notes/INDEX.md`、`tools/README.md`；
+- [x] 恢复 V2.90 5 轮 AES 密钥并解密全 48 分区至 `output/decrypted/`（47/47 SHA 复验）；
+- [x] 完成 14 模块固件重建源码树（`src/`）；
+- [x] 打通 QEMU `pvc03v` 官方全链、DMP GPU 渲染与完整硬件按键交互（`notes/QEMU.md`）。
 
-### Phase 1：确认官方 SD 加载面
+### Phase 1：官方 SD 加载面静态评估（已完成）
 
-- [ ] 反汇编 `koutei.dyc` 读取/解析函数，画格式；
-- [ ] 定位 LUT parser，评估边界检查；
-- [ ] 列出所有从 SD 根目录读取的官方文件名/扩展名；
-- [ ] 判断哪些是“数据 only”，哪些可能“代码/脚本”。
+- [x] 反汇编并重建 `koutei.dyc` 解析路径（`notes/RE_PROGRAM.md`、`src/koutei/` — 确认为照片入库流水线，无代码执行）；
+- [x] 定位 LUT 解析器与 `psm` CGI 全链边界审计（`notes/RE_PSM_CGI.md` — `0x4ef50` 不可远程达，重定性为 238 类型遥控 API）；
+- [x] 逆向固件原生 exFAT 驱动并完成 `exfat_load` 加载器（`notes/RE_EXFAT.md`，Unicorn 7 用例 PASS）。
 
-**决策点 1**：如果 `koutei.dyc` 或 LUT 有可控代码执行/函数指针，优先 Track B；否则转 Track A。
+### Phase 2–4：真机闭环与功能增强（按需上机推进）
 
-### Phase 2：Track A 可行性验证（无危险 patch）
-
-- [ ] 构建一个 `program` 只改一个无害字符串的 `flags=2` 更新包；
-- [ ] 确认版本门/CRC/表 SHA 正确；
-- [ ] 设计签名开关保持方案（先离线，后上机）；
-- [ ] 在安全网（badsha）保护下，测试更新器是否接受 `flags=2`；
-- [ ] 如果更新器在 SHA 前拒绝，记录错误阶段。
-
-**决策点 2**：如果 `flags=2` 被接受且能跳过验签，进入 Phase 3；否则回到 Track B 或硬件。
-
-### Phase 3：常驻 SD loader
-
-- [ ] 写一个最小 loader：初始化 SD → 打开 `A:\S5LOAD.BIN` → 读入 `0x8F000000` → 跳转；
-- [ ] 先在 RAM/focus hook 环境验证 SD 读 API；
-- [ ] 再把 loader 嵌入 `program` 明文包；
-- [ ] 用户二进制 ABI：入口、返回、参数、可用内存、可调用官方函数表；
-- [ ] 恢复路径：SD 文件不存在时直接返回官方流程。
-
-### Phase 4：功能增强
-
-- [ ] 快门音替换（RAM 已验证，搬到 loader）；
-- [ ] 菜单/录像限制 patch；
-- [ ] OSD 覆盖层/游戏循环；
-- [ ] DOOM（如果仍需要）。
-
----
-
-## 7. 近期工作清单（接下来几天）
-
-1. 建立 `notes/INDEX.md`，把所有文档/dump/工具列清楚。
-2. 反汇编 `0x4f2d54` 的 `koutei.dyc` 读取/解析路径，输出格式说明。
-3. 在 program 中定位 LUT parser；先用字符串 `LUT`/`.vlt`/`.cube` 找引用。
-4. 搜索 `0x86318000` 结构的初始化/拷贝来源；确认 `+0x1A` 是否来自 EEPROM/配置。
-5. 设计 `flags=2` 的 `program` 测试包（只改一个字符串），但先不刷；等签名方案。
-6. 把 `tools/` 脚本按“只读/写 RAM/写 flash/危险”分类。
+- [ ] 真机 exFAT 卡侧载闭环（`output/exfat_load.bin` + `output/LUMIX.BIN` / `LUMIX_SFX.BIN`）；
+- [ ] 在 QEMU 中接入虚拟 SDHCI 以支持离线侧载与回放仿真；
+- [ ] 按需推进自定义音效、OSD/功能增强或受控更新包验证（当前零 flash 写入策略不变）。
 
 ---
 
@@ -234,6 +200,8 @@ SHA compress            0x068C32FA
 
 ## 10. 相关文档
 
+- `HANDOFF.md`：当前状态与交接总览。
+- `notes/QEMU.md`：QEMU `pvc03v` 全链仿真技术参考。
 - `notes/DECRYPTION_WORKLOG.md`：固件容器、AES/ECDSA、更新器、dump、实验记录。
-- `notes/INDEX.md`：文档/工具/dump 索引。
-- `notes/repos/Lumix_Tool/`：服务 USB、payload、OSD、声音表的参考实现。
+- `notes/INDEX.md`：文档/工具/dump 总索引。
+- `tools/README.md`：工具目录与风险分级。

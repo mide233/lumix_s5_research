@@ -1,173 +1,102 @@
 # S5 项目文档索引
 
-> 最后更新：2026-11-24  
-> 顶层目标与计划：`notes/PROJECT_GOAL_AND_PLAN.md`  
-> 固件解密技术记录：`notes/DECRYPTION_WORKLOG.md`
+> 最后更新：2026-11-27  
+> 仓库总入口：`README.md` ｜ 当前交接总览：`HANDOFF.md` ｜ 迁移清单：`MIGRATION.md`
 
 ---
 
-## 1. 先看什么
+## 1. 推荐阅读顺序
 
-1. **`PROJECT_GOAL_AND_PLAN.md`**  
-   核心目标、成功标准、侧载机制候选、Track A/B/C、分阶段计划、需要用户确认的问题。
-
-2. **`DECRYPTION_WORKLOG.md`**  
-   UPD 容器、48 分区、AES-CBC、ECDSA、更新器地址、已做的实验、负结果、dump 清单。
-
-3. **`CANDIDATE_PATHS_CHECKLIST.md`**  
-   SD 侧载候选路线、psm 漏洞取证、其他备选路径、用户协助验证顺序。
-
-4. **`repos/Lumix_Tool/`**  
-   服务模式 USB、RAM 读写、payload、OSD、声音表的参考实现（Windows 工具 + 文档）。
+1. **[`HANDOFF.md`](../HANDOFF.md)** — 当前状态、关键硬件地址、构建/测试命令与约束（新会话/交接首选）。
+2. **[`notes/QEMU.md`](QEMU.md)** — QEMU `pvc03v` 机器模型、DMP SMAPH-H GPU、硬件 ADC/GPIO 按键与回归套件技术参考。
+3. **[`notes/VERIFIED_FACTS.md`](VERIFIED_FACTS.md)** — 真机实证事实总账（MMU/地址镜像/NAND/SD ABI/密钥；文档冲突时以此为准）。
+4. **[`src/README.md`](../src/README.md)** — 14 模块固件重建源码树导航。
+5. **[`tools/README.md`](../tools/README.md)** — 工具目录与风险分级清单。
 
 ---
 
 ## 2. 当前状态（一句话）
 
-相机健康、2.90、签名开关 0、未刷 flash；服务 USB + RAM 代码执行实证；**V29 容器 AES key 已恢复（槽 0x88AB4E88 + 5 轮 AES），全 48 分区明文落地 output/decrypted/（47/47 SHA 复验）**；SD 侧载改为 **exFAT-only**（RE_EXFAT.md，固件原生 exFAT 驱动已实证，等用户 exFAT 卡实测轮）；**QEMU `pvc03v` 已跑通官方全链与真实资源分区，DMP SMAPH-H GPU 执行器让正常官方 UI 与参考截图逐像素一致（`output/qemu/ui_normal_boot.png`），26 路 SP804/VD 中断与硬件 ADC/GPIO 按键矩阵已建模；当前卡在“请设置时区”弹窗的 ENTER 前进（按键已被轮询器读到）**；psm 线等联网轮。
+- **QEMU `pvc03v` 全链交互达标（2026-11-27）**：官方 `loader1 → loader2 → image3 → program` 与 567 个真实资源块零异常运行；DMP SMAPH-H OpenVG GPU（含 `0x31` 三次贝塞尔、硬件裁剪/混合、`irq surf` 清屏）+ 主电池 ADC ch 11 (`0x380`) + 完整硬件按键矩阵全部打通，实测通过首次开机向导、世界地图时区、时钟设置、实时取景 HUD、全分类主菜单、版本显示（`Ver.2.9`）与回放模式；正常开机与工厂 OSD 自检回归全部通过。
+- **固件解密与逆向主干收官**：V2.90 5 轮 AES-128-CBC 密钥已恢复（槽 `0x88AB4E88`），全 48 分区明文已落地 `output/decrypted/`（47/47 SHA 复验），14 模块重建源码树已入库 `src/`。
+- **真机侧载（相机健康、2.90、零 flash 写入）**：SD 侧载改为 **exFAT-only**（`notes/RE_EXFAT.md`，`output/exfat_load.bin` 已离线通过 Unicorn 7 用例），待真机 exFAT 卡实测闭环；`psm` 已重定性为 238 类型遥控 API（待联网实测）。
 
 ---
 
-## 3. 文档
+## 3. 文档总表
 
-| 文件 | 内容 |
+| 文件 | 角色与核心内容 |
 |---|---|
-| `notes/PROJECT_GOAL_AND_PLAN.md` | 顶层目标、侧载路线、阶段计划 |
-| `notes/DECRYPTION_WORKLOG.md` | 固件解密/更新器/AES/ECDSA 技术记录 |
-| `notes/CANDIDATE_PATHS_CHECKLIST.md` | SD 侧载候选路线、证据、缺口、用户协助验证顺序 |
-| `notes/VERIFIED_FACTS.md` | **真机已验证事实总账**（MMU/镜像/ABI/构建坑/作废声明），冲突时以此为准 |
-| `notes/KEY_AND_UPDATE_ASSESSMENT.md` | 固件容器/key/更新器离线评估（subagent 交付） |
-| `notes/DECRYPTED_PRODUCTS_ANALYSIS.md` | **47 项解密产物逐项分析 + 展开层**（四验+交叉对拍/类型判定/program diff/CDNN AI 网络/rootfs 文件树/vmlinux/28 音效 PCM） |
-| `notes/DEV_ASSIST_FINDINGS.md` | **开发辅助信息挖掘汇总**（dtb 硬件地图/RTOS 按键·音效·路径清单/Linux psm 生态/vmlinux kallsyms/工具链/最短路径排序） |
-| `notes/RE_BOOTCHAIN.md` | boot 链逆向（loader1/2/3 多核 bring-up、NAND 读原语 0x31a/0x762 破案、zboot、Ghidra 运行环境） |
-| `notes/RE_PSM_CGI.md` | **psm CGI 协议全链**（cam.fcgi→psm 488B 消息协议/访问控制/mode·type·value 三级解析器边界审计/类型处理器抽查/0x4ef50 判负翻案/238 类型遥控 API 重定性） |
-| `notes/RE_PROGRAM.md` | **主固件 program 逆向**（字面量池消费链方法论/更新器主函数 0686749e 四阶段全解：验签开关真身 0x06318000+0x1A+五项集齐门+三步 flash 编程/音效链 FUN_06479E5E/koutei 解析器 FUN_06771864/按键事件表 129 项/key 模板搬运者负结果） |
-| `notes/RE_VMLINUX.md` | **Linux 内核逆向**（kallsyms 关键符号/pvc 板级三破案：map_desc 3 项静态映射+从核释放向量页 fe000000/smp 与 RTOS bring-up 对照） |
-| `notes/RE_EXFAT.md` | **SD 侧载 exFAT 方案**（固件 0x0642xxxx 原生 exFAT 驱动：VBR 校验/主备引导挂载/字段解析；exfat_load.c 1.5 KiB：MBR+superfloppy/128 KiB 簇/无簇缓冲目录扫描/FAT 链+NoFatChain；Unicorn 7 用例全 PASS；runbook v3.0） |
-| `HANDOFF.md` | **当前交接总览**（目标/已完成/仍开放/关键地址/运行与构建/约束/下一步/可复用经验），新会话先读此文件 |
-| `notes/QEMU.md` | **QEMU `pvc03v` 机器模型**（4×Cortex-A7/GIC-400/SP804/PL011/私有 UART/NAND；官方 loader1→loader2→image3→program 全链与 567 个资源块；UI 初始化；VD 事件 shim；§7.1 官方 OSD 自检画面点亮；§7.2 DMP GPU 执行器、正常 UI 渲染与硬件按键链路；调试方法与剩余缺口） |
-| `src/README.md` | **重建源码树导航（14 模块）**：等效源码+中文注释+地址保真（boot/updater/sound/storage/koutei/input/psm/upnp/transfer/sysutil/platform/coproc/system/map） |
-| `notes/INDEX.md` | 本索引 |
+| `README.md` | 仓库总入口：快速上手、目录地图、硬约束 |
+| `HANDOFF.md` | 当前交接总览：状态、关键地址、构建与验收命令 |
+| `MIGRATION.md` | 工作区迁移与重型工具（Ghidra / QEMU）恢复清单 |
+| `qemu/README.md` | QEMU `pvc03v` 构建、运行、显示/按键与开关速查 |
+| `tools/README.md` | `tools/` 脚本用途与风险分级（QEMU / 离线 / 只读 USB / 易失 RAM） |
+| `src/README.md` | 14 模块固件重建源码树导航（`boot`/`updater`/`sound`/`storage`/`koutei`/`input`/`psm`/`upnp`/`transfer`/`sysutil`/`platform`/`coproc`/`system`/`map`） |
+| `notes/QEMU.md` | QEMU `pvc03v` 完整技术参考（2 GiB 内存图、26 SP804、VD IRQ、DMP GPU、按键矩阵、回归与调试） |
+| `notes/VERIFIED_FACTS.md` | **真机已验证事实总账**（冲突时以此为准） |
+| `notes/PROJECT_GOAL_AND_PLAN.md` | 相机 SD 侧载顶层目标、路线对比与阶段状态 |
+| `notes/CANDIDATE_PATHS_CHECKLIST.md` | SD 侧载 / 最小改机候选取证清单（含各路线当前判定） |
+| `notes/DECRYPTION_WORKLOG.md` | UPD 容器、48 分区、5 轮 AES-CBC、ECDSA 与密钥破案记录（历史工作日志） |
+| `notes/KEY_AND_UPDATE_ASSESSMENT.md` | 固件密钥与更新包离线评估及历史勘误 |
+| `notes/DECRYPTED_PRODUCTS_ANALYSIS.md` | 47 项解密产物逐项分析（类型、program diff、CDNN、rootfs、vmlinux、28 音效） |
+| `notes/DEV_ASSIST_FINDINGS.md` | 开发辅助资源地图（DTB 硬件地址、RTOS 按键/音效/路径、Linux psm、kallsyms） |
+| `notes/RE_BOOTCHAIN.md` | boot 链逆向（loader1/2/3 多核 bring-up、NAND 原语、zboot） |
+| `notes/RE_PROGRAM.md` | 主固件 `program.bin` 逆向（更新器四阶段、验签开关 `0x0631801A`、音效链、koutei、按键表） |
+| `notes/RE_PSM_CGI.md` | `psm` / `cam.fcgi` 协议全链审计与 238 类型遥控 API 重定性 |
+| `notes/RE_VMLINUX.md` | Linux 3.18.18 内核与 `pvc` 板级 SMP bring-up 逆向 |
+| `notes/RE_EXFAT.md` | 固件原生 exFAT 驱动逆向与 `exfat_load` 侧载方案 |
 
-### 外部参考仓库
-
-| 目录 | 用途 |
-|---|---|
-| `notes/repos/Lumix_Tool/` | 服务 USB、payload、OSD、声音表、工具 |
-| `notes/repos/doomgeneric/` | DOOM 移植参考 |
-| `notes/repos/lumix-firmware-research/` | GM1/GM5/GX9 服务协议与更新策略参考 |
-
-> 旧的 `S5-reverse-engineering` 仓库已按用户要求删除；只保留了已验证的 music 明文。
+> **外部参考仓库（未入库，按需单独克隆）**：
+> `Lumix_Tool`（`https://github.com/USER-HFC/Lumix_Tool`，服务 USB / `exfat_load.c` 源码归宿）、
+> `lumix-firmware-research`（`https://github.com/flickering-star/lumix-firmware-research`，5 轮 AES 参考）、
+> `doomgeneric`（`https://github.com/ozkl/doomgeneric`）。
 
 ---
 
-## 4. 关键 dump
+## 4. 关键本地数据（`output/` 与 `official_firmware/`，已 gitignore）
 
-| 文件 | 地址/大小 | 说明 |
+| 路径 | 大小 / 地址 | 说明 |
 |---|---|---|
-| `output/s5_program_ram.bin` | 0x86280000 / 16 MiB | program RAM 明文（安装 build） |
-| `output/s5_postboot_ram.bin` | 0x87267000 / 0xD00000 | postboot1–5 |
-| `output/s5_loader3_ram.bin` | 0x80000000 / 0xC000 | loader3 精确明文 |
-| `output/s5_loader_region_ram.bin` | 0x80000000 / 1 MiB | loader3/zboot/dtb/字体 |
-| `output/s5_boot_region_ram.bin` | 0x80100000 / 0x30000 | zboot/DTB |
-| `output/s5_loader_gap_ram.bin` | 0x8000C000 / 0x40000 | boot gap，字体数据 |
-| `output/s5_rootfs1_ram.bin` | 0x83100000 / 3 MiB | Linux rootfs1 |
-| `output/s5_rootfs2_ram.bin` | 0x83400000 / 10 MiB | Linux rootfs2 |
-| `output/s5_low_ram.bin` | 0x0C000000 / 3 MiB | 低 RAM/更新上下文 |
-| `output/s5_scratch_8m.bin` | 0x8F000000 / 8 MiB | scratch |
-| `analysis/k32/music_v29_plain.bin` | 0x360000 | 官方 music 明文（5 轮破案探针） |
-| **`output/decrypted/`（48 项全分区明文+manifest.json）** | 全容器 | **2026-11-24 key 破案产出，47/47 SHA 复验**（配方 DECRYPTION_WORKLOG §5.1；逐项分析见 DECRYPTED_PRODUCTS_ANALYSIS.md） |
-| **`output/decrypted_extracted/`（104MB，未入库）** | 展开层 | rootfs1=171/rootfs2=384 文件（**官方 psm 475844B/rootfs2、cam.fcgi/rootfs1**）、kernel/vmlinux（Linux 3.18.18）、audio/sfx 28 项 PCM（含对焦音）；目录指路见树内 README |
+| `official_firmware/S5___V29.bin` | SHA-256 `b2ec4aee…` | 官方 V2.90 固件包（只读） |
+| `official_firmware/G100_V13.bin` | SHA-256 `6c726fe0…` | 参考固件包（只读） |
+| `output/decrypted/` | 48 项 + `manifest.json` | 官方 V2.90 全分区明文（47/47 SHA 复验，含 `loader1.bin`、`program.bin`、`music.bin`、`rootfs1/2.bin`、`zimage.bin` 等，只读） |
+| `output/qemu/flash_full.bin` | 132 MiB | QEMU 全链 NAND 镜像（567 个真实资源块，`mk_flash_full.py` 生成） |
+| `output/qemu/resource_real.bin` / `stage6_pairs.bin` / `feed_all.bin` | 21.6 MiB / 1.6 MiB / 3.5 KiB | 真机资源分区只读转储与 `L->P` 物理块映射 |
+| `output/qemu/ui_verified_*.png` | 7 张 960×640 PNG | QEMU 端到端交互验证截图（开机/时区/HUD/菜单/版本/回放） |
+| `output/qemu/ui_normal_boot.png` / `osd_final_planeA.bin` | 基准回归物 | 正常开机 UI 与工厂 OSD 自检回归对照 |
+| `output/s5_*_ram.bin` / `output/s5_flash_*.bin` | 相机只读转储 | 真机安装版 RAM 与 NAND boot/flash 转储（唯一数据，保留） |
+| `output/mmu_l1_table.bin` / `output/s5_aes_key_region.bin` | 16 KiB / 256 B | 真机 L1 页表与密钥槽区取证 |
+| `output/exfat_load.bin` / `output/exfat_load_sfx.bin` / `output/LUMIX*.BIN` | 侧载产物 | exFAT SD 侧载加载器与 demo/自定义音效二进制 |
+
+> 可按需重建的中间展开目录（迁移时未保留）：`output/decrypted_extracted/`（解包 rootfs/vmlinux/音频）、`output/decompiled/`（Ghidra 导出 `.c`）、`output/rea/`（符号化 `vmlinux`）。
 
 ---
 
-## 5. 官方固件
-
-| 文件 | SHA-256 |
-|---|---|
-| `official_firmware/S5___V29.bin` | `b2ec4aeec209693b874df8dfdf11fc85b38fa4675b44ec554b7a167f430827e1` |
-| `official_firmware/G100_V13.bin` | `6c726fe0278a2a4a31a5c4f21f7f05915dfbb435579f5241259f85e3dc91492c` |
-| `official_firmware/S5___V29.zip` | `bfba5856b8c8997e671d3a8ccdaeb443cabccc3057fc2baddcad63d18684a471` |
-
-安全网（不可刷）：
-
-| 文件 | 说明 |
-|---|---|
-
----
-
-## 6. 工具
-
-### 服务 USB / 相机读写
-
-| 工具 | 用途 | 风险 |
-|---|---|---|
-| `tools/s5_service_usb.py` | 服务 USB 客户端：read/write/dump/flag | 写操作需 `--yes` |
-| `tools/s5svc_linux.py` | Lumix_Tool 的 Linux 适配层 | 同上 |
-| `tools/s5_status.py` | 只读状态：版本/签名开关/hook/marker/声音表 | 只读 |
-| `tools/s5_usb_diag.py` | USB 逐步诊断 | 只读 |
-
-### 代码执行 / hook
-
-| 工具 | 用途 |
-|---|---|
-| `tools/s5_load_program.py` | 写任意 Thumb 程序到 0x86370000 |
-
-### 分析
-
-| 工具 | 用途 |
-|---|---|
-| `tools/s5_5round_scan.py` | **5/10 轮 AES key 扫描（key 破案工具，slot88 命中）** |
-| `tools/s5_read_markers.py` | 侧载标记读取（fat_load / exfat_load 通用） |
-| `tools/find_aes_callers.py` | AES 函数调用图 |
-| `tools/disasm_318000.py` | 0x06318000 结构相关反汇编 |
-| `tools/inspect_update_tables.py` | postboot 更新/EEPROM 表检查 |
-
----
-
-## 7. 关键地址
+## 5. 关键地址速查
 
 ```
-program 虚拟基址        0x06280000
-program 物理基址        0x86280000
+program 虚拟基址        0x06280000    (物理 0x86280000；硬件忽略 bit31)
 文件偏移 = 虚拟 - 0x06280000
-物理 = 虚拟 + 0x80000000
-
-签名开关                0x8631801A (halfword)
-机身版本                0x863B0000, 0x863181E2
-focus hook              0x8647994C
-payload 区              0x86370000..0x863B0000
-OSD A/B                 0x8DC00000 / 0x8DF00000
-声音表                  0x86E35100
-按键表                  0x86F10040
+L1 页表 (TTBR0)         0x86270000    (4 GiB 平铺恒等映射，XN=0)
+签名开关                0x8631801A    (u16，==1 跳过 ECDSA)
+机身版本                0x863B0000 / 0x863181E2
+focus hook              0x8647994C    (payload 洞 0x86370000..0x863B0000)
+容器 AES key 槽         0x88AB4E88    (5 轮 AES-128-CBC)
+DMP SMAPH-H GPU         0x7C168000    (颜色缓冲 0x8DA0A800 / 0x8DD0A800)
+OSD 平面 A / B          0x8DC00000 / 0x8DF00000
+声音表 (28 项)          0x86E35100
+按键事件表 (129 项)     0x86F10040    (硬件 raw->cooked 表 0x08AA89E4)
 更新 worker             0x068C6DFA
-AES set-IV              0x068550D4
-AES set-key             0x068550EC
-AES decrypt             0x068551A4
-ECDSA wrapper           0x068C08C6
-SHA compress            0x068C32FA
+AES set-IV / key / dec  0x068550D4 / 0x068550EC / 0x068551A4
+ECDSA wrapper / SHA     0x068C08C6 / 0x068C32FA
 ```
 
 ---
 
-## 8. 当前未决问题
+## 6. 后续可选扩展方向
 
-1. `0x8631801A` 如何持久化/在更新时保持为 1？
-2. 更新器是否接受 `program` 分区 `flags=2`（明文）？
-3. `A:\koutei.dyc` 是纯 OSD 数据，还是可以携带代码/脚本？
-4. LUT parser 是否有可利用的边界问题？
-5. psm HTTP 参数→溢出可达性（联网轮）；getinfo 子类型表引用机制（离线可继续）。
-
-（原“全局 AES key 在哪”**已解决**：槽 0x88AB4E88 常驻值 + 5 轮 AES，见 DECRYPTION_WORKLOG §5.1。）
-
----
-
-## 9. 下一步
-
-1. **QEMU 全链**（无人值守主线）：官方 `loader1→loader2→image3→program`、真实资源分区 567 块与 UI 初始化均已完成；官方 OSD 自检画面已点亮（`notes/QEMU.md` §7.1）；**2026-11-26 正常官方 UI 已渲染**（DMP SMAPH-H GPU 命令列表执行器 + 2 GiB DDR + 26 路 SP804 + VD 中断 + 硬件 ADC/GPIO 按键矩阵，`notes/QEMU.md` §7.2，截图 `output/qemu/ui_normal_boot.png`）。下一步：跟踪按 MENU/SET 后的界面转换（时区→拍摄主界面→菜单/回放）、`0x001c`/`0x0c18` 路径；再补 CPU3 邮箱、SDHCI/SD 卡、传感器/PMIC/USB。构建/运行见 `qemu/README.md`，细节见 `notes/QEMU.md`，交接见 `HANDOFF.md`。
-   - 历史里程碑：2026-11-25 RTOS 侧 NAND 探针**全通过**（ID/几何/备区链/全盘扫描，GDB 逐字节验证）；资源装载门由真机只读 dump 解决（`L=0..566` 全量写入 132 MiB flash 镜像），不再使用合成 overlay。
-2. **SD 侧载闭环轮**（等用户任意 exFAT 卡，无需 FAT32）：exfat_load.bin + LUMIX.BIN（RUNBOOK v3.0 仪式）；成功后再换 exfat_load_sfx.bin + LUMIX_SFX.BIN 做自定义对焦音。
-3. **psm 遥控 API 实测**（需用户 NORMAL+网络）：0x4ef50 已判负（RE_PSM_CGI.md），psm 重定性为 238 类型遥控 API——先只读 getstate 探测，验证协议模型。
-4. 解密产物深挖：RE 主干已全部收官——更新器主函数四阶段全解（RE_PROGRAM.md §3）、按键事件表 129 项（§5）、key 模板搬运者静态负结果（§7）、vmlinux pvc 板级破案（RE_VMLINUX.md）、协处理器容器家族判定（结构化私有流、非裸 Thumb、编码未解；5 seed 已导出；hm_d_nw=CDNN 权重最现实自定义入口）。重建源码树 /work/src 已 10/10 模块全部完成（见 src/README.md）。剩余 RE 待办 = psm 类型处理器全量 grep/POST multipart/装机对拍、postboot 压缩算法、协处理器编码破解。
-5. `koutei.dyc`/LUT 攻击面按需推进（零 flash 备选）。
-6. 把 `tools/` 按风险分级并补 README。
+1. **QEMU 外设扩展**：接入虚拟 SDHCI/SD 卡（测试卡内回放与离线 exFAT 侧载仿真）、Core-3 Linux 启动与 IPC、传感器图像帧注入。
+2. **真机 exFAT SD 侧载闭环**（待用户上机）：使用 `output/exfat_load.bin` + `output/LUMIX.BIN` 验证，随后验证 `output/exfat_load_sfx.bin` + `output/LUMIX_SFX.BIN` 自定义对焦音。
+3. **真机 `psm` 遥控 API 实测**（待联网）：以只读 `getstate`/`getinfo` 验证 238 类型协议表（`analysis/psm_type_table.json`）。
+4. **深层 RE 待办**：`postboot1/3/5` 压缩算法、协处理器私有流编码（`src/coproc/coproc_family.md`）。

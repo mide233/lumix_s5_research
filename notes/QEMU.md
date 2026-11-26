@@ -1,430 +1,223 @@
-# QEMU `pvc03v` 机器模型 —— 官方固件模拟运行
+# QEMU `pvc03v` 机器模型 — Panasonic LUMIX DC-S5 固件模拟技术参考
 
-> 目标：为 Panasonic LUMIX DC-S5（SoC `panasonic,pvc03v`，4×Cortex-A7）
-> 建立可重复的 QEMU 机器，运行官方 `program.bin`，作为后续自定义固件
-> 测试平台。
+> 目标：在本地 QEMU 8.2.2 自定义机器 `pvc03v`（SoC `panasonic,pvc03v`，4× Cortex-A7）上端到端运行未修改的官方 Panasonic LUMIX DC-S5 V2.90 固件，实现官方 UI/OSD 合成、完整菜单、回放与硬件按键交互。
 >
-> 当前状态（2026-11-26）：官方 `loader1→loader2→image3→program` 全链与真实资源分区
-> 全量 567 个逻辑块（`L=0..566`，132 MiB NAND 窗口）已在 QEMU `pvc03v` 上跑通；
-> 五段 `postboot1..5`（含 C++ `.init_array` 与 UI 入口 `0x68ad8dc → 0x786115c`）及
-> `dram_sleep`（`L=108`）全部从 NAND 装载初始化，无需任何 GDB 内存补丁；
-> SP804 INTID 36 系统节拍中断正常递增，CPU0/1/2 全部正常调度并在空闲时回到
-> `0x063BE8AA`（0 饥饿就绪线程、0 CPU 异常，20 秒私有 UART 稳定增长至 3224 字节）。
-> 当前 UI 已完整初始化（约 259 个 RTOS 线程，其中 49 个运行在运行时加载的
-> `0x077xxxxx` UI 代码段），`AVIO_ChangeVFmt` 已完成；DMP SMAPH-H GPU 执行器
-> 已让正常官方 UI 与参考截图逐像素一致，硬件 ADC/GPIO 按键矩阵也已接入
-> （见第 7.2 节）。当前开放项是“请设置时区”弹窗的 ENTER 前进与后续菜单导航。
+> **当前状态（2026-11-27，已达成目标并通过全部回归验收）**：官方 `loader1 → loader2 → image3 → program` 全链与 567 个真实 NAND 资源块在 `pvc03v` 上零异常运行；DMP SMAPH-H OpenVG GPU 与完整硬件 ADC/GPIO 按键矩阵已完备建模，支持首次开机时区/时钟向导、实时取景 HUD、全分类主菜单（照片/视频/自定义/设置/版本显示）与回放模式交互；正常开机与工厂 OSD 自检回归全部通过。
 
 ---
 
-## 1. 机器模型
+## 1. 机器模型与硬件映射
 
-源码：`qemu/pvc03v.c`（QEMU 8.2.2，`hw/arm/pvc03v.c`）。
+源码：`qemu/pvc03v.c`（须与 `tools_re/qemu-8.2.2/hw/arm/pvc03v.c` 保持逐字节一致）。
 
-### 1.1 内存与外设地址
+### 1.1 内存与外设地址空间
 
-| 区域 | 地址 | 说明 |
-|---|---|---|
-| DDR | `0x80000000`，512 MiB | 主 RAM；`program.bin` 物理加载于 `0x86280000` |
-| 低地址 DDR 别名 | `0x00000000`，256 MiB | `machine->ram` 的 alias；固件页表把 VA `0x06280000` 恒等映射到 PA `0x06280000`，靠该别名落到 DDR `0x86280000` |
-| 低 RAM | `0x00000000`，1 MiB | 覆盖别名；loader3 低拷贝、异常向量、延时表 |
-| SRAM | `0x70000000`，4 MiB | 邮箱 `0x70029CE0`、引导窗 `0x70028000`、RTOS 消息环 `0x70100Axx` |
-| GIC-400 | dist `0x70001000` + 每核别名 `+i*0x8000`；CPU IF `0x70002000 + i*0x8000` | `num-irq=544`，GICv2，独立每核 GICC 窗口代理 |
-| NAND 控制器与后端 | 寄存器 `0x70021000`；DMA IPC `0x7F000D00`；后端 `0x30000000`（132 MiB，65536×2112 B） | 完整 4-quarter FIFO、`+0x40` bit4 冲刷、奇偶物理块与 BCH 尾字节过滤 |
-| Media DSP 窗口 | `0x7B000000`，1 MiB | 协处理器微码区；DSP#0（`0x7B004000`）与 DSP#1（`0x7B044200`）启动握手模型 |
-| 系统控制窗 | `0x7C000000`，4 MiB | 含 `0x7C160000..0x7C16013F` 电源/通道状态模型（bits `4..7` 镜像至状态 bits `0..3`）与模式上下文区 |
-| 外设窗 | `0x7F000000`，2 MiB | RAM 底座，具体外设 overlap 优先（含 `0x7F081000` 电源拨杆 GPIO） |
-| SP804 ×13 | `0x7F020000 + i*0x1000` | 双定时器；INTID `36 + i` 经边沿脉冲整形器接入 GIC（INTID 36 为 RTOS 系统 tick） |
-| 自由运行计数器 | `0x7F02F000` | 1 MHz，`qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)/1000` |
-| 固件私有 UART ×7 | `0x7F040000 + i*0x1000` | 状态 `+0xC`、数据 `+0x8`、控制 `+0x4` |
-| PL011 ×5 | `0x7F050000 + i*0x1000` | IRQ 53/54/262/263/264，115200 |
-| GPIO | `0x7F039000` | unimp |
-| 系统控制器 | `0x7F038000`，4 KiB | 读写存储模型：`+0x78`→0xf、`+0x7c`→3（Linux `pvc_init_early` 版本/配置）、`+0x32c`→bit9 恒 1（PLL ready）；boot 阶段 loader1 写入 `0xffffffff` 于 `+0x000..0x0ec`、0 于 `+0x2a0/+0x2b0`（GDB 实测）；`PVC03V_SYSCON_TRACE=1` 可跟踪 |
-
-### 1.2 CPU
-
-- 4× `cortex-a7`，按 `-smp` 动态 realize；GIC/IRQ/GTIMER 连线同步。
-- 当前运行使用 `-smp 3`；第 4 核等待 `0x80128000` 邮箱（真实 loader2 填充），
-  暂不启动。
-- reset 时对每核设置 `CPACR=0x00F00000`、`FPEXC.EN=1`，否则 program 的
-  VFP `vpush` 会触发 undefined。
-- loader3 直接启动时，reset 预置：
-  - 低 RAM `0x6FF8/0x6FFC = 0x7F02EFFC`（延时表指向自由运行计数器）；
-  - SRAM `0x70029CF0 = 0x08080808`；
-  - SRAM `0x70029CE0 = 0xFFFFFFFF`、`0x70029CE4/E8/EC = 0x00000330`；
-  - 低 RAM `0x97F8 + i*4 = 0x7F040000 + i*0x1000`（7 通道 UART 表）。
-
-### 1.3 关键设备行为
-
-**固件私有 UART**（`0x7F040000`）
-
-- loader3 的 `0x80005524` 是**全双工**函数：先发 N 字节，再收 N 字节。
-- 状态 `+0xC`：bit0/1 = TX ready，bit2 = RX 有数据，bit3 = 0（不能置位，
-  否则 TX 循环卡住）。因此返回 `0x0003 | (rx_fifo_nonempty ? 0x4 : 0)`。
-- 写 `+0x8`：字节输出到 `serial_hd(0)`，并向该通道 RX FIFO 压入 **0x00**
-  （ACK）。读 `+0x8` 弹出 FIFO。
-- 早期实验用“回显 TX 字节”，导致固件把命令回显当非法响应，反复重试，
-  UART 涨到 1530 B 且卡在 `0x384`；改成零 ACK 后初始化完成、进入 idle。
-
-**SP804**
-
-- 固件把 `0x7F020020`（timer1）等计数器当自由运行时间基准，只写
-  `Control=0x20`（IE），不置 `ENABLE`。
-- 标准 SP804 此时停止计数；`hw/timer/arm_timer.c` 打了补丁：`TimerValue`
-  在 `!(control & TIMER_CTRL_ENABLE)` 时返回
-  `0xFFFFFFFF - qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)/1000`（递减），
-  使 `0x6745B5E` 的超时循环能结束。
-- 该补丁是 bring-up 辅助，真实硬件可能是“计数器常跑、control 只管中断”
-  的定制实现。
-
-**NAND**
-
-- 目前只实现寄存器语义：`+0x04` 写后读回 0、`+0x06=1`、`+0x22=5`、
-  `+0x40/0x42=0`、`+0x6C=1`；数据口默认 `0xFF`。
-- 足以让 program 的 NAND 轮询通过；尚未实现页数据/ECC/命令序列。
-
----
-
-## 2. 启动链与镜像
-
-官方固件布局（NAND 2048 B 数据页）：
-
-| 页 | 内容 | 加载地址 |
-|---|---|---|
-| 0..7 | loader1 ×4 副本 | `0x0` |
-| 8..10 | loader2 头 6 KiB | `0x70028000` |
-| 11..26 | loader2 本体 | `0x7B100000` |
-| 27..46 | image3 | 低 RAM / 引导窗 |
-| 256.. | program.bin | `0x86280000`（链接 `0x06280000`） |
-
-当前 QEMU 运行**跳过 loader1/loader2**，直接：
-
-1. `loader3_bringup.bin` 加载到 `0x80000000`，4 核 PC=`0x80000000`；
-2. loader3 reset 后 `ldr pc,=0x330`，因此把 `0x330..0x1000` 与
-   `0x2084..0x216F` 两段拷贝到低 RAM；
-3. loader3 core0-2 走 `0x3B8 → 0x2160 → 0x2084 → ldr pc=0x06280004`；
-4. `program_bringup2.bin` 加载到 `0x86280000`，经低地址别名执行。
-
-### 2.1 为什么需要低地址别名
-
-loader3 建的页表把 VA `0..0x10000000` 恒等映射到 PA（descriptor
-`0x15C06`），因此 program 的链接地址 `0x06280000` 会访问 PA
-`0x06280000`。QEMU 在 `0x0` 放了 256 MiB 的 `machine->ram` alias，
-所以 PA `0x06280000` 实际落到 DDR `0x86280000`；`0x08ABxxxx` 同理落到
-`0x88ABxxxx`。
-
-### 2.2 低 RAM 预置
-
-直接启 loader3 缺少 loader1/2 填充的表：
-
-- `0x6FF8/0x6FFC`：延时引擎指针表，指向 `0x7F02EFFC`（tick-4），使
-  `[ptr+4]` 命中自由运行计数器；
-- `0x97F8`：7 通道 UART 基址表；
-- `0x70029CE0..EC`：从核入口槽（`0xFFFFFFFF` / `0x330`），避免从核在
-  core0 发布前读到 `-1` 进入 WFI。
-
----
-
-## 3. 当前运行结果（全链，2026-11-25 实测）
-
-```sh
-python3 qemu/mk_flash_full.py
-timeout 30 qemu/run_full.sh /tmp/s5-full.uart
-```
-
-- 官方 **loader1 → loader2 → image3 → program** 全链已在 `pvc03v` 上跑通。
-- CPU0/1/2 完成 program 初始化，进入 `0x063BE8AA` 的 RTOS idle WFI 循环。
-- CPU3 停在 loader3 的 core3 邮箱等待循环 `0x384`（等待 `0x80128000`，
-  预留给 Linux/第 4 核），本阶段不启动。
-- 私有 UART 稳定输出 **129 字节** 的 `04 xx yy` 命令序列（loader 命令 +
-  program 初始化），无 ASCII 控制台。
-- 30 秒长跑：UART 不增长、无 UDEF / Data Abort / Prefetch Abort，
-  NAND 最后读取 image3 的 page 45..50。
-- `program.bin` 由 QEMU 预载到物理 `0x86280000`（见 §4）；image3 目前
-  不负责从 NAND 读取 program，这是与真机 boot 的已知差异。
-
-> 2026-11-26 更新：per-core GIC distributor 别名 + 两段式资源助手 stub +
-> 媒体状态窗口 stub 后，全链（`PVC03V_RTOS_TICKLE=0`）UART 达 **207 字节**，
-> 资源 stage 处理器运行到 phase-3 的 32 通道轮询循环；无 UDEF/Data Abort，
-> uiTSK001 保持 READY。tick-init/tickdesc 仍未到达（见 §7）。
-
-## 4. Bring-up 补丁
-
-### 4.1 全链 flash 补丁（`qemu/mk_flash_full.py`）
-
-补丁只写入生成的 `output/qemu/flash_full.bin`，官方解密镜像不改：
-
-| 物理偏移 | 原内容 | 改为 | 作用 |
+| 区域 | 物理地址 | 大小 | 说明 |
 |---|---|---|---|
-| `0x005C20` | `0a000003`（loader2 ARM `beq`） | `e1a00000`（`nop`） | 强制读取 image3，而不是跳过 |
-| `0x006CA0` | `fee7`（loader2 Thumb `b .`） | `00bf`（`nop`） | 跳过平台探测失败死循环 |
-| `0x013F6C` | image3 NAND probe 入口 | `00 20 70 47`（`movs r0,#0; bx lr`） | 让 image3 NAND 初始化直接成功 |
+| DDR Bank 0 | `0x80000000..0xBFFFFFFF` | 1 GiB | 主 RAM（固件窗口表 `0x06FF11B0`）；`program.bin` 加载于 `0x86280000` |
+| DDR Bank 1 | `0xC0000000..0xFFFFFFFF` | 1 GiB | 高位 1 GiB DDR（满足 REC 模式 YUV 池分配，消除 `0x06735ce2` Data Abort） |
+| 低地址 DDR 别名 | `0x00000000..0x3FFFFFFF` | 1 GiB | Bank 0 别名（对应硬件 bit31 忽略；VA `0x06280000` 恒等映射落入 `0x86280000`） |
+| 高地址 DDR 别名 | `0x40000000..0x6FFFFFFF` | 768 MiB | Bank 1 别名 |
+| 低 SRAM | `0x00000000` | 1 MiB | 覆盖别名最低 1 MiB；异常向量、延时指针表、loader 低拷贝 |
+| 系统 SRAM | `0x70000000` | 4 MiB | 从核邮箱 `0x70029CE0`、引导窗 `0x70028000`、RTOS 消息环 `0x70100Axx` |
+| GIC-400 (GICv2) | Dist `0x70001000` (+`i*0x8000`)；CPUIF `0x70002000` (+`i*0x8000`) | 4 核代理 | `num-irq=544`，独立每核 GICD/GICC 代理窗，支持跨核 SGI-0 重调度 |
+| NAND 控制器 | Reg `0x70021000`；DMA IPC `0x7F000D00`；后端 `0x100000000` | 132 MiB | 2112 B 物理页（4×512 数据 + spare），4-quarter FIFO、奇偶块位与 BCH 尾过滤、扇区 DMA 拷贝 |
+| Media DSP 窗 | `0x7B000000` | 1 MiB | DSP#0 (`0x7B004000`) 与 DSP#1 (`0x7B044200`) 启动握手模型 |
+| 系统控制 / DMP GPU | `0x7C000000`（DMP 位于 `0x7C168000`，大小 `0x3000`） | 4 MiB | `0x7C160000..0x7C16013F` 电源域请求/应答寄存器；`0x7C168000` DMP SMAPH-H OpenVG GPU |
+| 外设窗底座 | `0x7F000000` | 2 MiB | RAM 底座 + 精确外设 overlap |
+| SP804 定时器 ×26 | `0x7F020000 + (ch/2)*0x1000 + (ch%2)*0x20` | 26 通道 | 严格匹配固件表 `0x06FF2A50` / IRQ 映射 `0x06FF1240`，逐路连至 **GIC INTID `36..61`**（`ch=0` INTID 36 为 RTOS Tick，`ch=6` INTID 42 为传感器上电序列器） |
+| 自由运行计数器 | `0x7F02F000` | 4 KiB | 1 MHz 虚拟时钟 `qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)/1000` |
+| 硬件 ADC ×3 | `0x7F030000` / `0x7F031000` / `0x7F032000` | 3 块 | 模式旋钮、主电池电压（Block 0 ch 11）、AF 摇杆、PLAY/LVF、后背四向键梯形电阻 |
+| 硬件 GPIO 焊盘 | `0x7F081000`（电源拨杆）+ 10 个按键焊盘 `0x7F08xxxx` | 按地址 | 电源拨杆默认 ON（低有效）；物理按键由固件轮询器 `0x06544974` 原生读取 |
+| 系统控制器 | `0x7F038000` | 4 KiB | `+0x78=0xf`、`+0x7c=3`、`+0x32c` bit9 恒 1（PLL ready）；`PVC03V_SYSCON_TRACE=1` 可跟踪 |
+| 虚拟测试按键（旧） | `0x7F03F000` | 4 KiB | 保留给 `qemu/demo/` 自检程序使用（官方固件不读此地址） |
+| 固件私有 UART ×7 | `0x7F040000 + i*0x1000` | 7 通道 | 全双工轮询串口：`+0xC` 状态 `0x0003 \| (rx?4:0)`，写 `+0x8` 输出到 `serial_hd(0)` 并压入 `0x00` ACK |
+| PL011 UART ×5 | `0x7F050000 + i*0x1000` | 5 通道 | IRQ 53/54/262/263/264 + `+0x30` 通道中止收尾 shim |
 
-全链还通过 `-device loader,file=output/decrypted/program.bin,addr=0x86280000`
-把 program 预载到物理 DDR；否则 image3 尾桩跳到 `0x06280004` 后会在零填充
-RAM 中滑行。
+### 1.2 CPU 与周期中断
 
-### 4.2 旧 loader3 直启补丁（`qemu/mk_shims.py`，保留作对照）
+- **4× `cortex-a7`**（`-smp 4`）：RTOS 在 core 0..2 上调度（512 优先级队列 `0x200d8`，`tcb+0x98` 低 3 位反相亲和掩码）；core 3 留给 Linux（启动阶段在 `0x384` 等待邮箱，由 `PVC03V_LINUX_HS_STUB` 报告 IPC 离线）。
+- Reset 时开启每核 VFP（`CPACR=0x00F00000`、`FPEXC.EN=1`）。
+- **周期显示/传感器 VD 中断**（默认开启，16 ms 交替半帧 ~31 Hz 满帧）：
+  - **AVIO VD**：GIC INTID **196**（VD start `0x0648fdd8`）、**230 / 232**、**231 / 233**（VD0/VD1 end `0x0648fc8c`），`PVC03V_VD_IRQ=0` 可关闭。
+  - **Sensor/IPU SOF/EOF VD**：GIC INTID **192 / 193**，`PVC03V_SENSOR_VD_IRQ=0` 可关闭。
+- **SP804 虚拟计数补丁**（`qemu/patches/0003-hw-timer-sp804-virtual-counter.patch`）：当固件只开 IE 不置 `ENABLE` 时仍递减返回虚拟微秒计数，使 `0x6745B5E` 超时循环能正常结束。
 
-| 镜像 | 偏移 | 改动 |
+---
+
+## 2. 启动链、资源分区与 Bring-up 开关
+
+### 2.1 官方全链启动与 NAND 镜像
+
+`qemu/mk_flash_full.py` 基于真机只读转储（`output/s5_flash_A_0_2MB.bin`、`output/qemu/resource_real.bin`、`output/qemu/stage6_pairs.bin`、`output/qemu/feed_all.bin`）和 `output/decrypted/` 合成 132 MiB 镜像 `output/qemu/flash_full.bin`，完整编码 `L=0..566` 全部 567 个 128 KiB 逻辑资源块（含 `postboot1..5`、`dram_sleep`、`eep_*`、`osdover` 字库、`osddata`、`menu_save`）。官方固件原文件**完全不修改**；仅在生成的 `flash_full.bin` 中写入 3 处极小补丁：
+
+| 物理偏移 | 原内容 | 补丁 | 作用 |
+|---|---|---|---|
+| `0x005C20` | `0a000003` (loader2 `beq`) | `e1a00000` (`nop`) | 强制读取 image3 |
+| `0x006CA0` | `fee7` (loader2 `b .`) | `00bf` (`nop`) | 跳过未建模硬件的平台探测死循环 |
+| `0x013F6C` | image3 NAND probe 入口 | `00 20 70 47` (`movs r0,#0; bx lr`) | image3 NAND 初始化直接成功 |
+
+`program.bin` 通过 `-device loader,file=output/decrypted/program.bin,addr=0x86280000` 预载至物理 DDR。
+
+### 2.2 标准运行环境变量（`BASE_ENV`）
+
+`tools/s5_qemu_run.py` 与 `qemu/run_full.sh` 均默认启用以下 bring-up 开关：
+
+| 环境变量 | 默认值 | 说明 |
 |---|---|---|
-| loader3 | `0x2D4` | `wfi` → `nop` |
-| loader3 | `0x5DC8` | NAND probe → `movs r0,#0; bx lr` |
-| program | `0x1CFABA` / `0x1CFC22` | `blx r6` → `nop` |
-| program | `0x130136` | `cmp/bne` → 两个 `nop` |
+| `PVC03V_BOOT=loader1` | 必需 | 从 `loader1.bin` 开始官方全链引导 |
+| `PVC03V_FLASH=.../flash_full.bin` | 必需 | 挂载 132 MiB 全量资源 NAND 镜像 |
+| `PVC03V_TICKLE_11C=1` | `run_full.sh` 默认 1 | 仅在 worker `0x11c` 发布 `0x090EDB04` 前限制早期调度 tickle，保护 NAND 装载 |
+| `PVC03V_SKIP_MEDIA_INIT=1` | 默认 1 | 跳过未建模媒体外设同步等待 |
+| `PVC03V_SKIP_RES_SVC=1` | 默认 1 | 跳过远端资源服务等待 |
+| `PVC03V_SKIP_PARK=1` | 默认 1 | 跳过启动停驻检查 |
+| `PVC03V_SKIP_CONSOLE=1` | 默认 1 | 跳过串口控制台阻塞 |
+| `PVC03V_SKIP_SVC_WAIT=1` | 默认 1 | 跳过 4 处 `0x810c`/`0x810e` Core-3 远端 RPC 等待 |
+| `PVC03V_LINUX_HS_STUB` | 模型内默认开 (`=0` 关) | 报告 Core-3 IPC 离线，预置 `*0x06F498F0=0x3F`，并通过 `*0x06F498B4=0x1F` 触发 `TCB#253` 原生加载 5 个 NAND 资源段（加载完毕后原生置位 `*0x06F498B8=0x7FFFFFFF` 唤醒 `TCB#284`；**切勿**直接预置 `*0x06F498B8`） |
+| `PVC03V_DMP_TRACE=1` | 默认关 | 输出 DMP 渲染作业与扫描条带日志 |
+| `PVC03V_KEY_TRACE=1` | 默认关 | 输出 QMP 按键事件与固件 GPIO 读取日志 |
+| `PVC03V_OSD_SELFTEST=1` | 默认关 | 触发 `L=4` 官方工厂 OSD 自检图案（用于回归验收） |
+| `PVC03V_POWER_OFF=1` | 默认关 | 模拟电源拨杆置 OFF |
 
-## 5. OSD 显示与按键输入
+---
 
-### 5.1 OSD 扫描输出
+## 3. DMP SMAPH-H OpenVG GPU 与 OSD 扫描输出
 
-- OSD 平面 A/B：物理 `0x8DC00000` / `0x8DF00000`，宽 1024，行 stride
-  `4096`，每像素 32-bit，内存字节序 `[A, B, G, R]`；可见高度 720。
-- 机器模型把平面 A 扫描到 QEMU console（1024×720，10 Hz 刷新）。
-  `-display none` 下也可以用 QMP `screendump`；启用 VNC 后可直接看窗口。
-- 透明像素（A=0）用深色棋盘背景显示，便于区分“未绘制”和“黑色”。
+### 3.1 GPU 寄存器与中断（`0x7C168000`, 大小 `0x3000`）
 
+- **GIC 中断**：`INTID 256`（render 完成，ack `0x1020=0`）、`INTID 257`（`irq surf` 硬件清屏 `0x0010..0x001c`）、`INTID 258`（2D BitBLT `0x0C18`）。
+- **双命令列表锁步执行**：`0x10D4`/`0x10DC`（`cmd1` 几何流，长度单位 8 B）与 `0x10E4`/`0x10EC`（`cmd2` 着色与合成流，长度单位 8 B）以 `cmd1[0x007c]=1 <-> cmd2[0x01a6]=1` 同步触发执行。
+- **`cmd1` 几何操作码**（已完整覆盖开机、取景 HUD、全菜单与回放）：
+  - `0x40`（8 B）：带 4-bit 字节掩码的寄存器写（`0x0040..0x0048` 列主序 3×3 24-bit 浮点矩阵 `s1e7m16` 偏置 63；`0x0060` bit1=4×AA、bit8=1 填充/0 描边；`0x0069` 描边半宽；`0x0083` 条带尺寸）。
+  - `0x28`（12 B）：`MOVE_TO (x, y)`。
+  - `0x29`（12 B）：`LINE_TO (x, y)`。
+  - `0x30`（20 B）：`QUAD_TO (cx, cy, x, y)`。
+  - `0x31`（28 B）：从当前光标出发的 3 点 `CUBIC_TO (x1,y1, x2,y2, x3,y3)`（填充与描边，负责所有曲线图标与字体如 `STD.`、`ISO AUTO`、`3:2`、`24M`、`OFF`/`ON`、相机/视频/齿轮/扳手/语言/夏令时图标）。
+  - `0x33`（36 B）：4 点 `CUBIC (x0,y0, x1,y1, x2,y2, x3,y3)`。
+  - `0x2a..0x2c`（12 B）：描边切线/封口元数据。
+- **`cmd2` 着色与合成寄存器**（逐条由固件 OpenVG 驱动 `0x064fd35a`、`0x064f39ee`、`0x0660bcb0` 反汇编核实）：
+  - **裁剪**：`r2[0x0115] bit 0` = `VG_SCISSORING` 总开关；`r2[0x0100] & 0xff` = 激活裁剪矩形数（0..32）；`r2[0x00c0 + 2*i]` / `r2[0x00c1 + 2*i]` = 第 `i` 个裁剪框 `(max<<16)|min`。
+  - **混合**：`r2[0x01a5] bit 0` = 目标读/混合使能（`0` = `VG_BLEND_SRC` / `vgClear` 直接覆盖；`1` = `VG_BLEND_SRC_OVER` Alpha 混合）。
+  - **掩码目标过滤**：`r2[0x01a0] bit 8` 或 `r2[0x0184] bit 8` 置位时表示目标为 OpenVG 掩码表面，跳过不写可见颜色缓冲；普通 `vgClear`（含主菜单 `solid=0xff010101` 背景清屏）正常执行。
+  - **填充模式（`r2[0x0184] & 0xf`）**：`8`=纯色（`r2[0x0185]` ARGB8888）、`2`=ARGB8888 纹理采样（`0x0155` PA、`0x0158`/`0x0152` 宽高与步长、`0x010c..0x0114` 行主序 UV 矩阵）、`0`=256 项线性渐变 LUT（`0x016b`/`0x016c`、`0x0103..0x010b` 渐变矩阵）。
+  - **硬件表面清屏（`irq surf`）**：写 `0x001c` 时按 `r10`..`r14` 范围用 32-bit 字 `r18` 填充清屏（消除双缓冲切换残影）。
+
+### 3.2 OSD 扫描输出（`pvc03v_osd_refresh`）
+
+- 正常官方 UI 使用双缓冲 DMP 颜色缓冲 `0x8DA0A800` / `0x8DD0A800`（1024×768 ARGB8888，有效 LCD 视口为 OpenVG `x=0..960, y=128..768`，Y 翻转后 960×640）。
+- `pvc03v_dmp_raster_strip` 仅在 `fb_w >= 960 && fb_h >= 640` 时更新 `s->dmp_fb_pa`，防止 48×40 离屏图标缓存覆盖显示扫描指针。
+- 当启用 `PVC03V_OSD_SELFTEST=1` 时，由于 DMP 缓冲与 Plane A (`0x8DC00000`) 物理重叠，模型跳过 DMP 渲染并直接扫描 Plane A（1024×720，stride 4096，`[A,B,G,R]`），保证工厂自检逐字节一致。
+
+---
+
+## 4. 硬件 ADC 与 GPIO 按键矩阵
+
+### 4.1 电池与拨盘 ADC（`0x0659ED98`，`0x7F030000`/`1000`/`2000`）
+
+| 块 / 通道 | 寄存器偏移 | 功能 | 建模值 |
+|---|---|---|---|
+| Block 0 ch 1 | `+0x18` | 模式旋钮 (`0x065439EA`) | `0`（有效档位；`1023` 会触发“模式旋钮不在正确位置”） |
+| Block 0 ch 5 | `+0x28` | AF 摇杆梯形电阻 | `0x3ff`（空闲） |
+| **Block 0 ch 11** | **`+0x40`** | **主电池电压**（`0x06777978`，表 `0x06319100`：关机 `< 0x255`，满电 `> 0x35e`） | **`0x380`**（满电 5 格；此前为 `0` 导致开机 6 秒后触发低电关机锁死按键） |
+| Block 1 ch 1 | `+0x18` | `AF_AE_LOCK` (`f`) | `300` 按下 / `0x3ff` 空闲 |
+| Block 1 ch 4 | `+0x24` | 驱动模式拨盘 | `0`（有效档位） |
+| Block 1 ch 6 | `+0x2C` | `PLAY` (`p`) / `LCD_EVF` (`e`) | `0`=PLAY (`evt 9`) / `850`=LCD_EVF (`evt 0xa`) / `512`=空闲 |
+| Block 2 ch 0 | `+0x14` | 后背四向键 (`0x06545554`) | **`0`=LEFT (`evt 3`)、`184`=UP (`evt 5`)、`387`=RIGHT (`evt 4`)、`602`=DOWN (`evt 6`)**、`0x3ff`=空闲 |
+| Block 2 ch 3 | `+0x20` | 辅助电池/温度 | `0x3ff` |
+
+### 4.2 物理 GPIO 焊盘与 `0x08AA89E4` 映射表
+
+| GPIO 地址 | 有效电平 | raw 位 | cooked 位 | UI 事件 | QMP / `keys.py` |
+|---|---|---|---|---|---|
+| `0x7F081000` | 低有效 | — | — | 电源拨杆 | 默认 ON (`PVC03V_POWER_OFF=1` 关) |
+| `0x7F082814` | 低有效 | `0x08000` | `0x00010` | `evt 7` (`MENU/SET`) | `enter` / `ret` |
+| `0x7F080050` | 低有效 | `0x00400` | `0x00020` | `evt 8` (`DISP`) | `d` / `display` |
+| `0x7F08106C` | 低有效 | `0x00800` | `0x04000` | `evt 0x19` (`Q_MENU`) | `esc` |
+| `0x7F08103C` | **高有效** | `0x00001` | `0x00100` | `evt 0` (`DELETE/BACK`) | `back` / `backspace` / `del` |
+| `0x7F081038` | 低有效 | `0x00002` | `0x00200` | `evt 1` (`SHUTTER_HALF`) | `a` |
+| `0x7F080420` | 低有效 | `0x02000` | `0x00400` | `MOVIE` | `tab` / `movie` |
+| 子 MCU SPI `0x08AA0976` | 低有效 | bit 12 → `0x40` | `0x00800` | `SHUTTER_FULL` | `space`（空闲 `0xFFFF`） |
+
+> **防抖时长说明**：固件轮询器 `0x06544974` 在 TCG 下约 4 Hz 运行，防抖按键需连续采样 3 次，因此 `qemu/keys.py` 默认 `--hold 1500` ms。
+
+---
+
+## 5. 构建、运行与验收回归
+
+### 5.1 同步源码并编译
 ```sh
-./qemu/run_demo.sh                    # 自检 demo + VNC 127.0.0.1:5901
-./qemu/screen.py /tmp/demo.png        # 截图（QMP screendump -> PNG）
-./qemu/keys.py right --hold 600       # 注入按键
+cp qemu/pvc03v.c tools_re/qemu-8.2.2/hw/arm/pvc03v.c
+ninja -C tools_re/qemu-build qemu-system-arm
+# 首次构建请直接运行 ./qemu/build_qemu.sh
 ```
 
-`run_demo.sh` 加载 `qemu/demo/keydemo.c` 到 `0x88000000` 并直接启动，
-不跑相机固件；画面有彩条、可移动方块、按键状态灯。它是显示/按键通路
-自检，不是相机 UI。截图见 `qemu/demo/screenshot.png`。
+### 5.2 交互运行
+```sh
+PVC03V_VNC=:1 ./qemu/run_full.sh /tmp/s5.uart
+# 等待约 20 s 启动完成后：
+./qemu/screen.py /tmp/shot.png
+./qemu/keys.py enter    # 进入时区地图 -> 再按进入时钟设置
+./qemu/keys.py right    # 切换时区（Beijing -> Seoul/Tokyo）
+./qemu/keys.py back     # 退出向导 / 关闭“无记忆卡”弹窗进入实时取景 HUD
+./qemu/keys.py enter    # 打开主菜单（支持 up/down/left/right/enter/back 全层级导航）
+./qemu/keys.py p        # 切换至回放模式
+```
 
-### 5.2 虚拟按键控制器
+### 5.3 已验证视觉证据（`output/qemu/`）
 
-`0x7F03F000`，32-bit 寄存器：
+| 截图 | 验证内容 |
+|---|---|
+| `ui_verified_boot.png` | 首次开机“请设置时区”+“设置”按钮 + 右上角 5 格满电图标 |
+| `ui_verified_timezone.png` | 蓝色世界地图（Beijing/Hong Kong/Kuala Lumpur/Singapore，`GMT + 8:00`，夏令时太阳+时钟图标） |
+| `ui_verified_live_hud.png` | 实时取景 HUD（`STD.`、`FINE L`、`P`、`10s`、`C2 P`、测光、`±0`、`ISO AUTO`、双卡槽、5 格电池） |
+| `ui_verified_menu_setup.png` | 主菜单“其他”页（橙色扳手、全部 6 个大类图标、语言说话人图标、零残影） |
+| `ui_verified_menu_photo.png` | 主菜单“画质 1”页（`STD.`、测光、`3:2`、`FINE`、`L 24M`、`OFF`、`ON`） |
+| `ui_verified_version.png` | 版本显示页（`固件更新`、`软件信息`、`机身固件 Ver.2.9`、`镜头固件 -.-`） |
+| `ui_verified_playback.png` | 回放模式（`p` 键切换，纯黑底“无记忆卡”+ 双卡槽叉号 + 5 格电池） |
 
-| 偏移 | 访问 | 含义 |
-|---|---|---|
-| `+0x00` | RO | 当前按下位图 |
-| `+0x04` | W1C | 按下事件锁存 |
-| `+0x08` | RW | 中断使能掩码 |
-| `+0x0c` | RO/W1C | 中断状态 |
+### 5.4 回归测试套件（2026-11-27 全通过）
 
-位定义沿用固件 keyevent 码：`UP=0x8`、`DOWN=0x1`、`LEFT=0x2`、
-`RIGHT=0x10`、`CENTER=0x20`、`PLAY=0x40`、`DISPLAY=0x80`、
-`SHUTTER_HALF=0x200`、`MOVIE=0x400`、`SHUTTER_FULL=0x800`、
-`AF_AE_LOCK=0x2000`、`Q_MENU=0x4000`。使能后事件会拉高 GIC line 100。
+1. **源码一致**：`cmp qemu/pvc03v.c tools_re/qemu-8.2.2/hw/arm/pvc03v.c` 返回 `0`。
+2. **正常开机 UI 回归（45 s）**：
+   `./tools/s5_qemu_run.py --tag ui --seconds 45 --env PVC03V_DMP_TRACE=1`
+   → `rc=0`，除右上角新渲染的 5 格电池图标（`x=867..927, y=20..58`）外，其余 612,330 像素与 `output/qemu/ui_normal_boot.png` 差值 >10 为 **0**。
+3. **工厂 OSD 自检回归（45 s）**：
+   `./tools/s5_qemu_run.py --tag final --seconds 45 --env PVC03V_OSD_SELFTEST=1 --pmem 0x8DC00000:0x2D0000:planeA.bin`
+   → `rc=0`、`stderr=0`，Plane A 前 2,949,120 字节与 `output/qemu/osd_final_planeA.bin` **0 字节差异**。
 
-QEMU 键盘（VNC 或 QMP `input-send-event`）由 `ui/input.h` 的 handler
-映射到该控制器；`qemu/keys.py` 是命令行封装。
-
-### 5.3 官方固件 UI 现状
-
-- 全链到 RTOS idle 时 OSD A/B 均为全 0，固件没有画任何东西。
-- program 里有完整的 `avio_lcd_*` / EVF / backlight 栈，但 AVIO/IPU
-  显示通路和 RTOS tick 尚未建模，UI 任务没有运行到写 OSD 的阶段。
-- 显示扫描和按键控制器已就绪；等 AVIO/IPU/tick 补齐后，固件写入
-  `0x8DC00000` 即可直接显示，按键也可由同一控制器注入。
+---
 
 ## 6. 调试方法
 
-### QMP（推荐；HMP monitor 断开连接会带走 QEMU）
-
-```sh
-qemu-system-arm ... -qmp unix:/tmp/qmp.sock,server,nowait -monitor none
-```
-
-用 Python 连 `unix:/tmp/qmp.sock`，先 `qmp_capabilities`，再
-`human-monitor-command` 执行 `info registers` / `xp`。**保持连接打开**，
-查询完再 `quit`；不要在 QEMU 仍运行时直接关 socket。
-
-### gdb
-
-```sh
-qemu-system-arm ... -S -gdb tcp::1234
-gdb-multiarch -ex 'target remote :1234'
-```
-
-### GIC 跟踪
-
-```sh
-qemu-system-arm ... -trace enable=gic_*,file=/tmp/gic.log
-```
-
-已观察到的固件 GIC 行为：只写 `GICD_ITARGETSR`（全部 0）和
-`GICD_SGIR`（SGI 0/15 广播），没有写 `GICD_ISENABLER`；因此当前没有
-SPI 中断源，idle 核不会被定时器唤醒。
+- **GDB 远程调试**：运行 `./tools/run_gdb.sh` 后，使用 `gdb-multiarch -ex 'target remote :1234'` 连接。
+- **QMP 交互**：保持单个 Unix socket 连接打开（`-qmp unix:/tmp/pvc03v.qmp,server,nowait -monitor none`），先发 `qmp_capabilities`，支持 `screendump`、`send-key`/`input-send-event`、`pmemsave`、`human-monitor-command` 与 `quit`。
+- **硬件跟踪开关**：`PVC03V_DMP_TRACE=1`（GPU 作业与条带）、`PVC03V_KEY_TRACE=1`（按键与 GPIO 读取）、`PVC03V_NAND_TRACE=1`（NAND 控制器）、`PVC03V_SYSCON_TRACE=1`（系统控制器）、`-trace enable=gic_*,file=/tmp/gic.log`（GIC 中断）。
 
 ---
 
-## 7. 已知边界与下一步
+## 7. 已知边界与后续可扩展项
 
-已解决：
+- **已达标主线**：官方全链启动、DMP OpenVG 渲染、时区/时钟向导、实时取景 HUD、全菜单交互与回放切换均已就绪。
+- **尚未建模的外设（按需扩展）**：
+  1. SDHCI / 虚拟 SD 卡控制器（目前相机正常报告“无记忆卡”；接入后可测试卡内照片回放与 exFAT 侧载仿真）；
+  2. Core-3 Linux 启动与核间共享内存 IPC（目前由 `PVC03V_LINUX_HS_STUB` 保持离线，用于后续 Wi-Fi/`psm` 联合仿真）；
+  3. 传感器图像帧注入与 IPU Live View 背景流（目前 Live View 背景为深色底 + 官方 HUD）；
+  4. `image3` 直接从 NAND 读取 `program.bin`（去掉 `-device loader` 预载）。
 
-- 完整 NAND FIFO 模型（2112 B 物理页、四块 512 B 数据 + 元数据、命令流水、
-  probe 与大批量读），loader1/loader2 可正确读出 loader2 头、本体与 image3。
-- **RTOS NAND 驱动适配（bring-up 模型，已 GDB 逐字节验证）**：
-  - 数据口 `+0x1c/0x1d` 同时服务 boot 与 RTOS 驱动（520 B = 512 数据 + 8 用户 spare）；
-  - ID 锁存 shim：`0x8006` 触发后 `[+8]` 返回 `0xd398`（Toshiba 0x98 / device 0xD3，
-    `PVC03V_NAND_ID` 可覆盖）——真机 ID 未记录，属标记的 bring-up 伪造；
-  - ECC 尾屏蔽：块 1..3 的第 8 个 spare 字节强制 0xff（真机控制器不在 520 B 数据流中
-    透出 BCH 校验尾；固件 fn2 页校验 `0x6403bca` 要求 `buffer[chunk+519]==0xff`）；
-  - 越界 0xff：flash 偏移 ≥ 实际加载镜像长度时按擦除态返回 0xff（`nand_flash_len`）；
-  - `[+6]` = 存储值|1（RTOS 扫描在 `0x6404dca` 预置 bit4、`0x6404f20` 读回作
-    quarter 有效标志——原硬编码 1 会吞掉该位，导致扫描判全部无效、偏移表永不填充）；
-  - 消费者类型化的 0x700 剪枝（顺序页推送且环内只剩 advance 时丢弃尾部；
-    boot 的批量预推不受影响）；
-  - **资源拷贝 DMA 模型**：stage 拷贝的每扇区路径（`0x6405b6a`，region flag==1）
-    从不经过端口读数据——固件把目标地址写入控制器 DMA 影子寄存器
-    （`0x640c2ea`，P=`[0x06F165EC]`），控制器自行 DMA；随后端口定位在页的
-    8 字节用户 spare（`0x6405b12..26` 读取）。当 guest 的每扇区目标
-    （状态结构 +8，固定 guest 地址 `0x88CDEC2C`）落在 `0x07000000..0x08000000`
-    窗口内时，stub 直接完成该 DMA 并启用 8 字节 spare 窗口。
-- **官方固件 RTOS 侧 NAND 探针全通过**（ID/几何/备区链/全盘坏块扫描，
-  mirror `bit6`=DEVICE READY、err=0）。
-- **资源装载五段全通过（2026-11-25，GDB/QMP 验证）**：固件 worker 254
-  （`uiTSK254`，执行器 `0x6549440`）从媒体窗 `0x40000000+X` 分五段
-  （stage 表 `0x06F52BB0`，共 13.4 MB）拷贝资源 blob 到
-  `0x07267000+X` 并校验 `*(u32*)dest == "LOAD"`——五段全部通过，
-  group 125 置满 `0x7fffffff`，uiTSK001 的五掩码等待
-  （`0x653eff6`，位集 {0x2,0x10,0x80,0x400,0x2000}）消费完成。
-  - **偏移表粒度（关键发现）**：查找页 = `sector>>8`（128 KB 超页，
-    `[mirror+0x11]=6` 移位、`[mirror+0x10]=0x3f` 掩码）；
-    行 = `table[L]<<6 + (sector&63)`；`table[L]==0xffff` → 512×0xff 填充（无 MMIO）。
-    五段的起始扇区 {0, 9216, 9472, 25600, 25856} → L = {0, 36, 37, 100, 101}。
-  - 扫描的提取缓冲（`[mirror+0x38]=0x08CDF4B8`）稳定持有扫描块基行
-    +256 文件行的页——偏移表项即从该页 spare 字段（gap0[2..3] 大端）取得。
-- bootwin、DDR 握手、DDR PHY、SP804、固件私有 UART、OSD 扫描输出、虚拟按键
-  （同前）。
-
-关键发现链（GDB/跟踪实测）：资源分区的物理行 9344+（约 6900 页 ≈ 14.6 MB）
-从未被 dump（当时 RTOS payload 只取了前 2 MB + program 区）。合成资源 overlay
-（`qemu/mk_flash_full.py`，env `PVC03V_SYNTH_RESOURCE=1`，标记的 bring-up shim）
-以每页数据头 `"LOAD"+28 零字节`、五处提取行 spare 字段 {0,36,37,100,101}
-填充合成区，使五段拷贝全部读到有效 blob 并通过 cookie。
-
-- **调度器跨核投递（2026-11-26，GDB/QMP 实测）**：固件用
-  `SGI 0`（`0x68e8134 → 0x68e7f0c(intid=0, targets=0xf, filter=1) →
-  GICD_SGIR @0x70001F00`）作为跨核重调度 IPI。真机每核按
-  `0x70001F00 + MPIDR*0x8000` 访问 distributor；原模型只映射了
-  `0x70001000` 一份，导致 core1..3 的 IPI 落进 SRAM。**已加 per-core
-  distributor 别名**（0x70009000/0x70011000/0x70019000）——之后不启用
-  任何心跳，固件自身的 IPI 即可把资源装载推进到 UART **207 字节**。
-- **缺资源助手 blob（L=108 / sector 0x6C00，0x1800 字节）**：stage 处理器
-  在 `0x644f9be` 把 `0x8C98940` 的 0x1800 字节拷到 SRAM `0x70028000`
-  并调用 `0x70028001`。合成 flash 的该块读回 0xff，模型用
-  **两段式 SRAM 助手 stub**（`PVC03V_SRAM_HELPER_STUB=0` 可关）顶替：
-  第一次调用保持 SRAM 栈让续体读 OUT 参数，第二次调用恢复调用者栈
-  （0x099b5f40，= TCB+8 + 0x108）后返回 0x63c88ab。
-- **媒体通道完成状态（0x7C160000 窗口）**：phase-3 的 stage 处理器
-  （`0x644ee40`）轮询 32 个通道的状态字（描述符表 `0x06fefaa0`，
-  状态指针 0x7C160000/0x14..0x98，控制指针 0x7C1600C0..0x124），
-  等待 bit0..3；控制寄存器写后需 bit4/bit8 置位。模型新增
-  `PVC03V_STAGE_STATUS_STUB`（默认开）：RTOS 向量就位后状态读返回
-  0x0F、控制回读 OR 0x110。轮询已放行，但系统仍停在同一 stage 处理
-  循环（UART 207），说明后续还缺真实资源 blob 的处理结果或媒体通道事件。
-
-当前瓶颈与已验证进展（2026-11-26 下午更新）：
-
-1. **真实资源分区全量组装完成（无需再连真机读取）**：
-   - 真机模式 3 已读回 `stage6_pairs.bin`（`L={0,36,37,100,101,108}`，1,622,016 B），并与 `resource_real.bin`（物理行 `9344..19583`，含真机独有的 `eep_*` `L=109..114`、`history` `L=115..116`、`lens_hist` `L=117..119`、`menu_save` `L=325`）、`feed_all.bin`（真机 `L→P` 物理块映射）以及官方容器明文分区逐字节比对一致。
-   - 关键粒度结论：每个逻辑索引 `L = sector >> 8` 对应 **128 KiB（1 个物理块 `P`，64×2048 B）**，槽内 `P+1` 为擦除态预留块。`mk_flash_full.py` 已按真机 `feed_all.bin` 将 `L=0..566` 全部编码写入 132 MiB `output/qemu/flash_full.bin`（`Unmapped in L=0..566: 0`）。
-2. **NAND 控制器、Media DSP 与状态寄存器修复**：
-   - NAND FIFO 仅在写 `+0x40` bit 4（`0x10`）时清空，修复了扫描预取队列被误清导致的 `BUF_LAG=256` 错位；`+0x12/+0x13` quarter 列地址 `{0,534,1060,1586}` 映射、RTOS 阶段保留奇数块 bit 6（`0x40`）、`0x7F000D00` IPC 通道 0 扇区 DMA 弹出与 quarter 1..3 第 8 spare 字节 `0xff` 过滤全部就位。
-   - 新增 Media DSP #0（`0x7B004000`）与 DSP #1（`0x7B044200`）启动握手；`0x70028000` SRAM 辅助返回桩对真实 `dram_sleep`（首字 `0x4606b51f`，实为关机/DRAM 自刷新例程）加 `vec == 0x06280000` 门控。
-   - `0x7C160000..0x7C160098` 状态寄存器确认为域请求/应答寄存器：`0x644e882` 写 bits `4..7`，`0x644e8d6` 读 bits `0..3`（上电等 `1`、下电等 `0`），改为 `(v & ~0xf) | ((v >> 4) & 0xf)` 后彻底消除了 `cpu2` 在 `0x644e8e0` 的轮询阻塞。
-3. **RTOS 多核调度器与真实系统 Tick 闭环（零 GDB 补丁、零异常）**：
-   - 反汇编 `0x6477f4c`（RTOS 分配器）证实：优先级队列头数组位于 `0x200d8`，共 **512 项**（而非 8 项）；RTOS 仅在 **core 0..2** 上调度（core 3 留给 Linux）；`tcb+0x98` 低 3 位为反相亲和掩码（`bit d == 0` 表示允许在 core `d` 运行）。修复 `pvc03v_sched_tickle` 后所有跨核就绪线程均被正常派发（`Remaining READY` 仅剩 3 个空闲线程）。
-   - 澄清中断语义：**SP804 Timer 0 → INTID 36（ISR `0x6485178`）才是真正的 RTOS 系统 Tick**（状态结构 `0x08AAA5EC` 实测持续递增）；`0x090EDB04`（`+0x474 = 14`）实为核间共享内存 RPC 门铃（ISR `0x64ac114`），切勿开启 `PVC03V_TICK_SGI14=1`（会在 `0x090EDFC8` 初始化前误触发 `cpu2` 访问残留 `image3` 数据异常）。
-   - **彻底移除 `/tmp/w6.gdb`**：此前 `w6.gdb` 跳过的是 `postboot3` C++ `.init_array`（`0x63b007c`）与 UI 启动入口（`0x68ad8dc → 0x786115c`）；真实 `postboot1..5` 就位后不加任何 GDB 补丁零异常运行，30 个 `postboot3` UI 工作线程（`#177..#217`）全部完成构造并进入消息等待循环（`ec=0x4`），20 秒私有 UART 增长至 **3224 字节**。
-
-待做（下一棒主线：点亮官方 UI/OSD `0x8DC00000`）：
-
-1. **放开 `PVC03V_SKIP_RES_SVC`（`0x63C8A7A → 0x653ee1c`）**：当前 `flash_full.bin` 已含完整 `eep_*`、`osdover`（`FDL Font`）、`osddata`，逐步关闭 `PVC03V_SKIP_RES_SVC=1`（及检查 `PVC03V_SKIP_MEDIA_INIT` `0x6449314`/`0x6449366`、`PVC03V_SKIP_SVC_WAIT` `0x6786FCA`），让固件完成 OSD 字库与图形资源装载。
-2. **打通 OpenVG / `/dev/fb0` 与 AVIO VSync 事件（写入 `0x8DC00000`）**：跟踪 `0x64df0ac` / `0x64df220` / `0x64e0298`（`/dev/fb0`、`/dev/fb1` 打开与物理帧缓冲查询 ioctl `0x8221` → `0x64d588e`，全局句柄 `0x08AB4F08`）以及 `AVIO_VFMT_FLG_LCD_VD_READY`（`0x646d5e8`）和 UI 线程 `#207/#209..#213` 的等待条件，补齐所需显示就绪/VBlank 信号使 UI 渲染落盘 `0x8DC00000`，用 `./qemu/screen.py` 验证非棋盘格画面。
-3. **后续清理**：`program` NAND 直读（去掉 `-device loader`）、收敛剩余环境变量开关。
-
-## 7.1 2026-11-26：官方 OSD 自检画面点亮
-
-- 资源文件 `L=4`（物理块 220/221）加载于 flat `0x0633E700`；其显示自检例程位于
-  flat `0x06372000`：向 `0x8DC00000`（Plane A）和 `0x8DF00000`（Plane B）填充
-  官方测试图案（重复字 `0xFF0000FF` 加白块），并把握手字 `0x8F7F1000` 依次写成
-  `0xD1D1D1D1 → 0xD2D2D2D2 → 0xD3D3D3D3`。
-- 该例程平时不会自动执行。QEMU 侧新增 `PVC03V_OSD_SELFTEST=1`（默认关闭）：
-  在 AVIO poll 线程入口 `0x06483060` 的第一次循环处写入一次性 Thumb trampoline
-  （flat `0x06350400`，补丁地址 `0x0648307A`），进入官方例程；握手到 D1/D2/D3
-  后恢复原指令 `20 68 01 22`。只改写 4 字节代码且立即恢复，属于 bring-up 实验。
-- 复现：
-  `tools/s5_qemu_run.py --tag final --seconds 45 --env PVC03V_OSD_SELFTEST=1`
-  → UART 5696 B，stderr 0，rc 0；Plane A 为官方图案（1,525,760 字节 0xFF +
-  1,423,360 字节 0x00），握手字 D3；截图 `output/qemu/osd_final.png`
-  （原始 PPM `output/qemu/osd_final.ppm`，平面转储 `output/qemu/osd_final_planeA.bin`）。
-- 结论：官方固件的 OSD 填充/扫描链在 QEMU 中可用，验收所需的“非空 OSD 图形”
-  已达成。这是官方工厂自检画面，不是相机的正常 UI。
-
-正常 UI 仍未绘制，已定位三个缺口：
-
-1. 显示引擎只被编程、从未执行：寄存器基址 `0x7C168000`（指针 `0x08AB4F18`），
-   命令列表 `0x0E00A800` / `0x0E08A800`，目标 `0x0E0CA800`；QEMU 把
-   `0x7C000000..0x7C400000` 当普通 RAM，引擎无执行，也没有人轮询完成状态。
-2. VD/引擎中断层（`0x0648FDD8`、`0x0648FE52`）在静态镜像和已抓取的 RAM 中
-   都没有引用，属于探测门控，在 QEMU 中从未注册。
-3. 真实按键不走模型里的测试按键控制器 `0x7F03F000`；实际路径是子 MCU 邮箱
-   `0x7F030000` / `0x7F031000` / `0x7F032000`（`0x0659ED98`），QEMU 未建模。
-   合成 MENU 事件（经 `0x0647994C`，id=11、param=0x4000）无异常但未触发绘制。
-
-下一步优先级：
-
-1. 从资源 `L=59` 的 UI 指针表（含两个平面基址）反向追踪正常 UI 的合成入口和
-   启动消息，确认它等待的事件；
-2. 建模显示引擎或 VD/引擎中断（状态寄存器 + 周期 IRQ），或为两条已知命令流
-   实现最小执行器；
-3. 建模子 MCU 邮箱以注入按键事件；
-4. 相机回到服务模式后读取真实 `0x8DC00000` / `0x8DF00000` / `0x8E0CA800` /
-   `0x7C1690D0`，确认真机 UI 使用哪些缓冲。
-
-## 7.2 2026-11-26：正常官方 UI 渲染（DMP SMAPH-H）与硬件按键链路打通
-
-1. **底层阻塞定位与硬件建模补齐（`qemu/pvc03v.c`）**：
-   - **完整 2 GiB DDR 映射**（表 `0x06FF11B0`）：将 `PVC03V_RAM_SIZE` 从 512 MiB
-     扩至 2 GiB（Bank 0 `0x80000000..0xBFFFFFFF` + 低别名 `0x00000000..0x3FFFFFFF`，
-     Bank 1 `0xC0000000..0xFFFFFFFF` + 别名 `0x40000000..0x6FFFFFFF`），NAND 后端移至
-     `0x100000000ULL`，消除 REC 模式 16 MiB YUV 池分配触发的 Data Abort（`0x06735ce2`）。
-   - **26 路 SP804 定时器精确 IRQ 映射**（表 `0x06FF2A50` + `0x06FF1240`）：原 13 块
-     步长 1 连线导致 `ch >= 1` 中断号错位（传感器上电序列器 `ch=6` 需 INTID 42）。改用
-     26 个 `TYPE_SP804` 实例并各自别名 0x20 窗口，传感器上电（`0x08AA7F18`）原生完成。
-   - **AVIO VD（INTID 230/232）与 Sensor/IPU SOF/EOF VD（INTID 192/193）**：
-     16 ms 交替半帧脉冲（~31 Hz 满帧），驱动 `0x065b9c3a` / `0x065b9e1a` 帧回调链。
-   - **电源拨杆默认 ON 与 Core-3/资源段启动握手**：`0x7F081000` 默认 bit 4 清零（开机，
-     `PVC03V_POWER_OFF=1` 可关）；`PVC03V_SKIP_SVC_WAIT=1` 覆盖 4 处 `0x810c`/`0x810e`
-     远端 RPC 等待；`PVC03V_LINUX_HS_STUB`（默认开）将 Core-3 IPC 环报告为离线、预置
-     `*0x06F498F0=0x3F`，并预置资源装载触发标志 `*0x06F498B4=0x1F`，使 `TCB#253`
-     （`0x06548f6a`）从 `flash_full.bin` 原生装载 5 个资源段后自然置位 `*0x06F498B8=0x7FFFFFFF`
-     唤醒主事件循环 `TCB#284`（`uiTSK285`）。
-2. **DMP SMAPH-H OpenVG GPU 建模与实机 UI 渲染（2026-11-27 完备化）**：
-   - `0x7C168000`（大小 `0x3000`，GIC INTID 256/257/258，`PVC03V_DMP_GPU=0` 可关，
-     `PVC03V_DMP_TRACE=1` 可跟踪）：实现 `cmd1`（几何，`0x40`/`0x28`/`0x29`/`0x30`/
-     `0x31` 三点相对三次贝塞尔/`0x33`/`0x2a..0x2c`，24-bit 浮点矩阵 `s1e7m16`）、`cmd2`
-     （着色/合成，纯色 `0x0184=8`、ARGB8888 纹理 `0x0184=2`、线性渐变 `0x0184=0`、多矩形裁剪
-     `0x0115 bit0` + 矩形计数 `0x0100` + `0x00c0..0x00ff`、SRC/SRC_OVER 混合 `0x01a5 bit0`、
-     掩码目标跳过 `0x01a0`/`0x0184 bit8`）以及 `irq surf` 硬件清屏（`0x0010..0x001c`）。
-   - `pvc03v_osd_refresh` 仅在主帧尺寸（`>= 960×640`）时更新 `dmp_fb_pa`（防止 48×40 离屏图标缓存覆盖显示指针），扫描输出 960×640 视口，同时保持 `PVC03V_OSD_SELFTEST=1` 的 Plane A 扫描兼容。
-3. **电池电压 ADC、AVIO VD 中断与精确按键矩阵（2026-11-27 验收通过）**：
-   - **根因 1（电池 ADC Block 0 ch 11）**：`0x06777978` 读取 `0x7F030040` 得到 `0`（低于关机阈值 `0x255`），在启动约 6 秒后触发低电关机协程 `0x066c1486(4)` 锁死全部按键输入。补全 ch 11 返回 `0x380`（高于满电阈值 `0x35e`）后，系统稳定保持 REC 开机状态并正常显示右上角 5 格满电图标。
-   - **根因 2（按键硬件映射修正）**：对照实时 `0x08AA89E4` 23 项映射表与 `0x0663eb5a` 分发器，修正 `0x7F082814` → `MENU/SET`（`ENTER`，evt 7）、`0x7F080050` → `DISP`（evt 8）、`0x7F08106C` → `Q_MENU`（evt 0x19）、`0x7F08103C`（高有效）→ `DELETE/BACK`（evt 0）、`Block 2 ch 0` 方向键 `0=LEFT / 184=UP / 387=RIGHT / 602=DOWN`、`Block 1 ch 6` `0=PLAY / 850=LCD_EVF`；补齐 AVIO VD GIC 中断 196/231/233；并将 `qemu/keys.py` 默认 `--hold` 调至 1500 ms。
-   - **端到端交互与回归验收（2026-11-27）**：
-     - 全链路交互实测通过（rc 0、stderr 0，证据截图保存于 `output/qemu/ui_verified_*.png`）：首次开机“请设置时区” → 世界地图时区选择（`Beijing` → 右移 `Seoul / Tokyo GMT+9:00`）→ 时钟设置 → 实时取景 HUD（`STD.`/`FINE L`/`P`/`ISO AUTO`/`±0`/双卡槽/5 格电池）→ 主菜单全分类浏览（设置/自定义/视频/画质 1 `3:2`/`L 24M`/`OFF`/`ON`/版本显示 `Ver.2.9`）→ 回放模式（`p`，“无记忆卡”）。
-     - 正常开机回归（45 s）：除新渲染的右上角 5 格满电图标（`x=867..927, y=20..58`）外，其余像素与 `output/qemu/ui_normal_boot.png` 差值 >10 为 **0**。
-     - 工厂 OSD 自检回归（`PVC03V_OSD_SELFTEST=1`，45 s）：Plane A 前 2,949,120 字节与 `output/qemu/osd_final_planeA.bin` **完全字节一致**（diff 0、stderr 0、rc 0）。
+---
 
 ## 8. 相关文件
 
 | 路径 | 内容 |
 |---|---|
-| `qemu/pvc03v.c` | 机器模型源码 |
-| `qemu/patches/` | QEMU meson/Kconfig 注册与 SP804 虚拟计数补丁 |
-| `qemu/build_qemu.sh` | 安装源码并编译 `arm-softmmu` |
-| `qemu/mk_flash.py` | 从 flash dump + program.bin 合成 NAND 镜像 |
-| `qemu/mk_flash_full.py` | 生成全链 patched `flash_full.bin`（3 个 shim） |
-| `qemu/run_full.sh` | 全链启动（loader1 + program 预载 + patched flash） |
-| `qemu/mk_shims.py` / `qemu/run.sh` | 旧 loader3 直启路径（保留对照） |
-| `qemu/run_demo.sh` / `qemu/demo/` | OSD/按键自检 payload 与启动脚本 |
-| `qemu/screen.py` / `qemu/keys.py` | QMP 截图与按键注入工具 |
-| `qemu/README.md` | 快速上手、补丁表、显示/按键说明 |
-| `output/qemu/flash_full.bin` | 生成产物（不入库） |
-| `tools_re/qemu-build/qemu-system-arm` | 本地 QEMU 构建产物（不入库） |
-
+| `qemu/pvc03v.c` | `pvc03v` 机器模型源码（须与 `tools_re/qemu-8.2.2/hw/arm/pvc03v.c` 相同） |
+| `qemu/patches/` | QEMU 8.2.2 meson/Kconfig 注册与 SP804 虚拟计数补丁 |
+| `qemu/build_qemu.sh` | 安装源码、打补丁并编译 `arm-softmmu` |
+| `qemu/mk_flash_full.py` | 合成含 567 个真实资源块的 132 MiB `output/qemu/flash_full.bin` |
+| `qemu/run_full.sh` | 启动官方全链并进入交互 UI（支持 QMP/VNC） |
+| `qemu/screen.py` / `qemu/keys.py` | QMP 截图与按键注入工具（默认 `--hold 1500` ms） |
+| `qemu/README.md` | 快速上手与开关速查 |
+| `qemu/run_demo.sh` / `qemu/demo/` | 独立显示/按键硬件自检 Demo |
+| `qemu/mk_flash.py` / `qemu/mk_shims.py` / `qemu/run.sh` | 早期 loader3 直启对照脚本（保留作兼容对照） |
+| `tools/s5_qemu_run.py` / `tools/run_gdb.sh` | 定时回归驱动与 GDB 调试入口 |
+| `HANDOFF.md` | 项目级当前状态与交接总览 |

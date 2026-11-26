@@ -1,8 +1,8 @@
 # S5 真机已验证事实（VERIFIED FACTS）
 
-> 创建：2026-11-24（probe 轮1 实测后）；**最近大更新：flash 取证轮收官（同日）**  
-> 原则：**本文档只收录真机实证过的结论**，每条附证据。与旧文档冲突时以本文档为准。  
-> 旧约定作废声明见 §6。相关：`PROJECT_GOAL_AND_PLAN.md`（目标）、`CANDIDATE_PATHS_CHECKLIST.md`（路线）、`DECRYPTION_WORKLOG.md`（解密记录）、`repos/Lumix_Tool/docs/`（工程文档）。
+> 创建：2026-11-24（probe 轮1 实测后）；**最近更新：2026-11-27（补充 QEMU 硬件实证索引 & 校正产物路径）**  
+> 原则：**本文档只收录真机或固件反汇编/仿真交叉实证过的结论**，每条附证据。与旧文档冲突时以本文档为准。  
+> 旧约定作废声明见 §6。相关：`notes/PROJECT_GOAL_AND_PLAN.md`（目标）、`notes/CANDIDATE_PATHS_CHECKLIST.md`（路线）、`notes/DECRYPTION_WORKLOG.md`（解密记录）、`notes/QEMU.md`（QEMU 硬件模型与外设寄存器实证）。
 
 ---
 
@@ -114,7 +114,7 @@ r3 = start_lba     （SDHC 卡地址=扇区单位）
 ## 5. Payload 工程链（已验证的构建方法与坑）
 
 - 工具链：`/usr/bin/arm-none-eabi-gcc`，flags：`-mcpu=cortex-a7 -mthumb -O2 -nostdlib -ffreestanding -fno-builtin -fno-stack-protector -T <script>.ld -Wl,-e,_start` + `objcopy -O binary`。
-- **坑1（两次踩中）：GCC -O2 会重排函数**——`_start` 必须钉死在入口：`__attribute__((naked, section(".text.entry")))` + 链接脚本把 `.text.entry` 放首位（`payloads/fat_load.ld`、`payloads/sfx.ld` 模板）。
+- **坑1（两次踩中）：GCC -O2 会重排函数**——`_start` 必须钉死在入口：`__attribute__((naked, section(".text.entry")))` + 链接脚本把 `.text.entry` 放首位（源链接脚本 `fat_load.ld` / `sfx.ld` 位于外部伴随仓库 `Lumix_Tool`，见 `MIGRATION.md`）。
 - 坑2：naked 入口 asm 里 `bl body` 不可见 → **body 必须全局符号**（static 会被当死代码删除/内联失败）。
 - 入口桩（保 caller-saved 寄存器 + 8 字节栈对齐）：`push {r0,r1,r2,r3,ip,lr}; bl body; pop {r0,r1,r2,r3,ip,pc}`（24B）。
 - 固件函数直调：phys|1（Thumb bit），恒等映射已证。
@@ -126,11 +126,11 @@ r3 = start_lba     （SDHC 卡地址=扇区单位）
 |---|---|---|
 | `output/probe_combo.bin` | **300B**（v3，sha 1d3d69bc…） | MK0-11：存活/ctx(扫描)/ioctl ret/扇区大小/SDD_Read ret/LBA0 首 u32/55AA 标志/u32@0x1FC/**TTBR0/TTBCR/DACR/全局原始值**；错误 E101/E103 |
 | `output/fat_load.bin` | 987B | **旧 FAT32-only 加载器**（历史存档，已被 exfat_load 取代）；MBR/VBR→根目录找 `LUMIX.BIN`→载入 0x86382000→跳转；state B1B1/B2B2/B0B0，错误 E001-E008 |
-| **`payloads/exfat_load.bin`** | **1518B** | **exFAT-only 加载器（当前主线）**：MBR/superfloppy→VBR→根目录找 `LUMIX.BIN`→载入 0x86382000→跳转；128 KiB 簇/跨扇区目录项/FAT 链+NoFatChain；E001-E009 |
-| **`payloads/exfat_load_sfx.bin`** | **1522B** | 同上，目标名 `LUMIX_SFX.BIN`（配合 sfx_patch 音效替换） |
+| **`output/exfat_load.bin`** | **1518B** | **exFAT-only 加载器（当前主线）**：MBR/superfloppy→VBR→根目录找 `LUMIX.BIN`→载入 0x86382000→跳转；128 KiB 簇/跨扇区目录项/FAT 链+NoFatChain；E001-E009 |
+| **`output/exfat_load_sfx.bin`** | **1522B** | 同上，目标名 `LUMIX_SFX.BIN`（配合 sfx_patch 音效替换） |
 | `output/LUMIX.BIN` | 28B | demo 用户二进制（写 0x5A5A5A5A@0x8F3000A0、0x1234ABCD@0x8F3000A4） |
 | `output/LUMIX_SFX.BIN` | 46148B | 音效替换用户二进制（合成 0.5s 铃声→对焦音）；exFAT 轮直接用 `exfat_load_sfx.bin` 载入，**不再改名** |
-| 测试卡镜像 | `output/emu/img_*.bin` ×12 | golden=可直接 dd 的已知好卡；含 frag/exact_fit/badbpb 等边界变体 |
+| 测试卡镜像 | 12 份边界镜像（按需生成，见 `MIGRATION.md`） | golden=可直接 dd 的已知好卡；含 frag/exact_fit/badbpb 等边界变体 |
 
 **用户二进制契约**：链接 0x86382000、≤184KiB、普通 C 函数 `bx lr` 返回、可破坏 r0-r3（入口桩恢复）；可用整个 256KB 洞做缓冲；大二进制改用 scratch 0x8F000000（8MB，XN=0）。
 
@@ -158,7 +158,7 @@ r3 = start_lba     （SDHC 卡地址=扇区单位）
 
 ## 9. 下一步（按优先级）
 
-1. **exFAT 侧载闭环轮**（等用户任意 exFAT 卡，无需 FAT32）：push `payloads/exfat_load.bin` → 仪式 → `s5_read_markers.py`；**判定 state=B0B0、result=0、size=28、+0xA0=0x5A5A5A5A、+0xA4=0x1234ABCD → 侧载闭环**。
+1. **exFAT 侧载闭环轮**（等用户任意 exFAT 卡，无需 FAT32）：push `output/exfat_load.bin` → 仪式 → `tools/s5_read_markers.py`；**判定 state=B0B0、result=0、size=28、+0xA0=0x5A5A5A5A、+0xA4=0x1234ABCD → 侧载闭环**。
 2. 若 E002：09 版 exfat_load 会尝试 superfloppy + 4 个 MBR 分区（按 `"EXFAT   "` FSName 判别，不依赖 0x07 类型）；mark[2]/mark[3] 仍保留 MBR 诊断（类型打包/entry0 LBA）。
 3. 用户卡本来就是 exFAT（64GB+ 默认；旧 FAT32 时代轮3 已证 0x07/LBA 32768）——现在**直接可用**，照片卡无需格式化；用备用卡更稳。
 4. 文档例行更新：每轮实测后回写本文件；新验证事实优先入本文件。
@@ -187,3 +187,15 @@ r3 = start_lba     （SDHC 卡地址=扇区单位）
 - **OSD**：静态覆盖会被 UI 重绘冲掉 → 持久覆盖需挂钩重绘/vblank 回调。
 - **待复验观察**：0x86370000 写入代码拔电池后仍在（0x8F 区被重置 0x55）——若可复现说明该区可能持久。
 - （历史注）2026-11-20 社区情报即提示「AES-128-CBC 5 轮」，曾被 DECRYPTION_WORKLOG §4.7 错判为「标准 10/12/14 轮」，2026-11-24 终判翻回（§0.1）。
+
+---
+
+## 11. QEMU 端到端仿真交叉实证的硬件事实（2026-11-25..27）
+
+以下硬件寄存器与外设事实已由官方 V29 固件二进制反汇编 + `qemu/pvc03v.c` 端到端全 UI 交互验收双向验证（完整映射与调试说明见 `notes/QEMU.md`）：
+
+- **2 GiB DDR 内存布局**（表 `0x06FF11B0`）：Bank 0 `0x80000000..0xBFFFFFFF`（低别名 `0x00000000..0x3FFFFFFF`），Bank 1 `0xC0000000..0xFFFFFFFF`（别名 `0x40000000..0x6FFFFFFF`）。
+- **26 路 SP804 定时器**（表 `0x06FF2A50` / IRQ 映射 `0x06FF1240`）：`0x7F020000 + (ch/2)*0x1000 + (ch%2)*0x20` → GIC INTID `36..61`；AVIO VD INTID `196/230/231/232/233`、Sensor SOF/EOF VD INTID `192/193`。
+- **电源与主电池 ADC**：电源拨杆 `0x7F081000` bit 4 active-low；主电池电压为 ADC Block 0 ch 11 (`0x7F030040`)，阈值表 `0x06319100..0x06319140`（满电 `> 0x35E`，低于 `0x255` 触发自动关机 `0x066c1486(4)`）。
+- **23 项硬件按键矩阵**（表 `0x08AA89E4`，分发器 `0x0663eb5a`）：`0x7F082814`=`MENU/SET`、`0x7F080050`=`DISP`、`0x7F08106C`=`Q_MENU`、`0x7F08103C` (active-high)=`DELETE/BACK`、`Block 2 ch 0` 后方向键阶梯 (`0`=LEFT, `184`=UP, `387`=RIGHT, `602`=DOWN)、`Block 1 ch 6` (`0`=PLAY, `850`=LCD_EVF)。
+- **DMP SMAPH-H OpenVG/2D GPU**（`0x7C168000`, GIC INTID `256/257/258`）：`cmd1` 几何 + `cmd2` 着色/多矩形裁剪 (`0x0115 bit 0`, `0x0100`, `0x00c0..0x00ff`) + `SRC_OVER` (`0x01a5 bit 0`) + `irq surf` 硬件清屏；活跃双缓冲 `0x8DA0A800` / `0x8DD0A800`（1024×768 中 `960×640` 有效视口）。

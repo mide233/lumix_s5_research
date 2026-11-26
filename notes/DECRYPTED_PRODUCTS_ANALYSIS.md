@@ -21,7 +21,7 @@
 
 | # | 对拍 | 结果 | 结论 |
 |---|---|---|---|
-| 1 | `analysis/k32/music_v29_plain.bin`（旧仓库 keystream 法）vs dec/music | **IDENTICAL**（3538944B） | 两条完全独立的技术路线产出同一明文——解密正确性铁证 |
+| 1 | 旧仓库 keystream 法 `music` 明文（已并入 `output/decrypted/music.bin`）vs dec/music | **IDENTICAL**（3538944B） | 两条完全独立的技术路线产出同一明文——解密正确性铁证 |
 | 2 | `output/s5_loader3_ram.bin`（RAM 0x80000000 运行时 dump）vs dec/loader3 | **IDENTICAL**（49152B） | 装机运行字节 == V29 官方 loader3 |
 | 3 | dec/zboot vs `s5_boot_region_ram.bin[0x20000:0x20800]`（RAM 0x80120000） | **IDENTICAL**（2048B） | 同上 |
 | 4 | dec/dtb vs 装机 boot_region @0x20800 | 前 2KB 相同，first-diff@2048；V29 totsize=3081 | 装机 dtb 为近亲版本；V29 分区带尾填充（3081<4096） |

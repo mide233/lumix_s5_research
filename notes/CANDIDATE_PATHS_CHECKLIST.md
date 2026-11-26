@@ -45,10 +45,9 @@
 1. 下载并解包 G100 V1.3，提取 rootfs2，找到 G100 `psm`，确认 `sprintf`/`strcat` 溢出形态。
 2. 通过服务 USB dump S5 的 rootfs2：
    - RAM 物理地址 `0x83400000`，大小 `0xA00000`；
-   - 保存为 `output/s5_rootfs2_ram.bin`；
-   - squashfs 4.0 lzo，`hsqs`，解包到 `analysis/s5_rootfs2_ram/`。
-3. 在 S5 rootfs2 里找到真实 `psm`：
-   - `analysis/s5_rootfs2_ram/usr/pvc/bin/psm`
+   - 保存为 `output/s5_rootfs2_ram.bin`（官方 V29 明文见 `output/decrypted/rootfs2.bin`）；
+   - squashfs 4.0 lzo，`hsqs`，可按需用 `unsquashfs` 解包提取 `/usr/pvc/bin/psm`。
+3. 在 S5 rootfs2 里找到真实 `psm`（`/usr/pvc/bin/psm`）：
    - 475,844 字节，ELF32 ARM EABI5，stripped，解释器 `/lib/ld-linux.so.3`。
 4. 在 S5 psm 里搜索 `menu_item_id_` / `PsmXml_getMenulistBody` 字符串，确认它也有同一组格式串。
 
@@ -145,17 +144,15 @@ S5 psm 的 ELF 布局：
 
 1. psm=238 类型遥控 API（`analysis/psm_type_table.json` 全集），自定义客户端全谱 getstate/setstate。
 2. 侧载用户二进制可复用 `/tmp/unix_sockstream_psm_cgi` 同款协议接入 lighttpd。
-3. 剩余低风险候选：~200 未抽查处理器全量 grep、POST multipart 解析器、装机 psm（output/s5_rootfs2_ram.bin）字节对拍。
-- 提供 IP，允许发送：
-  - 只读：`GET /cam.cgi?mode=getinfo&type=capability`
-  - 逐步：`mode=getinfo&type=allmenu`、`mode=getsetting&type=...`
-  - 最后才发超长 `setsetting` 测试。
-- 如果 psm crash/重启，断电重启即可，不写 flash。
+3. 剩余待查项（低优先）：未抽查类型处理器、POST multipart 解析器、装机 psm（`output/s5_rootfs2_ram.bin`）字节对拍。
 
-**风险**
+**只读联调参考**
 
-- psm 崩溃可能导致 Wi-Fi/HTTP 暂时不可用，重启恢复。
-- 不应在拍照/写卡过程中测试；避免 SD 卡损坏。
+- 正常模式连 Wi-Fi/LAN 后，可先用只读接口验证协议：
+  - `GET /cam.cgi?mode=getinfo&type=capability`
+  - `GET /cam.cgi?mode=getinfo&type=allmenu`
+  - `GET /cam.cgi?mode=getsetting&type=...`
+- 仅在拍照/写卡空闲时测试，避免影响 SD 卡。
 
 ### 3.2 P2：官方更新包 + program flags=2
 
@@ -218,51 +215,39 @@ S5 psm 的 ELF 布局：
 
 ---
 
-## 4. 建议的用户协助验证顺序
+## 4. 建议的验证顺序（2026-11-27 更新）
 
-### 第 1 次：psm 只读探测（低风险）
+> 历史注：路线 1（psm `0x4ef50`）已于 2026-11-24 经官方 V29 反编译判负并重定性为遥控 API（见 §1.5、`notes/RE_PSM_CGI.md`），旧版“psm 定向溢出/利用”顺序已作废。
 
-1. 相机正常模式，连 Wi-Fi/LAN。
-2. 确认 IP，例如 `192.168.54.1`（相机自建 AP）或路由器分配的地址。
-3. 发送只读请求：
+### 第 1 优先：exFAT SD 侧载闭环（路线 7，P0 平台）
+
+1. 复用已构建的 `output/exfat_load.bin`（1518 B）+ `output/LUMIX.BIN`（28 B），无需格式化已有 exFAT 卡。
+2. 服务模式 push 后切正常模式半按快门触发，再用 `tools/s5_read_markers.py` 核对 `state=B0B0`、`result=0`、`size=28`、`+0xA0=0x5A5A5A5A`。
+3. 闭环后可用 `output/exfat_load_sfx.bin` + `output/LUMIX_SFX.BIN` 验证音效表运行时替换。
+
+### 第 2 优先：psm 遥控 API 只读探测（路线 1 重定性，低风险）
+
+1. 相机正常模式连 Wi-Fi/LAN，确认相机 IP（如 `192.168.54.1` 或路由器分配地址）。
+2. 发送只读请求验证 `cam.cgi` → `psm` 协议与 `analysis/psm_type_table.json` 中的 `type` 语义：
    - `GET /cam.cgi?mode=getinfo&type=capability`
    - `GET /cam.cgi?mode=getinfo&type=allmenu`
-   - `GET /cam.cgi?mode=getsetting&type=...`（先试合法 type）
-4. 记录响应、状态码、是否崩溃。
-5. 目标：确认 cam.cgi → psm 路径和 `type` 语义。
+   - `GET /cam.cgi?mode=getsetting&type=...`
+3. 作为功能增强/远程控制调用面记录响应。
 
-### 第 2 次：psm 定向测试（中风险）
+### 备选路线（暂缓）
 
-1. 找到能返回菜单列表的 `type`。
-2. 用 `setsetting` 设置一个较长但合法的 value，观察 `getsetting` 是否回显。
-3. 逐步加长，直到接近/超过 2048 字节；观察 psm 是否 crash。
-4. 不刷 flash；崩溃后断电重启。
-
-### 第 3 次：psm 利用（高风险，需准备 ROP）
-
-1. 确认溢出偏移和可覆盖目标。
-2. 准备 root payload（读 `/dev/mem`/MTD、写 SD、启动 shell/服务）。
-3. 通过 HTTP 触发；成功后建立稳定控制通道。
-4. 再考虑持久化 SD loader。
-
-### 备选顺序
-
-- 如果 psm 路径不可达：试 CVE-2016-10229。
-- 如果网络路径都不行：试 LUT / SD 文件名（低风险但收益低）。
-- 最后才考虑官方更新包/拆机。
+- 官方更新包 + `program flags=2`（路线 2，高风险）：仅在完全验证且有明确需求后评估，绝不盲刷单机。
+- Linux / 文件解析器等其他候选（路线 3–6、9）：保留记录，低优先。
+- 硬件 UART/JTAG（路线 10）：最后手段，暂不考虑拆机。
 
 ---
 
-## 5. 现在可以离线准备的工作
+## 5. 离线可继续推进的工作
 
-1. **psm 命令分发表**：继续静态分析 `0x30038` 附近的跳转表，找 `getsetting`/`getinfo` 处理函数。
-2. **psm BSS 布局**：确认 `0x09d024` 后面紧邻哪些全局/函数指针；找可劫持目标。
-3. **psm ROP**：ELF 是 EXEC、非 PIE，基址固定；找 gadget、libc 调用、`system`/`execve`。
-4. **HTTP 请求生成器**：写一个 Python 脚本，支持 `getinfo`/`getsetting`/`setsetting`，可调 value 长度。
-5. **QEMU/静态模拟**：如果能把 psm 和依赖库跑起来，先在 QEMU 里验证溢出，不碰相机。
-6. **CVE-2016-10229**：准备坏 UDP 发送脚本和 crash 判定方法。
-7. **LUT 测试文件**：生成 malformed `.vlt`/`.cube`，准备 SD 测试卡。
-8. **官方更新包工具**：继续解析 UPD/分区表，准备 `flags=2` repack 原型（不刷）。
+1. **QEMU `pvc03v` 仿真验证**（已完成首轮验收，见 `notes/QEMU.md`）：本地免碰真机即可迭代 RTOS/UI/硬件外设与 payload 行为。
+2. **psm 遥控客户端**：基于 `analysis/psm_type_table.json`（238 项）与 `notes/RE_PSM_CGI.md` 编写只读/遥控脚本。
+3. **exFAT 加载器与大二进制（scratch `0x8F000000`）**：离线迭代用户二进制工具链与音效/OSD demo。
+4. **固件 V29 vs 装机版差异分析**：基于 `output/decrypted/` 与 `output/s5_*_ram.bin` 离线对比，不接触真机 flash。
 
 ---
 
@@ -270,14 +255,14 @@ S5 psm 的 ELF 布局：
 
 - 不刷 flash；不拆机；不拉电池（除非明确要清 RAM 补丁）。
 - 服务模式空闲 4–7 分钟会断电，触摸屏幕保持唤醒。
-- psm/内核 crash 后，断电重启通常恢复；如果 boot loop，拔 SD 卡再启动。
-- 测试 SD 文件时用单独卡，避免主卡损坏。
-- 每次只改一条路线；记录改动和结果。
+- RAM 实验异常后断电/拔电池重启即恢复干净状态。
+- 测试 SD 文件时优先用备用卡，避免影响主照片卡。
+- 每次只验证一条改动并记录结果。
 
 ---
 
-## 7. 当前结论
+## 7. 当前结论（2026-11-27）
 
-- psm 路线是目前最强的 **零 flash / root Linux** 候选，但关键验证必须让相机进入正常模式并联网。
-- 在不介入相机的情况下，可以继续做静态分发表、BSS 布局、ROP 和请求生成器，但不能确认 HTTP 可达性。
-- 因此把 psm 标记为 **P1，等待用户协助验证**；同时准备 CVE-2016-10229、LUT、SD 文件名等备选路线。
+- **主线 1（QEMU 端到端仿真）已验收**：官方 S5 固件已在本地 `pvc03v` 跑通完整 UI、菜单、回放与按键输入（`HANDOFF.md`、`notes/QEMU.md`）。
+- **主线 2（零 flash SD 侧载）以路线 7 + exFAT 加载器为当前主路线**：MMU 平铺可执行、8 MiB scratch、AES 5 轮 key 与全套官方 V29 明文均已落地；仅待真机一轮 exFAT 卡实测闭环（`VERIFIED_FACTS.md` §9）。
+- **路线 1（psm）已由“溢出候选”重定性为“238 项遥控 API 调用面”**；路线 11（NAND 只读 dump）已完成；路线 12（更新抓 key）因 key 已离线恢复而取消。

@@ -361,7 +361,7 @@ key/解密线已收官（§5.1）；按优先级：
 - `output/s5_rootfs2_ram.bin`
 - `output/s5_low_ram.bin`
 - `output/s5_scratch_8m.bin`
-- `analysis/k32/music_v29_plain.bin`（官方 music 精确明文，SHA `5dcc34ae...`）
+- `output/decrypted/music.bin`（官方 music 精确明文，SHA `5dcc34ae...`，与历史 keystream 法对拍逐字节一致）
 - **`output/decrypted/`（2026-11-24 新增：全 48 项官方 V29 分区明文 + manifest.json，47/47 SHA 复验；配方 §5.1）**
 
 ### 工具

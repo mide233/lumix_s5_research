@@ -45,17 +45,9 @@ Only `arm-softmmu` is enabled; TCG is used.
 tools/s5_qemu_run.py --tag ui --seconds 45 --env PVC03V_DMP_TRACE=1
 # screenshot: /tmp/s5_ui.png (960x640)
 
-# interactive session (QMP socket for screen.py / keys.py)
-PVC03V_BOOT=loader1 \
-PVC03V_FLASH=$PWD/output/qemu/flash_full.bin \
-PVC03V_TICKLE_11C=1 \
-PVC03V_SKIP_MEDIA_INIT=1 PVC03V_SKIP_RES_SVC=1 PVC03V_SKIP_PARK=1 \
-PVC03V_SKIP_CONSOLE=1 PVC03V_SKIP_SVC_WAIT=1 \
-tools_re/qemu-build/qemu-system-arm -M pvc03v -smp 4 \
-  -kernel output/decrypted/loader1.bin \
-  -device loader,file=output/decrypted/program.bin,addr=0x86280000 \
-  -display none -serial file:/tmp/s5.uart -monitor none \
-  -qmp unix:/tmp/pvc03v.qmp,server,nowait -vnc :1
+# interactive session (QMP socket at /tmp/pvc03v.qmp for screen.py / keys.py;
+# run_full.sh sets all required BASE_ENV switches by default)
+PVC03V_VNC=:1 ./qemu/run_full.sh /tmp/s5.uart
 ```
 
 Then:
@@ -117,8 +109,9 @@ the Live Shooting HUD; `enter` opens the Main Menu (navigable with `up`/`down`/
 - NAND controller at `0x70021000`, 2112-byte pages (`512+22 / 512+14 ×3`),
   double-buffered block FIFO; pages come from `flash_full.bin`.
 - **26 SP804 timer channels** at `0x7F020000 + (ch/2)*0x1000 + (ch%2)*0x20`,
-  wired to GIC INTID 36..61. AVIO VD IRQs 230/232 and sensor SOF/EOF VD IRQs
-  192/193 default ON (`PVC03V_VD_IRQ=0`, `PVC03V_SENSOR_VD_IRQ=0` disable).
+  wired to GIC INTID 36..61. AVIO VD IRQs 196/230/231/232/233 and sensor
+  SOF/EOF VD IRQs 192/193 default ON (`PVC03V_VD_IRQ=0`,
+  `PVC03V_SENSOR_VD_IRQ=0` disable).
 - Sysctl window `0x7C000000..0x7C400000` (4 MiB RAM); DMP registers live at
   `0x7C168000`.
 - 7-channel private firmware UART at `0x7F040000`; 5 PL011s; GICv2 with
