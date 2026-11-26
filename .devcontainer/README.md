@@ -6,9 +6,12 @@ service-USB client, ARM payload toolchain, and the firmware-analysis tools.
 ## What is inside
 
 - `opencode` 2.4.0 (same major/version as the host, installed from npm)
-- Python `/opt/venv`: pyusb, capstone, pycryptodome, numpy, pillow, zstandard, lz4
+- Python `/opt/venv`: pyusb, capstone, pycryptodome, numpy, pillow, zstandard, lz4,
+  pyelftools, unicorn 2.1.4
+- QEMU 8.2.2 build deps: ninja, meson, glib, pixman, zlib, libfdt, libslirp, flex/bison
 - `arm-none-eabi-gcc` for Thumb payloads, `gdb-multiarch`, binutils/newlib
-- `squashfs-tools`, `libusb`, `usbutils`, git, zsh, tmux, ripgrep, fzf, jq
+- `squashfs-tools`, `libusb`, `usbutils`, git, zsh, tmux, ripgrep, fzf, jq,
+  OpenJDK 21 (for Ghidra headless)
 - user `ubuntu` (UID/GID 1000) with passwordless sudo
 - workspace mounted at `/work`
 
