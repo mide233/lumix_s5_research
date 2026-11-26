@@ -108,6 +108,18 @@ Already located in `program.bin` and `postboot3.bin` (VA = file_off + `0x0628000
 
 ---
 
+## Confidence Notes (read before acting on the next-step hints)
+Verified by direct run/inspection this session:
+- 567/567 blocks mapped; zero exceptions and no GDB overrides in the baseline run; UART 3,224 B at 20 s; scheduler queue = 512 entries and RTOS cores 0..2 (from the `0x6477f4c` disassembly); `0x7C160000` request/ack bit layout (from `0x644e882`/`0x644e8d6`); `w6.gdb` targets = `.init_array` runner `0x63B007C` and `0x6469CA6 -> 0x68AD8DC -> 0x786115C`.
+
+Inferences, not yet verified (check before you build on them):
+- That `0x653EE1C` loads `osddata`/`osdover`: it is only *a* runtime loader on the phase-3 path; what it actually reads is unconfirmed.
+- MML table at `0x079743E0`: entries are `{id, value}` pairs, e.g. `id=0xDB -> 0x000DC000`. Mapping that to `MML_MEMORY_TYPE_OSD` / PA `0x8DC00000` (value `<< 8`) is a guess based on the number pattern.
+- Tick: the INTID 36 counter at `0x08AAA5EC+8` (mod-10 counter) was sampled once per run (8, then 7 on a different run), so "incrementing" is inferred from UART growth and dispatch activity, not from two samples in one run. Recheck it with two `pmemsave` snapshots ~1 s apart.
+- `PVC03V_TICK_SGI14=1` caused a CPU2 UDEF (`pc=0x44c`, `lr=0x64ac232`). The `0x090EDFC8`-not-initialized explanation is plausible but unproven.
+- The `0x7F082000+0x18` bit 4 power/mode role is speculative.
+- Still env-gated bring-up overrides in the baseline: `TICKLE_11C`, `SKIP_MEDIA_INIT`, `SKIP_RES_SVC`, `SKIP_PARK`, `SKIP_CONSOLE`, `SKIP_SVC_WAIT` (RAM-only rewrites in `pvc03v_res_service_stub`). Each one is a known deviation from real hardware.
+
 ## Key Memory & File Map
 - `/work/qemu/pvc03v.c` — Tracked QEMU machine model (keep synced with `/work/tools_re/qemu-8.2.2/hw/arm/pvc03v.c`).
 - `/work/qemu/mk_flash_full.py` — Generates 132 MiB `/work/output/qemu/flash_full.bin` with all 567 real logical resource blocks.
