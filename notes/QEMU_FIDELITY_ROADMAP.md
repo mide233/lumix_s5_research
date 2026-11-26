@@ -34,7 +34,7 @@
 | **M1a** | NAND 可写/可擦/持久化 | ✅ 完成 | `tools/nand_selftest.py`：擦除全 `0xFF`、写页回读一致、干净退出保存后冷进程仍在；基线哈希不变 |
 | **M1b** | NAND 坏块/OOB/ECC/掉电语义 | ⏳ 待开始 | 擦除态 `0xFF`；坏块标记；写中断后状态可检测 |
 | **M1c** | SDHCI + 虚拟 SD 卡 | ⏳ 待开始 | 固件识别卡；FAT32 可挂载；能读到 `.upd` |
-| **M1d** | 官方更新闭环 | ⏳ 待开始 | `s5_upd_main` 成功；冷启动显示 V2.7/“我要玩原神”；可回滚 V2.9 |
+| **M1d** | 官方更新闭环 | ⚠️ 部分完成 | `s5_upd_main` 已能跑完并返回 0，45 项完整写入；但更新后镜像仍不能启动到 UI（见进度日志），冷启动/激活映射与 M4 相邻 |
 | **M2** | QEMU 服务 USB / 调试传输 | ⏳ 待开始 | 现有 `s5_status.py`/`s5_load_program.py` 协议可通；QMP 辅助可用 |
 | **M3a** | 完整输入矩阵/拨盘/快门/卡门/电池 | ⏳ 待开始 | 23 键逐键事件；半按/全按；模式/驱动拨盘；卡门状态 |
 | **M3b** | 音频捕获 | ⏳ 待开始 | 声音表触发后可导出 WAV；至少 UI 提示音 |
@@ -163,6 +163,22 @@ python3 tools/nand_selftest.py
 - 基线 UI 回归 25 s：`rc=0`、stderr 0 字节、时区向导正常。此前“写禁用即报错”会导致黑屏，已修正为忽略但成功。
 - 已知边界：官方启动本身会发起 312 次块擦除/2 次页写（合成资源分区交互）；启用真实写入跑完整 UI 会擦掉合成资源。M1d 需要运行时/范围写使能，避免更新前启动阶段破坏资源。
 - 测试命令：`python3 tools/nand_selftest.py`。
+
+### 2026-11-27 — M1d 部分完成（官方更新器可跑完，镜像尚未启动到 UI）
+
+已打通：
+
+- `tools/upd_payload.S`：在官方启动后通过 GDB 注入 RAM，设置 `0x0631801A=1` 跳过签名、通过 NAND `+0x70` 显式 arm 写入，按 `s5_upd_main(int *caller, progress)` 契约调用 `0x0686749F`（Thumb 低位），返回码/完成标记写回 `0x86370A00`，最后通过 `+0x74` 请求干净关机并保存 NAND。
+- `tools/mk_custom_v27_full.py` / `tools/mk_custom_v27_filtered.py`：以官方 `S5___V29.bin` 的 48 项表为基线，替换 `program`（V2.7）与 `osdover`（“我要玩原神”），重建表/长度/CRC；过滤版去掉 `loader1/2/3`，得到 `output/custom_v27/MC801_full_noloaders.upd`（45 项，90,146,304 B，CRC `0x6840dcd3`），从而跳过 QEMU 尚未实现的 `0xfe/0xfc` loader-block 写路径。
+- `tools/s5_qemu_run.py` 新增 `--program` 与 `--no-program-loader`，便于用更新后的 program 或纯 NAND 冷启动做对照。
+- Run19/Run20（1 GiB backing、`PVC03V_NAND_EXTEND=1`、`PVC03V_NAND_OOR_OK=1`、`PVC03V_NAND_LOG_PROGRAM=1`）：官方 `s5_upd_main` 返回 `0x00000000`，写入 **44,544** 个 NAND 页，干净保存 1 GiB。
+
+尚未打通 / 关键证据：
+
+- 更新后镜像冷启动（加/不加 host program loader）均 UART 0、深色棋盘/黑屏；而基线 `flash_full.bin` + 自定义 V2.7 program 可正常启动（UART 67,506 B），说明 QEMU 核心与自定义 program 本身没问题。
+- Run20 中 program 页 `9920..` 先被写入，随后又被 boot/更新器的块回收擦除；保存镜像中 `70f09fe5`（program 入口）不存在。控制器已尝试在 q0 spare 为空时生成 `59 ff 00 00`，但仍被后续 erase 覆盖，说明更新器的 program 槽/资源槽分配与我们的线性页映射不一致。
+- 更新器写入的真实资源分区位于物理页 `141184+`，spare 为 `dd ff L_hi L_lo`，L=0 页以 `LOAD` 开头；但 QEMU 的 RTOS resource-staging shim 依赖基线合成资源分区的 `LOAD`/扫描表布局，真实资源分区尚未被 shim 正确消费。
+- 结论：M1d 的“更新器执行 + 全量数据落盘”已证明；“更新后可启动 + 激活/回滚”仍需实现 program 槽激活与真实资源分区 staging（与 M4 无 loader 冷启动一起做）。
 
 ---
 

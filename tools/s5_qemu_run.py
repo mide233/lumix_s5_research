@@ -72,6 +72,11 @@ def main():
     ap.add_argument("--pmem", action="append", default=[],
                     help="saveaddr:hex,save:size:hex,out:name guest window")
     ap.add_argument("--no-screendump", action="store_true")
+    ap.add_argument("--no-program-loader", action="store_true",
+                    help="cold-boot program from NAND instead of a host loader")
+    ap.add_argument("--program", default=None,
+                    help="program image loaded at 0x86280000 (default: "
+                         "output/decrypted/program.bin)")
     args = ap.parse_args()
 
     uart = "/tmp/s5_%s.uart" % args.tag
@@ -83,11 +88,15 @@ def main():
     env.update({k: v for k, v in
                 (item.split("=", 1) for item in args.env)})
 
-    program = os.path.join(ROOT, "output/decrypted/program.bin")
+    program = args.program or os.path.join(
+        ROOT, "output/decrypted/program.bin")
+    if not os.path.isabs(program):
+        program = os.path.join(ROOT, program)
     cmd = [QEMU, "-M", "pvc03v", "-smp", "4",
-           "-kernel", os.path.join(ROOT, "output/decrypted/loader1.bin"),
-           "-device", "loader,file=%s,addr=0x86280000" % program,
-           "-display", "none",
+           "-kernel", os.path.join(ROOT, "output/decrypted/loader1.bin")]
+    if not args.no_program_loader:
+        cmd += ["-device", "loader,file=%s,addr=0x86280000" % program]
+    cmd += ["-display", "none",
            "-serial", "file:" + uart,
            "-monitor", "none",
            "-qmp", "unix:%s,server,nowait" % qmp]

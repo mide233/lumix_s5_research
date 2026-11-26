@@ -36,6 +36,7 @@
 #include "exec/address-spaces.h"
 #include "sysemu/reset.h"
 #include "sysemu/sysemu.h"
+#include "sysemu/runstate.h"
 #include "qemu/notify.h"
 #include "qemu/timer.h"
 #include "net/net.h"
@@ -76,11 +77,23 @@
  * through the controller at 0x70021000; mapped above the 32-bit ARM
  * address space at 0x100000000 so it never collides with DDR Bank 0/1
  * aliases (0x00000000..0x6FFFFFFF).
- * 65536 physical pages of 2112 bytes (132 MiB) covers all 1024 eraseblocks
- * (blocks 0..1023) of the 1 Gbit NAND part. */
+ * The captured baseline starts at page 0 and spans 65536 pages (132 MiB);
+ * the emulated part continues to the full 8192-eraseblock geometry below. */
 #define PVC03V_NAND_FLASH_BASE 0x100000000ULL
 #define PVC03V_NAND_PAGE_SIZE  2112
-#define PVC03V_NAND_FLASH_SIZE (65536ULL * PVC03V_NAND_PAGE_SIZE)
+/* Physical backing is 1 GiB (8192 eraseblocks), matching the geometry the
+ * updater's data-partition erase walks (blocks 0..8191).  The captured
+ * baseline only covers the first 132 MiB; normal runs keep nand_flash_len at
+ * the loaded length so the rest reads as erased flash.  PVC03V_NAND_EXTEND=1
+ * exposes the full backing for update experiments. */
+#define PVC03V_NAND_FLASH_SIZE (524288ULL * PVC03V_NAND_PAGE_SIZE)
+/* Debug-only write-arm mailbox at NAND MMIO +0x70.  Requires
+ * PVC03V_FLASH_ALLOW_WRITE=1 and PVC03V_FLASH_WRITE_DEFER=1. */
+#define PVC03V_NAND_ARM_MAGIC  0x50564357u /* "PVCW" */
+/* Debug-only clean-shutdown mailbox at NAND MMIO +0x74.  Test payloads use
+ * this to exit QEMU so the PVC03V_FLASH_SAVE notifier runs and persists the
+ * NAND image, exactly like a controlled camera power-off. */
+#define PVC03V_NAND_EXIT_MAGIC 0x50565854u /* "PVXT" */
 /* Boot window switch (loader1 writes 0x102, loader2 writes 0x104). */
 #define PVC03V_BOOTWIN_BASE    0x7C148000ULL
 /* loader2's DDR handshake register. */
@@ -270,11 +283,13 @@ typedef struct PVC03VState {
      * and, when PVC03V_FLASH_SAVE is set, the modified image is written on a
      * clean QEMU exit only.  The input flash image is never written in place. */
     bool nand_writable;
+    bool nand_write_deferred;
     bool nand_wr_active;
     bool nand_status_fail;
     uint32_t nand_wr_pos;
     uint8_t nand_wr_buf[PVC03V_NAND_PAGE_SIZE];
     const char *nand_save_path;
+    bool nand_saved;
     Notifier nand_save_notifier;
     uint8_t nand_regs[0x1000];
     uint16_t nand_id;       /* bring-up: fabricated chip ID (see write) */
@@ -1826,6 +1841,12 @@ static void pvc03v_nand_commit_page(PVC03VState *s)
         return;
     }
     if (base + PVC03V_NAND_PAGE_SIZE > s->nand_flash_len) {
+        if (getenv("PVC03V_NAND_OOR_OK") &&
+            strcmp(getenv("PVC03V_NAND_OOR_OK"), "0") != 0) {
+            fprintf(stderr, "pvc03v.nand: program page %u out of range "
+                    "(ignored as success)\n", page);
+            return;
+        }
         s->nand_status_fail = true;
         fprintf(stderr, "pvc03v.nand: program page %u out of range\n", page);
         return;
@@ -1840,7 +1861,21 @@ static void pvc03v_nand_commit_page(PVC03VState *s)
                      ? s->nand_wr_buf[src + i] : 0xff;
         }
     }
-    if (pvc03v_nand_trace_enabled()) {
+
+    /* The official 0x30 page-program path supplies only user data.  The
+     * controller is expected to generate the per-block magic in the spare
+     * area; without it the driver treats freshly programmed blocks as bad
+     * and reclaims them.  Baseline program pages carry 59 ff 00 00 in the
+     * first quarter's spare field, so synthesise that marker when the write
+     * stream left it erased.  Resource pages already carry dd ff L_hi L_lo
+     * and are left untouched. */
+    if (flash[base + 512] == 0xff && flash[base + 513] == 0xff) {
+        flash[base + 512] = 0x59;
+        flash[base + 513] = 0xff;
+        flash[base + 514] = 0x00;
+        flash[base + 515] = 0x00;
+    }
+    if (pvc03v_nand_trace_enabled() || getenv("PVC03V_NAND_LOG_PROGRAM")) {
         fprintf(stderr, "pvc03v.nand: PROGRAM page=%u bytes=%u\n",
                 page, s->nand_wr_pos);
     }
@@ -1864,12 +1899,28 @@ static void pvc03v_nand_erase_block(PVC03VState *s)
         return;
     }
     if (base + len > s->nand_flash_len) {
+        if (getenv("PVC03V_NAND_OOR_OK") &&
+            strcmp(getenv("PVC03V_NAND_OOR_OK"), "0") != 0) {
+            fprintf(stderr, "pvc03v.nand: erase block at page %u out of "
+                    "range (ignored as success)\n", page);
+            return;
+        }
         s->nand_status_fail = true;
         fprintf(stderr, "pvc03v.nand: erase block at page %u out of range\n",
                 page);
         return;
     }
-    memset(flash + base, 0xff, len);
+    /* Real NAND erase leaves the factory bad-block marker in the first
+     * page's spare byte 0 untouched.  Preserve it instead of clearing the
+     * whole page, so a marked block stays marked after erase. */
+    {
+        uint8_t bad = flash[base + 512];
+
+        memset(flash + base, 0xff, len);
+        if (bad != 0xff) {
+            flash[base + 512] = bad;
+        }
+    }
     if (pvc03v_nand_trace_enabled()) {
         fprintf(stderr, "pvc03v.nand: ERASE block page=%u..%u\n",
                 page, page + 63);
@@ -1889,13 +1940,17 @@ static bool pvc03v_nand_same_file(const char *a, const char *b)
     return strcmp(a, b) == 0;
 }
 
-static void pvc03v_nand_save_notify(Notifier *notifier, void *data)
+static void pvc03v_nand_save_image(PVC03VState *s)
 {
-    PVC03VState *s = container_of(notifier, PVC03VState, nand_save_notifier);
-    uint8_t *flash = memory_region_get_ram_ptr(&s->nand_flash);
+    uint8_t *flash;
     FILE *f;
-    size_t want = s->nand_flash_len;
+    size_t want;
 
+    if (!s->nand_save_path || !s->nand_save_path[0] || s->nand_saved) {
+        return;
+    }
+    flash = memory_region_get_ram_ptr(&s->nand_flash);
+    want = s->nand_flash_len;
     f = fopen(s->nand_save_path, "wb");
     if (!f) {
         error_report("pvc03v: could not open NAND save path '%s': %s",
@@ -1913,8 +1968,16 @@ static void pvc03v_nand_save_notify(Notifier *notifier, void *data)
                      s->nand_save_path, strerror(errno));
         return;
     }
+    s->nand_saved = true;
     fprintf(stderr, "pvc03v.nand: saved %zu bytes to %s\n",
             want, s->nand_save_path);
+}
+
+static void pvc03v_nand_save_notify(Notifier *notifier, void *data)
+{
+    PVC03VState *s = container_of(notifier, PVC03VState, nand_save_notifier);
+
+    pvc03v_nand_save_image(s);
 }
 
 /* Debug aid (PVC03V_NAND_TRACE=1): log every controller MMIO access with
@@ -2128,6 +2191,27 @@ static void pvc03v_nand_write(void *opaque, hwaddr offset,
      * 16-bit writes to +0x1c; the RMW helper also writes four chunks with
      * no explicit program command between them.  Accumulate until a
      * finalize/status command commits the page. */
+    if (offset == 0x70 && size == 4 && value == PVC03V_NAND_ARM_MAGIC &&
+        s->nand_write_deferred && !s->nand_writable) {
+        s->nand_writable = true;
+        s->nand_write_deferred = false;
+        fprintf(stderr, "pvc03v.nand: writes armed by guest\n");
+        return;
+    }
+
+    if (offset == 0x78 && size == 4) {
+        fprintf(stderr, "pvc03v.nand: guest result 0x%08x\n",
+                (unsigned)value);
+        return;
+    }
+
+    if (offset == 0x74 && size == 4 && value == PVC03V_NAND_EXIT_MAGIC) {
+        fprintf(stderr, "pvc03v.nand: clean shutdown requested by guest\n");
+        pvc03v_nand_save_image(s);
+        qemu_system_shutdown_request(SHUTDOWN_CAUSE_GUEST_SHUTDOWN);
+        return;
+    }
+
     if (offset == 0x1c || offset == 0x1d) {
         if (!s->nand_wr_active) {
             pvc03v_nand_wr_reset(s);
@@ -2175,6 +2259,8 @@ static void pvc03v_nand_write(void *opaque, hwaddr offset,
              * (block * 64 pages), matching 0x64052e8's shifted address.
              * Mask bits 1..8 so read triggers such as 0x3be cannot be
              * mistaken for an erase. */
+            fprintf(stderr, "pvc03v.nand: erase cmd=0x%x page=%u\n",
+                    cmd, s->nand_addr);
             pvc03v_nand_erase_block(s);
             pvc03v_nand_wr_reset(s);
         }
@@ -3957,6 +4043,8 @@ static void pvc03v_init(MachineState *machine)
                            PVC03V_NAND_FLASH_SIZE, &error_fatal);
     memory_region_add_subregion(sysmem, PVC03V_NAND_FLASH_BASE,
                                 &s->nand_flash);
+    memset(memory_region_get_ram_ptr(&s->nand_flash), 0xff,
+           PVC03V_NAND_FLASH_SIZE);
     if (getenv("PVC03V_FLASH")) {
         ssize_t n = load_image_targphys(getenv("PVC03V_FLASH"),
                                         PVC03V_NAND_FLASH_BASE,
@@ -3972,9 +4060,22 @@ static void pvc03v_init(MachineState *machine)
          * through other loader devices). */
         s->nand_flash_len = PVC03V_NAND_FLASH_SIZE;
     }
+    if (getenv("PVC03V_NAND_EXTEND") &&
+        strcmp(getenv("PVC03V_NAND_EXTEND"), "0") != 0) {
+        s->nand_flash_len = PVC03V_NAND_FLASH_SIZE;
+    }
 
-    s->nand_writable = getenv("PVC03V_FLASH_ALLOW_WRITE") != NULL &&
+    bool allow_write = getenv("PVC03V_FLASH_ALLOW_WRITE") != NULL &&
                        strcmp(getenv("PVC03V_FLASH_ALLOW_WRITE"), "0") != 0;
+
+    /* Deferred mode ignores writes until the guest arms the controller by
+     * writing PVC03V_NAND_ARM_MAGIC to +0x70.  Firmware boot performs many
+     * legitimate-looking erases while scanning the synthetic resource
+     * partition; arming only around the official updater preserves it. */
+    s->nand_write_deferred = allow_write &&
+        getenv("PVC03V_FLASH_WRITE_DEFER") != NULL &&
+        strcmp(getenv("PVC03V_FLASH_WRITE_DEFER"), "0") != 0;
+    s->nand_writable = allow_write && !s->nand_write_deferred;
     s->nand_save_path = getenv("PVC03V_FLASH_SAVE");
     if (s->nand_save_path && s->nand_save_path[0]) {
         if (pvc03v_nand_same_file(s->nand_save_path,
@@ -3983,7 +4084,7 @@ static void pvc03v_init(MachineState *machine)
                          s->nand_save_path);
             exit(1);
         }
-        if (!s->nand_writable) {
+        if (!allow_write) {
             error_report("pvc03v: PVC03V_FLASH_SAVE requires "
                          "PVC03V_FLASH_ALLOW_WRITE=1");
             exit(1);
