@@ -55,6 +55,12 @@
   - **Explicitly rejected** generic `TYPE_SYSBUS_SDHCI` (wrong register set vs real Panasonic SDHI at `0x7C300000`), fake NAND MMIO debug backdoors (`+0x70/+0x74/+0x78`), `PVC03V_NAND_OOR_OK`, hardcoded `59 ff 00 00` spare synthesis, synthetic CRC32C ECC, dead `CARD_DOOR` flag, and duplicate V2.7 packers.
   - All regressions PASS: normal UI boot (0 pixel diffs >10 outside battery icon), factory OSD self-test (`Plane A` byte-identical 2,949,120 B), `s5_svc_selftest.py` PASS, and NAND cold-boot + Live View test pattern PASS.
 
+- **QEMU vs `playground/s5-emulator` full comparison (2026-11-27)**:
+  - Audited the independent QEMU 9.2.4 `s5-rtos` machine (RTOS + Core-3 Linux, host OpenVG HLE, partial menu). Adopted only low-risk fidelity fixes: no Bank 1 low alias, real 7-channel PL022 SSP + SSP3 RTC/backup-register peer, five I2C generic-controller-error models, and SP804 one-shot LOAD rearm.
+  - Rejected its host-side OpenVG HLE, Linux-only boot path, QEMU 9.2 migration, and “stop on unmodeled hardware” behavior; our DMP rasterizer and complete official chain remain the reference.
+  - Kept `PVC03V_SSP_FWUART=1`, `PVC03V_BANK1_LOW_ALIAS=1`, and `PVC03V_I2C_NO_ERROR=1` as comparison/fallback switches. Remaining gaps: QOM/JSON state export, SDHI/virtual SD, full Core-3 Linux IPC, sensor/IPU frame injection.
+  - Regressions PASS: normal UI (pixel-identical outside battery animation), factory OSD (`Plane A` byte-identical), Luminol Control Center + `eep_ow` (second run; test is menu-timing sensitive). Details: [`notes/QEMU_COMPARISON.md`](notes/QEMU_COMPARISON.md).
+
 - **DMP offscreen texture V-flip (`fa9b5a9`)**: `dmp_sample_tex()` applies `ty = tex_h - 1 - ty` because offscreen icon surfaces are rasterized top-down in DDR, so QEMU-rendered icons/thumbnails are right-side-up.
 
 ### Working & verified
@@ -63,8 +69,10 @@
      in `output/qemu/flash_full.bin` boots cleanly to the RTOS and UI with zero faults.
    - `PVC03V_RAM_SIZE` raised from 512 MiB to the real **2 GiB** map (firmware table
      `0x06FF11B0`): Bank 0 `0x80000000..0xBFFFFFFF` (low alias `0x00000000..0x3FFFFFFF`),
-     Bank 1 `0xC0000000..0xFFFFFFFF` (alias `0x40000000..0x6FFFFFFF`); NAND backing moved
-     to `0x100000000ULL`. Eliminates the REC-mode YUV pool Data Abort at `0x06735ce2`.
+     Bank 1 `0xC0000000..0xFFFFFFFF` (no low alias; the table marks it `0x0000dead`;
+     `PVC03V_BANK1_LOW_ALIAS=1` restores the old `0x40000000..0x6FFFFFFF` mapping for
+     comparison); NAND backing moved to `0x100000000ULL`. Eliminates the REC-mode YUV
+     pool Data Abort at `0x06735ce2`.
    - **All 26 SP804 timer channels** wired to exact hardware GIC INTIDs `36..61`
      (`0x7F020000 + (ch/2)*0x1000 + (ch%2)*0x20`, table `0x06FF2A50` / IRQ map `0x06FF1240`)
      via 26 `TYPE_SP804` instances + 0x20 aliases. Sensor power-on sequencer (`ch=6`,

@@ -31,6 +31,9 @@
 #include "hw/arm/boot.h"
 #include "target/arm/cpu.h"
 #include "hw/intc/arm_gic.h"
+#include "hw/ssi/pl022.h"
+#include "hw/ssi/ssi.h"
+#include "qemu/log.h"
 #include "hw/loader.h"
 #include "hw/misc/unimp.h"
 #include "hw/irq.h"
@@ -125,6 +128,10 @@
 #define PVC03V_IRQ_UART3       263
 #define PVC03V_IRQ_UART4       264
 #define PVC03V_IRQ_KEY         100
+#define PVC03V_I2C_BASE        0x7F058000ULL
+#define PVC03V_I2C_STRIDE      0x100ULL
+#define PVC03V_I2C_COUNT       5
+#define PVC03V_IRQ_I2C         282
 
 /* Enough lines for UART4 (264) plus the internal 32. */
 #define PVC03V_GIC_NUM_IRQ     544
@@ -217,6 +224,164 @@ typedef struct PVC03VBtnGpioCtx {
     bool last_pressed;   /* bring-up: edge logging for PVC03V_KEY_TRACE */
 } PVC03VBtnGpioCtx;
 
+/*
+ * Five observed I2C controller windows at 0x7F058000 + index * 0x100.
+ *
+ * The original ISR family at 0x064f... tests status bit 3 and signals its
+ * error event; changing only status bit 0 does not enter that path.  The
+ * model therefore exposes an explicit generic-controller-error profile:
+ * a START write sets error bit 3 and controller pending bit 4, and the
+ * original worker handles the retry/cleanup.  This is not an ACK, a peer
+ * reply, or a NACK claim; the physical cause is not identified.
+ * PVC03V_I2C_NO_ERROR=1 leaves transactions without modeled completion.
+ */
+typedef struct PVC03VI2cCtx {
+    void *s;
+    int index;
+    qemu_irq irq;
+    uint32_t regs[5];
+    uint64_t reads;
+    uint64_t writes;
+    uint64_t starts;
+    uint64_t errors;
+    uint64_t irq_assertions;
+    uint64_t irq_clears;
+    bool irq_level;
+} PVC03VI2cCtx;
+
+/*
+ * SSP peers used by the real PL022 model (PVC03V_SSP_PL022=1).
+ *
+ * Channel 3 carries the three-byte RTC/backup-register protocol reconstructed
+ * from the V2.9 firmware: two big-endian command bytes (register address plus
+ * a read bit in bit 0), then one data byte.  The first two response bytes are
+ * 0xff.  Cold-reset register contents are an explicit experimental assumption,
+ * not an identified physical chip.  The other channels stay on an open bus
+ * (MISO low), matching the previous zero-ACK behaviour.
+ */
+#define TYPE_PVC03V_RTC_PEER "pvc03v-rtc-peer"
+OBJECT_DECLARE_SIMPLE_TYPE(PVC03VRtcPeer, PVC03V_RTC_PEER)
+
+struct PVC03VRtcPeer {
+    SSIPeripheral parent_obj;
+    uint8_t registers[0x8000];
+    bool defined[0x8000];
+    uint16_t command;
+    unsigned position;
+    uint64_t reads;
+    uint64_t writes;
+    uint64_t unknown_reads;
+    uint64_t malformed_frames;
+};
+
+static void pvc03v_rtc_reset(DeviceState *dev)
+{
+    PVC03VRtcPeer *s = PVC03V_RTC_PEER(dev);
+    unsigned reg;
+
+    memset(s->registers, 0, sizeof(s->registers));
+    memset(s->defined, 0, sizeof(s->defined));
+    for (reg = 0x0402; reg <= 0x0410; reg += 2) {
+        s->defined[reg >> 1] = true;
+    }
+    for (reg = 0x0420; reg <= 0x043e; reg += 2) {
+        s->defined[reg >> 1] = true;
+    }
+    s->defined[0x0440 >> 1] = true;
+    s->registers[0x040e >> 1] = 1;
+    s->command = 0;
+    s->position = 0;
+    s->reads = 0;
+    s->writes = 0;
+    s->unknown_reads = 0;
+    s->malformed_frames = 0;
+    SSI_PERIPHERAL(s)->cs = false;
+}
+
+static int pvc03v_rtc_set_cs(SSIPeripheral *dev, bool selected)
+{
+    PVC03VRtcPeer *s = PVC03V_RTC_PEER(dev);
+
+    if (!selected && s->position && s->position != 3) {
+        s->malformed_frames++;
+    }
+    s->command = 0;
+    s->position = 0;
+    return 0;
+}
+
+static uint32_t pvc03v_rtc_transfer(SSIPeripheral *dev, uint32_t value)
+{
+    PVC03VRtcPeer *s = PVC03V_RTC_PEER(dev);
+    unsigned reg, index;
+    uint8_t result = 0xff;
+
+    switch (s->position++) {
+    case 0:
+        s->command = (value & 0xff) << 8;
+        return 0xff;
+    case 1:
+        s->command |= value & 0xff;
+        return 0xff;
+    case 2:
+        reg = s->command & ~1;
+        index = reg >> 1;
+        if (s->command & 1) {
+            s->reads++;
+            if (!s->defined[index]) {
+                s->unknown_reads++;
+            }
+            result = s->registers[index];
+        } else {
+            s->writes++;
+            s->registers[index] = value & 0xff;
+            s->defined[index] = true;
+        }
+        if (getenv("PVC03V_RTC_TRACE")) {
+            fprintf(stderr,
+                    "pvc03v.rtc: %s reg=0x%04x tx=0x%02x rx=0x%02x\n",
+                    (s->command & 1) ? "read" : "write", reg,
+                    (unsigned)(value & 0xff), result);
+        }
+        return result;
+    default:
+        s->malformed_frames++;
+        return 0xff;
+    }
+}
+
+static void pvc03v_rtc_realize(SSIPeripheral *dev, Error **errp)
+{
+    pvc03v_rtc_reset(DEVICE(dev));
+}
+
+static void pvc03v_rtc_class_init(ObjectClass *klass, void *data)
+{
+    SSIPeripheralClass *sc = SSI_PERIPHERAL_CLASS(klass);
+    DeviceClass *dc = DEVICE_CLASS(klass);
+
+    sc->realize = pvc03v_rtc_realize;
+    sc->transfer = pvc03v_rtc_transfer;
+    sc->set_cs = pvc03v_rtc_set_cs;
+    sc->cs_polarity = SSI_CS_HIGH;
+    dc->reset = pvc03v_rtc_reset;
+    dc->desc = "PVC03V experimental three-byte RTC/backup peer";
+}
+
+static const TypeInfo pvc03v_rtc_type = {
+    .name = TYPE_PVC03V_RTC_PEER,
+    .parent = TYPE_SSI_PERIPHERAL,
+    .instance_size = sizeof(PVC03VRtcPeer),
+    .class_init = pvc03v_rtc_class_init,
+};
+
+static void pvc03v_ssp_register_types(void)
+{
+    type_register_static(&pvc03v_rtc_type);
+}
+
+type_init(pvc03v_ssp_register_types)
+
 #define PVC03V_BTN_GPIO_COUNT 10
 
 typedef struct PVC03VState {
@@ -266,6 +431,8 @@ typedef struct PVC03VState {
     /* Hardware ADC blocks (0x7F030000/1000/2000) & active-low GPIO pads. */
     MemoryRegion adc_mr[3];
     PVC03VAdcCtx adc_ctx[3];
+    MemoryRegion i2c_mr[PVC03V_I2C_COUNT];
+    PVC03VI2cCtx i2c_ctx[PVC03V_I2C_COUNT];
     MemoryRegion btn_gpio_mr[PVC03V_BTN_GPIO_COUNT];
     PVC03VBtnGpioCtx btn_gpio_ctx[PVC03V_BTN_GPIO_COUNT];
     /* AVIO display timing generator VD pulses (GIC INTIDs 196, 230, 231, 232,
@@ -343,6 +510,10 @@ typedef struct PVC03VState {
     uint32_t ddr_phy_regs[PVC03V_DDR_PHY_SIZE / 4];
     MemoryRegion tick;
     MemoryRegion fwuart;
+    DeviceState *pl022[PVC03V_FWUART_COUNT];
+    DeviceState *rtc_peer;
+    MemoryRegion spi_cs_bridge;
+    uint32_t spi_cs_value;
     uint32_t fwuart_regs[PVC03V_FWUART_COUNT][0x20];
     uint8_t fwuart_rx[PVC03V_FWUART_COUNT][64];
     uint8_t fwuart_rx_head[PVC03V_FWUART_COUNT];
@@ -1786,6 +1957,49 @@ static const MemoryRegionOps pvc03v_fwuart_ops = {
 };
 
 /*
+ * SPI3 chip-select bridge at 0x7f081c0c.  The original RTC driver writes
+ * 0x10000001 to select the register peer and 0x10000000 to deselect it.
+ * The encoded value is not a plain GPIO bitmask; only these two observed
+ * values are decoded.  Unknown writes are logged and leave the bus alone.
+ */
+static uint64_t pvc03v_spi_cs_read(void *opaque, hwaddr offset, unsigned size)
+{
+    PVC03VState *s = opaque;
+
+    return s->spi_cs_value;
+}
+
+static void pvc03v_spi_cs_write(void *opaque, hwaddr offset,
+                                uint64_t value, unsigned size)
+{
+    PVC03VState *s = opaque;
+
+    if (value == 0x10000001u || value == 0x10000000u) {
+        s->spi_cs_value = value;
+        if (s->rtc_peer) {
+            qemu_set_irq(qdev_get_gpio_in_named(s->rtc_peer,
+                                                SSI_GPIO_CS, 0),
+                         value & 1u);
+        }
+        if (getenv("PVC03V_RTC_TRACE")) {
+            fprintf(stderr, "pvc03v.rtc: cs selected=%u encoded=0x%08x\n",
+                    (unsigned)(value & 1u), (unsigned)value);
+        }
+    } else if (getenv("PVC03V_RTC_TRACE")) {
+        fprintf(stderr,
+                "pvc03v.rtc: unsupported cs-write=0x%08" PRIx64 "\n",
+                value);
+    }
+}
+
+static const MemoryRegionOps pvc03v_spi_cs_ops = {
+    .read = pvc03v_spi_cs_read,
+    .write = pvc03v_spi_cs_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+/*
  * Minimal NAND flash controller model for the firmware boot path.
  *
  * The loader/program poll +0x04 for command completion, +0x06 for ready,
@@ -2570,6 +2784,99 @@ static void pvc03v_adc_write(void *opaque, hwaddr offset,
 static const MemoryRegionOps pvc03v_adc_ops = {
     .read = pvc03v_adc_read,
     .write = pvc03v_adc_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+static void pvc03v_i2c_update(PVC03VI2cCtx *bus)
+{
+    bool level = (bus->regs[0] & 0x30u) == 0x30u;
+
+    if (level != bus->irq_level) {
+        if (level) {
+            bus->irq_assertions++;
+        } else {
+            bus->irq_clears++;
+        }
+        bus->irq_level = level;
+    }
+    qemu_set_irq(bus->irq, level);
+}
+
+static uint64_t pvc03v_i2c_read(void *opaque, hwaddr offset, unsigned size)
+{
+    PVC03VI2cCtx *bus = opaque;
+    uint32_t v = 0;
+
+    bus->reads++;
+    if ((offset & 3u) == 0u && offset <= 0x10u) {
+        v = bus->regs[offset >> 2];
+    } else {
+        static bool warned[PVC03V_I2C_COUNT];
+        if (!warned[bus->index]) {
+            warned[bus->index] = true;
+            fprintf(stderr, "pvc03v.i2c[%d]: unsupported read offset=0x%03"
+                    HWADDR_PRIx "\n", bus->index, offset);
+        }
+    }
+    if (getenv("PVC03V_I2C_TRACE")) {
+        fprintf(stderr, "pvc03v.i2c[%d] read  +0x%03" HWADDR_PRIx
+                " = 0x%08x\n", bus->index, offset, v);
+    }
+    return v;
+}
+
+static void pvc03v_i2c_write(void *opaque, hwaddr offset,
+                             uint64_t value, unsigned size)
+{
+    PVC03VI2cCtx *bus = opaque;
+
+    bus->writes++;
+    if ((offset & 3u) != 0u || offset > 0x10u) {
+        fprintf(stderr, "pvc03v.i2c[%d]: unsupported write offset=0x%03"
+                HWADDR_PRIx " value=0x%08x\n", bus->index, offset,
+                (unsigned)value);
+        return;
+    }
+    if (offset == 0) {
+        /* Hardware owns pending; firmware clears it by writing bit 4 low.
+         * Keep the other observed control bits, including bit 8. */
+        uint32_t pending = bus->regs[0] & (uint32_t)value & 0x10u;
+        bus->regs[0] = ((uint32_t)value & ~0x10u) | pending;
+    } else {
+        bus->regs[offset >> 2] = (uint32_t)value;
+    }
+    if (offset == 4 && (((value & 0xf0u) == 0xf0u) ||
+                        ((value & 0xf0u) == 0xb0u))) {
+        bus->starts++;
+        if (getenv("PVC03V_I2C_NO_ERROR") == NULL ||
+            strcmp(getenv("PVC03V_I2C_NO_ERROR"), "0") == 0) {
+            bus->regs[1] |= 0x08u;
+            bus->regs[0] |= 0x10u;
+            bus->errors++;
+        }
+        if (getenv("PVC03V_I2C_TRACE") && bus->starts <= 64) {
+            fprintf(stderr,
+                    "pvc03v.i2c[%d]: START data=0x%08x status=0x%08x "
+                    "control=0x%08x profile=%s\n", bus->index, bus->regs[3],
+                    bus->regs[1], bus->regs[0],
+                    (getenv("PVC03V_I2C_NO_ERROR") &&
+                     strcmp(getenv("PVC03V_I2C_NO_ERROR"), "0") != 0) ?
+                    "no-completion" : "generic-controller-error");
+        }
+    }
+    if (getenv("PVC03V_I2C_TRACE")) {
+        fprintf(stderr, "pvc03v.i2c[%d] write +0x%03" HWADDR_PRIx
+                " <- 0x%08x (ctrl=0x%08x status=0x%08x)\n",
+                bus->index, offset, (unsigned)value, bus->regs[0],
+                bus->regs[1]);
+    }
+    pvc03v_i2c_update(bus);
+}
+
+static const MemoryRegionOps pvc03v_i2c_ops = {
+    .read = pvc03v_i2c_read,
+    .write = pvc03v_i2c_write,
     .endianness = DEVICE_NATIVE_ENDIAN,
     .valid = { .min_access_size = 1, .max_access_size = 4 },
 };
@@ -4495,16 +4802,27 @@ static void pvc03v_init(MachineState *machine)
 
     /* The SoC exposes 2 GiB of DDR (firmware map table 0x06FF11B0):
      *   Bank 0 (1 GiB): uncached 0x80000000..0xBFFFFFFF, cached 0x00000000..0x3FFFFFFF
-     *   Bank 1 (1 GiB): uncached 0xC0000000..0xFFFFFFFF, phys   0x40000000..0x6FFFFFFF
-     * Add the low aliases first and let low_ram shadow the boot SRAM
-     * window at 0x0..0xFFFFF below. */
+     *   Bank 1 (1 GiB): uncached 0xC0000000..0xFFFFFFFF, physical 0x40000000..0x7FFFFFFF
+     *
+     * The second row's low/cached field is 0x0000dead: 0x40000000..0x7FFFFFFF
+     * is not a DRAM alias on the real SoC.  The original loader page table
+     * identity-maps that range, but the memory decoder does not populate it;
+     * the firmware's conversion table 0x06FF11B0 only maps Bank 1 at
+     * 0xC0000000.  Keep this range free of RAM so an errant access faults
+     * instead of silently folding onto Bank 1.  PVC03V_BANK1_LOW_ALIAS=1
+     * restores the old bring-up alias for comparison only. */
     memory_region_init_alias(&s->low_alias, NULL, "pvc03v.low_alias",
                              machine->ram, 0, 0x40000000);
     memory_region_add_subregion(sysmem, 0, &s->low_alias);
 
-    memory_region_init_alias(&s->bank1_low_alias, NULL, "pvc03v.bank1_low",
-                             machine->ram, 0x40000000, 0x30000000);
-    memory_region_add_subregion(sysmem, 0x40000000, &s->bank1_low_alias);
+    if (getenv("PVC03V_BANK1_LOW_ALIAS") != NULL &&
+        strcmp(getenv("PVC03V_BANK1_LOW_ALIAS"), "0") != 0) {
+        memory_region_init_alias(&s->bank1_low_alias, NULL,
+                                 "pvc03v.bank1_low", machine->ram,
+                                 0x40000000, 0x30000000);
+        memory_region_add_subregion(sysmem, 0x40000000,
+                                    &s->bank1_low_alias);
+    }
 
     memory_region_init_ram(&s->low_ram, NULL, "pvc03v.lowram",
                            PVC03V_LOW_RAM_SIZE, &error_fatal);
@@ -4739,10 +5057,50 @@ static void pvc03v_init(MachineState *machine)
                           "pvc03v.tick", 0x1000);
     memory_region_add_subregion(sysmem, PVC03V_TICK_BASE, &s->tick);
 
-    memory_region_init_io(&s->fwuart, NULL, &pvc03v_fwuart_ops, s,
-                          "pvc03v.fwuart",
-                          PVC03V_FWUART_COUNT * PVC03V_FWUART_STRIDE);
-    memory_region_add_subregion(sysmem, PVC03V_FWUART_BASE, &s->fwuart);
+    {
+        const char *ssp_fwuart = getenv("PVC03V_SSP_FWUART");
+        const char *ssp_pl022 = getenv("PVC03V_SSP_PL022");
+        bool use_fwuart =
+            (ssp_fwuart && strcmp(ssp_fwuart, "0") != 0) ||
+            (ssp_pl022 && strcmp(ssp_pl022, "0") == 0);
+
+        if (!use_fwuart) {
+            /* Seven PL022-compatible SSP channels.  The original loader's
+             * putc/getc engine uses the PL022 register layout (CR1/DR/SR);
+             * use the real controller model instead of the bring-up
+             * byte-latch.  Channel 3 gets the reconstructed
+             * RTC/backup-register peer; the other channels remain on an
+             * open bus. */
+            for (i = 0; i < PVC03V_FWUART_COUNT; i++) {
+                DeviceState *dev = qdev_new(TYPE_PL022);
+                DeviceState *peer;
+
+                s->pl022[i] = dev;
+                sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+                sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0,
+                                PVC03V_FWUART_BASE +
+                                i * PVC03V_FWUART_STRIDE);
+                if (i == 3) {
+                    peer = qdev_new(TYPE_PVC03V_RTC_PEER);
+                    ssi_realize_and_unref(peer, PL022(dev)->ssi,
+                                          &error_fatal);
+                    s->rtc_peer = peer;
+                }
+            }
+            memory_region_init_io(&s->spi_cs_bridge, NULL,
+                                  &pvc03v_spi_cs_ops, s,
+                                  "pvc03v.spi_cs", 4);
+            memory_region_add_subregion_overlap(sysmem, 0x7F081C0CULL,
+                                                &s->spi_cs_bridge, 2);
+        } else {
+            memory_region_init_io(&s->fwuart, NULL, &pvc03v_fwuart_ops, s,
+                                  "pvc03v.fwuart",
+                                  PVC03V_FWUART_COUNT *
+                                  PVC03V_FWUART_STRIDE);
+            memory_region_add_subregion(sysmem, PVC03V_FWUART_BASE,
+                                        &s->fwuart);
+        }
+    }
 
     /* ---- GIC -------------------------------------------------------- */
     s->gic = qdev_new(TYPE_ARM_GIC);
@@ -5013,6 +5371,15 @@ static void pvc03v_init(MachineState *machine)
 
         qdev_prop_set_uint32(dev, "freq0", 1000000);
         qdev_prop_set_uint32(dev, "freq1", 1000000);
+        /* Original startup code rearms one-shot stages with a LOAD-only
+         * write; enable the documented SP804 retrigger.  PVC03V_SP804_27MHZ=1
+         * selects the original 27 MHz timer input for A/B comparison. */
+        qdev_prop_set_bit(dev, "load-rearms-oneshot", true);
+        if (getenv("PVC03V_SP804_27MHZ") != NULL &&
+            strcmp(getenv("PVC03V_SP804_27MHZ"), "0") != 0) {
+            qdev_prop_set_uint32(dev, "freq0", 27000000);
+            qdev_prop_set_uint32(dev, "freq1", 27000000);
+        }
         sysbus_realize_and_unref(sbd, &error_fatal);
         snprintf(name, sizeof(name), "pvc03v.sp804[%d]", i);
         memory_region_init_alias(&s->sp804_win[i], NULL, name,
@@ -5055,6 +5422,24 @@ static void pvc03v_init(MachineState *machine)
     serial_mm_init(sysmem, PVC03V_UART_BASE + 4 * PVC03V_UART_STRIDE, 2,
                    qdev_get_gpio_in(s->gic, PVC03V_IRQ_UART4),
                    115200, serial_hd(4), DEVICE_NATIVE_ENDIAN);
+
+    /* ---- I2C controller error profile (0x7F058000, 5 buses) -------- */
+    for (i = 0; i < PVC03V_I2C_COUNT; i++) {
+        PVC03VI2cCtx *bus = &s->i2c_ctx[i];
+        char name[32];
+
+        bus->s = s;
+        bus->index = i;
+        bus->irq = qdev_get_gpio_in(s->gic,
+                                    PVC03V_IRQ_I2C + i - 32);
+        snprintf(name, sizeof(name), "pvc03v.i2c[%d]", i);
+        memory_region_init_io(&s->i2c_mr[i], NULL, &pvc03v_i2c_ops, bus,
+                              name, PVC03V_I2C_STRIDE);
+        memory_region_add_subregion_overlap(sysmem,
+                                            PVC03V_I2C_BASE +
+                                            i * PVC03V_I2C_STRIDE,
+                                            &s->i2c_mr[i], 2);
+    }
 
     /* ---- NAND controller ------------------------------------------- */
     /* Placeholder until the loader1 NAND protocol is modeled.  The range

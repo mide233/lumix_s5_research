@@ -22,6 +22,7 @@
 - **分支决策（2026-11-27）**：官方风格原生菜单实验 `feat/native-menu-tab` 已放弃；仅保留 QEMU 离屏纹理 V-flip（`fa9b5a9`）与主基线文档修正（`82635f7`）。实验 PoC、计划与 `mod_luminol_native_menu.c` 已移出主线，当前主线为 `main` 的自定义控制中心。
 - **🎉 真机官方菜单自刷 + 四通道防砖救砖全闭环（2026-11-27）**：已在真实 LUMIX DC-S5 上完成 4 字节方案 B 验签补丁（`program.bin @ 0x6470A4` / `VA 0x068C70A4`）实装，并**零 USB 经原厂菜单（`版本显示 → 固件更新`）成功刷入自打包 `output/custom_v28/S5___V28.bin`（`Ver.2.8` + `原神启动`）**；同时在 QEMU 变砖场景与真实 S5 上双双实测跑通**通道 4 早启动应急 SD 盲刷救砖**（左肩「自拍计时」+ `AF-ON + PLAY` + SD `MC801.upd`，黑屏蓝灯慢闪约 30 秒自动重启，`min_ver=0` 无视版本号），并破案了左肩「连拍 II」对应的 **L 卡口镜头强制救砖模式**（`0x08AA96F4=1`）。完整防砖与救砖手册见 [`notes/RECOVERY_AND_SAFETY.md`](RECOVERY_AND_SAFETY.md)。
 - **QEMU `pvc03v` 全链交互达标（2026-11-27）**：官方 `loader1 → loader2 → image3 → program` 与 567 个真实资源块零异常运行；DMP SMAPH-H OpenVG GPU（含 `0x31` 三次贝塞尔、硬件裁剪/混合、`irq surf` 清屏）+ 主电池 ADC ch 11 (`0x380`) + 完整硬件按键矩阵全部打通，并已用于定制固件开机 UI 与密码学三用例刷前离线验收。
+- **QEMU 外设保真度提升（2026-11-27）**：与 `playground/s5-emulator` 全量比对后，修复 Bank 1 低地址别名、以真实 PL022 + SSP3 RTC peer 替换简化 `fwuart`、增加 5 路 I2C generic-controller-error 模型，并为 26 路 SP804 启用 one-shot LOAD 重装；正常 UI、工厂 OSD 与 Luminol 回归全部通过。详见 [`notes/QEMU_COMPARISON.md`](QEMU_COMPARISON.md)。
 - **固件解密与逆向主干收官**：V2.90 5 轮 AES-128-CBC 密钥已恢复（槽 `0x88AB4E88`），全 48 分区明文已落地 `output/decrypted/`（47/47 SHA 复验），14 模块重建源码树已入库 `src/`；同时证实原厂 V2.90 无零改机原生 SD 二进制加载器，后续自定义功能开发可直接基于**方案 B 最小安全 UPD + QEMU 离线验收**闭环推进。
 
 ---
@@ -37,7 +38,8 @@
 | `tools/README.md` | `tools/` 脚本用途与风险分级（QEMU / 离线 / 只读 USB / 易失 RAM） |
 | `src/README.md` | 14 模块固件重建源码树导航（`boot`/`updater`/`sound`/`storage`/`koutei`/`input`/`psm`/`upnp`/`transfer`/`sysutil`/`platform`/`coproc`/`system`/`map`） |
 | `luminol/README.md` | **Luminol 常驻 SD 自定义二进制加载器与 SDK**（1,382 B 绿区 Stub、Phase 4 控制中心与 QEMU 门禁指南） |
-| `notes/QEMU.md` | QEMU `pvc03v` 完整技术参考（2 GiB 内存图、26 SP804、VD IRQ、DMP GPU、按键矩阵、回归与调试） |
+| `notes/QEMU.md` | QEMU `pvc03v` 完整技术参考（2 GiB 内存图、26 SP804、PL022/SSP3 RTC、I2C、VD IRQ、DMP GPU、按键矩阵、回归与调试） |
+| `notes/QEMU_COMPARISON.md` | **`playground/s5-emulator` 全量对比与取舍记录**（问题清单、已采纳修复、明确拒绝的 HLE/Linux 路径、剩余差距与回归结果） |
 | `notes/CUSTOM_FW_AND_SD_EXPLORATION.md` | **定制固件（`Ver.2.7`→方案 B→官方菜单直刷 `Ver.2.8`）与零注入 SD 侧载完整实录**（含 QEMU 实拍、48 分区审计、真机全流程验收） |
 | `notes/SD_MODLOADER_PLAN.md` | **Luminol 常驻 SD 自定义二进制加载器（`LUMINOL.BIN` / `LMNL`）架构设计与实施计划**（Phase 0 实证地址总账、绿区挂载 Hook、VFS API、4 核清缓存与 `Q.MENU` 安全跳过键） |
 | `notes/RECOVERY_AND_SAFETY.md` | **刷机失败/坏固件回滚与防砖安全手册**（boot 链零恢复实证、四级故障边界、四条恢复通道、五条防砖铁律） |

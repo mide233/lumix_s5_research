@@ -12,7 +12,7 @@ real button events into the firmware's own key pipeline.
 | Path | Purpose |
 |---|---|
 | `pvc03v.c` | machine model (copy into `hw/arm/`; must stay identical to `tools_re/qemu-8.2.2/hw/arm/pvc03v.c`) |
-| `patches/` | meson/Kconfig registration + SP804 virtual-counter patch |
+| `patches/` | meson/Kconfig registration + SP804 virtual-counter / LOAD-rearm patch |
 | `build_qemu.sh` | install the model into a QEMU 8.2.2 tree and build |
 | `mk_flash.py` | plain NAND image from the 2 MiB dump + `program.bin` |
 | `mk_flash_full.py` | full-chain NAND image from the real resource partition |
@@ -123,25 +123,40 @@ the Live Shooting HUD; `enter` opens the Main Menu (navigable with `up`/`down`/
   channel 1 (`0x7C140600`) transparently and exports 44.1 kHz mono s16le WAV.
 - **Live View test pattern**: `PVC03V_LIVEVIEW_TEST_PATTERN=1` fills transparent
   (alpha=0) Live View HUD backgrounds with SMPTE bars + grayscale ramp.
+- **I2C / SSP fidelity**: the five I2C controllers default to the observed
+  generic-controller-error path (`PVC03V_I2C_NO_ERROR=1` changes it), and the
+  seven SSP channels use real PL022 controllers with an SSP3 RTC peer
+  (`PVC03V_RTC_TRACE=1` traces the three-byte frames). Set
+  `PVC03V_SSP_FWUART=1` to return to the legacy byte-latch UART model.
 
 ## Memory / devices
 
 - **2 GiB DDR** matching firmware table `0x06FF11B0`: Bank 0
   `0x80000000..0xBFFFFFFF` (low alias `0x00000000..0x3FFFFFFF`), Bank 1
-  `0xC0000000..0xFFFFFFFF` (alias `0x40000000..0x6FFFFFFF`); NAND backing at
-  `0x100000000`.
+  `0xC0000000..0xFFFFFFFF` (no low alias: the table marks it `0x0000dead`);
+  `PVC03V_BANK1_LOW_ALIAS=1` restores the old `0x40000000..0x6FFFFFFF`
+  mapping for comparison. NAND backing at `0x100000000`.
 - Low 1 MiB SRAM at `0`; 4 MiB SRAM at `0x70000000` for loader trampolines,
   mailboxes and the RTOS ring.
 - NAND controller at `0x70021000`, 2112-byte pages (`512+22 / 512+14 ×3`),
   double-buffered block FIFO; pages come from `flash_full.bin`.
 - **26 SP804 timer channels** at `0x7F020000 + (ch/2)*0x1000 + (ch%2)*0x20`,
-  wired to GIC INTID 36..61. AVIO VD IRQs 196/230/231/232/233 and sensor
-  SOF/EOF VD IRQs 192/193 default ON (`PVC03V_VD_IRQ=0`,
-  `PVC03V_SENSOR_VD_IRQ=0` disable).
+  wired to GIC INTID 36..61. The firmware rearms one-shot stages by writing
+  LOAD only, so the model enables the `load-rearms-oneshot` property on every
+  channel. Default input clock is 1 MHz; `PVC03V_SP804_27MHZ=1` selects the
+  original 27 MHz for experiments (currently trips a core-3 UDEF).
+  AVIO VD IRQs 196/230/231/232/233 and sensor SOF/EOF VD IRQs 192/193 default
+  ON (`PVC03V_VD_IRQ=0`, `PVC03V_SENSOR_VD_IRQ=0` disable).
 - Sysctl window `0x7C000000..0x7C400000` (4 MiB RAM); DMP registers live at
   `0x7C168000`.
-- 7-channel private firmware UART at `0x7F040000`; 5 PL011s; GICv2 with
-  per-core distributor aliases at `0x70009000/0x70011000/0x70019000`.
+- 7 real PL022 SSP channels at `0x7F040000`; channel 3 has the reconstructed
+  RTC/backup-register peer selected through the `0x7F081C0C` chip-select
+  bridge. `PVC03V_SSP_FWUART=1` restores the old byte-latch model.
+- 5 I2C controllers at `0x7F058000` (GIC INTID 282..286) with the original
+  generic-controller-error profile; `PVC03V_I2C_NO_ERROR=1` disables error
+  injection and `PVC03V_I2C_TRACE=1` logs accesses.
+- 5 PL011s; GICv2 with per-core distributor aliases at
+  `0x70009000/0x70011000/0x70019000`.
 
 ## Bring-up switches
 
@@ -163,6 +178,11 @@ loaded and fault in the C++ constructors.
 - Factory OSD self-test regression:
   `tools/s5_qemu_run.py --tag final --seconds 45 --env PVC03V_OSD_SELFTEST=1`
   → Plane A byte-identical to `output/qemu/osd_final_planeA.bin`.
+- Fidelity fixes adopted after comparing with
+  `playground/s5-emulator`: no Bank-1 low alias, real PL022 + SSP3 RTC peer,
+  five I2C error controllers, and SP804 one-shot LOAD rearm. Its host-side
+  OpenVG HLE and Linux-only boot path were not adopted; the in-tree DMP
+  rasterizer and complete official firmware chain remain the reference.
 
 ## Legacy direct-loader3 path
 

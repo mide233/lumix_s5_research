@@ -4,7 +4,7 @@ End-to-end firmware research, QEMU emulation, and custom firmware platform for t
 
 - **Luminol Resident SD Modloader (`Ver.2.0`, real-hardware accepted @ `main 104d994`; current `main`)**: 1,382-byte green-zone resident stub (`0x06351000`, `data=0, bss=0`, NAND-reloaded `once_flag` latch at `0x06351FF0` surviving `dram_sleep`/full power-off) hooked into normal-mode SD mount (`0x0646F8DC` / `0x0646FE98`). Automatically loads & executes `a:\LUMINOL.BIN` (fallback `b:\LUMINOL.BIN`) on boot — **zero USB, zero re-flashing**. Includes the real-hardware-accepted Phase 4 Control Center (`mod_luminol_menu.c`, 3,640 B, official `eep_ow` A/B NAND persistence). Hold **`Q.MENU`** or remove the SD card for instant stock behavior. See [`luminol/README.md`](luminol/README.md) and [`notes/SD_MODLOADER_PLAN.md`](notes/SD_MODLOADER_PLAN.md).
 - **4-Channel Anti-Brick & Official Rollback Framework**: 4-byte Plan B official-menu update unlock (`0x068C70A4`, mandatory CRC32 + SHA-256), 100% stock `S5___V29.bin` ECDSA-P256 rollback, Service Mode USB (`Single + AF-ON + PLAY`), and real-hardware verified **Channel 4 early-boot emergency SD blind-flash** (`Self-Timer + AF-ON + PLAY + MC801.upd`). See [`notes/RECOVERY_AND_SAFETY.md`](notes/RECOVERY_AND_SAFETY.md).
-- **Full-System QEMU `pvc03v` Emulator**: Boots the unmodified official chain (`loader1 -> loader2 -> image3 -> program`) + 567 NAND resource blocks, DMP SMAPH-H OpenVG GPU rendering, hardware ADC/GPIO button matrix, out-of-band service channel (`PVC03V_SVC=1`), audio DMA WAV capture, and NAND write/cold-boot support. See [`qemu/README.md`](qemu/README.md) & [`notes/QEMU.md`](notes/QEMU.md).
+- **Full-System QEMU `pvc03v` Emulator**: Boots the unmodified official chain (`loader1 -> loader2 -> image3 -> program`) + 567 NAND resource blocks, DMP SMAPH-H OpenVG GPU rendering, hardware ADC/GPIO button matrix, real PL022 SSP + SSP3 RTC peer, five I2C error controllers, out-of-band service channel (`PVC03V_SVC=1`), audio DMA WAV capture, and NAND write/cold-boot support. See [`qemu/README.md`](qemu/README.md), [`notes/QEMU.md`](notes/QEMU.md) & [`notes/QEMU_COMPARISON.md`](notes/QEMU_COMPARISON.md).
 - **Complete V2.90 Decryption & Reconstructed Reference Source**: 5-round AES-128-CBC key recovered, all 48 partitions decrypted and SHA-verified, and 14-module reference C source tree in [`src/`](src/README.md).
 
 ---
@@ -36,7 +36,7 @@ Read in this order for full context with zero guesswork:
 3. [`notes/RECOVERY_AND_SAFETY.md`](notes/RECOVERY_AND_SAFETY.md) — **Mandatory safety & recovery manual** (4-tier failure boundary, 4 recovery channels, 5 anti-brick rules).
 4. [`notes/INDEX.md`](notes/INDEX.md) — Complete document, dump, and address map.
 5. [`notes/VERIFIED_FACTS.md`](notes/VERIFIED_FACTS.md) — Hardware-verified facts ledger (authoritative on any conflict).
-6. [`notes/QEMU.md`](notes/QEMU.md) & [`src/README.md`](src/README.md) — QEMU `pvc03v` architecture and 14-module reconstructed firmware source tree.
+6. [`notes/QEMU.md`](notes/QEMU.md), [`notes/QEMU_COMPARISON.md`](notes/QEMU_COMPARISON.md) & [`src/README.md`](src/README.md) — QEMU `pvc03v` architecture, comparison decisions, and 14-module reconstructed firmware source tree.
 7. [`.devcontainer/README.md`](.devcontainer/README.md) — Reproducible Ubuntu 24.04 dev container, USB 2.0 passthrough, and `provision-re-tools.sh`.
 
 ---

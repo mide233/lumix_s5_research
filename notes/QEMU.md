@@ -17,7 +17,7 @@
 | DDR Bank 0 | `0x80000000..0xBFFFFFFF` | 1 GiB | 主 RAM（固件窗口表 `0x06FF11B0`）；`program.bin` 加载于 `0x86280000` |
 | DDR Bank 1 | `0xC0000000..0xFFFFFFFF` | 1 GiB | 高位 1 GiB DDR（满足 REC 模式 YUV 池分配，消除 `0x06735ce2` Data Abort） |
 | 低地址 DDR 别名 | `0x00000000..0x3FFFFFFF` | 1 GiB | Bank 0 别名（对应硬件 bit31 忽略；VA `0x06280000` 恒等映射落入 `0x86280000`） |
-| 高地址 DDR 别名 | `0x40000000..0x6FFFFFFF` | 768 MiB | Bank 1 别名 |
+| 高地址 DDR 别名 | `0x40000000..0x6FFFFFFF` | 768 MiB | **默认不映射**：固件表 `0x06FF11B0` 的 Bank 1 行带 `0x0000dead`，无低地址别名；`PVC03V_BANK1_LOW_ALIAS=1` 可恢复旧行为 |
 | 低 SRAM | `0x00000000` | 1 MiB | 覆盖别名最低 1 MiB；异常向量、延时指针表、loader 低拷贝 |
 | 系统 SRAM | `0x70000000` | 4 MiB | 从核邮箱 `0x70029CE0`、引导窗 `0x70028000`、RTOS 消息环 `0x70100Axx` |
 | GIC-400 (GICv2) | Dist `0x70001000` (+`i*0x8000`)；CPUIF `0x70002000` (+`i*0x8000`) | 4 核代理 | `num-irq=544`，独立每核 GICD/GICC 代理窗，支持跨核 SGI-0 重调度 |
@@ -31,8 +31,10 @@
 | 硬件 GPIO 焊盘 | `0x7F081000`（电源拨杆）+ 10 个按键焊盘 `0x7F08xxxx` | 按地址 | 电源拨杆默认 ON（低有效）；物理按键由固件轮询器 `0x06544974` 原生读取 |
 | 系统控制器 | `0x7F038000` | 4 KiB | `+0x78=0xf`、`+0x7c=3`、`+0x32c` bit9 恒 1（PLL ready）；`PVC03V_SYSCON_TRACE=1` 可跟踪 |
 | 虚拟测试按键（旧） | `0x7F03F000` | 4 KiB | 保留给 `qemu/demo/` 自检程序使用（官方固件不读此地址） |
-| 固件私有 UART ×7 | `0x7F040000 + i*0x1000` | 7 通道 | 全双工轮询串口：`+0xC` 状态 `0x0003 \| (rx?4:0)`，写 `+0x8` 输出到 `serial_hd(0)` 并压入 `0x00` ACK |
-| PL011 UART ×5 | `0x7F050000 + i*0x1000` | 5 通道 | IRQ 53/54/262/263/264 + `+0x30` 通道中止收尾 shim |
+| SSP PL022 ×7 | `0x7F040000 + i*0x1000` | 7 通道 | 默认使用真实 `TYPE_PL022`；通道 3 挂 RTC/备份寄存器 peer，其它通道为空总线（MISO=0）。旧字节锁存模型可用 `PVC03V_SSP_FWUART=1` 恢复 |
+| RTC/备份寄存器 peer | SSP3 + CS 桥 `0x7F081C0C` | 3 字节协议 | 两字节大端寄存器地址（bit0=读）+ 一字节数据；前两字节返回 `0xFF`，冷复位值按原厂调用重建，`PVC03V_RTC_TRACE=1` 可跟踪 |
+| I2C 控制器 ×5 | `0x7F058000 + i*0x100` | 5 通道 | GIC INTID `282..286`；START 置 status bit3 / control bit4，进入原厂 generic-controller-error 路径；`PVC03V_I2C_NO_ERROR=1` 关闭错误注入，`PVC03V_I2C_TRACE=1` 跟踪 |
+| PL011 UART ×5 | `0x7F050000 + i*0x1000` | 5 通道 | GIC INTID 85/86/294/295/296（SPI 输入 53/54/262/263/264）+ `+0x30` 通道中止收尾 shim |
 
 ### 1.2 CPU 与周期中断
 
@@ -42,6 +44,7 @@
   - **AVIO VD**：GIC INTID **196**（VD start `0x0648fdd8`）、**230 / 232**、**231 / 233**（VD0/VD1 end `0x0648fc8c`），`PVC03V_VD_IRQ=0` 可关闭。
   - **Sensor/IPU SOF/EOF VD**：GIC INTID **192 / 193**，`PVC03V_SENSOR_VD_IRQ=0` 可关闭。
 - **SP804 虚拟计数补丁**（`qemu/patches/0003-hw-timer-sp804-virtual-counter.patch`）：当固件只开 IE 不置 `ENABLE` 时仍递减返回虚拟微秒计数，使 `0x6745B5E` 超时循环能正常结束。
+- **SP804 单次定时器 LOAD 重触发**：新增 `load-rearms-oneshot` 属性并默认用于 26 路；原厂启动代码只写 LOAD 来重装已到期的 one-shot，QEMU 原生 ptimer 在这种写法下会停止。时钟仍为 1 MHz（`PVC03V_SP804_27MHZ=1` 可试 27 MHz；当前会在 core 3 触发 UDEF，暂不作默认）。
 
 ---
 
@@ -211,7 +214,7 @@ PVC03V_VNC=:1 ./qemu/run_full.sh /tmp/s5.uart
 | 路径 | 内容 |
 |---|---|
 | `qemu/pvc03v.c` | `pvc03v` 机器模型源码（须与 `tools_re/qemu-8.2.2/hw/arm/pvc03v.c` 相同） |
-| `qemu/patches/` | QEMU 8.2.2 meson/Kconfig 注册与 SP804 虚拟计数补丁 |
+| `qemu/patches/` | QEMU 8.2.2 meson/Kconfig 注册、SP804 虚拟计数与 LOAD 重触发补丁 |
 | `qemu/build_qemu.sh` | 安装源码、打补丁并编译 `arm-softmmu` |
 | `qemu/mk_flash_full.py` | 合成含 567 个真实资源块的 132 MiB `output/qemu/flash_full.bin` |
 | `qemu/run_full.sh` | 启动官方全链并进入交互 UI（支持 QMP/VNC） |

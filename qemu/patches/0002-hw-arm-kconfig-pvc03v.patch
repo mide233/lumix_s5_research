@@ -12,5 +12,6 @@
 +    select ARM_GIC
 +    select ARM_TIMER
 +    select PL011
++    select PL022
 +    select SERIAL
 +    select UNIMP
