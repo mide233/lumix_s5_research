@@ -1734,6 +1734,22 @@ static void pvc03v_dmp_write(void *opaque, hwaddr offset,
     val = (s->dmp_regs[idx] & ~mask) | (((uint32_t)value << shift) & mask);
     s->dmp_regs[idx] = val;
 
+    if (getenv("PVC03V_DMP_PC_TRACE") &&
+        (offset == 0x10d0 || offset == 0x10e0 || offset == 0x20f0 ||
+         offset == 0x0c18 || offset == 0x001c)) {
+        unsigned long pc = pvc03v_gicc_writer_pc();
+        unsigned long lr = current_cpu ?
+            (unsigned long)ARM_CPU(current_cpu)->env.regs[14] : 0;
+
+        fprintf(stderr, "[dmppc] pc=%08lx lr=%08lx off=%04" HWADDR_PRIx
+                " val=%08x l1=%08x/%u l2=%08x/%u\n",
+                pc, lr, offset, val,
+                s->dmp_regs[0x10d4 / 4] & 0x3fffffffu,
+                s->dmp_regs[0x10dc / 4] * 8u,
+                s->dmp_regs[0x10e4 / 4] & 0x3fffffffu,
+                s->dmp_regs[0x10ec / 4] * 8u);
+    }
+
     /* Mirror into sysctl RAM so QMP pmemsave observes live register values. */
     memcpy(memory_region_get_ram_ptr(&s->sysctl) + PVC03V_DMP_RAM_OFF + (idx * 4),
            &val, 4);

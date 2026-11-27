@@ -78,6 +78,7 @@
 | `PVC03V_SKIP_SVC_WAIT=1` | 默认 1 | 跳过 4 处 `0x810c`/`0x810e` Core-3 远端 RPC 等待 |
 | `PVC03V_LINUX_HS_STUB` | 模型内默认开 (`=0` 关) | 报告 Core-3 IPC 离线，预置 `*0x06F498F0=0x3F`，并通过 `*0x06F498B4=0x1F` 触发 `TCB#253` 原生加载 5 个 NAND 资源段（加载完毕后原生置位 `*0x06F498B8=0x7FFFFFFF` 唤醒 `TCB#284`；**切勿**直接预置 `*0x06F498B8`） |
 | `PVC03V_DMP_TRACE=1` | 默认关 | 输出 DMP 渲染作业与扫描条带日志 |
+| `PVC03V_DMP_PC_TRACE=1` | 默认关 | 在 DMP kick 寄存器（`0x10D0/0x10E0/0x20F0/0x0C18/0x001C`）写入时输出 guest `PC/LR` 与 l1/l2 命令缓冲范围，用于定位固件侧 OpenVG/字体绘制链 |
 | `PVC03V_KEY_TRACE=1` | 默认关 | 输出 QMP 按键事件与固件 GPIO 读取日志 |
 | `PVC03V_OSD_SELFTEST=1` | 默认关 | 触发 `L=4` 官方工厂 OSD 自检图案（用于回归验收） |
 | `PVC03V_POWER_OFF=1` | 默认关 | 模拟电源拨杆置 OFF |
@@ -194,7 +195,7 @@ PVC03V_VNC=:1 ./qemu/run_full.sh /tmp/s5.uart
 
 - **GDB 远程调试**：运行 `./tools/run_gdb.sh` 后，使用 `gdb-multiarch -ex 'target remote :1234'` 连接。
 - **QMP 交互**：保持单个 Unix socket 连接打开（`-qmp unix:/tmp/pvc03v.qmp,server,nowait -monitor none`），先发 `qmp_capabilities`，支持 `screendump`、`send-key`/`input-send-event`、`pmemsave`、`human-monitor-command` 与 `quit`。
-- **硬件跟踪开关**：`PVC03V_DMP_TRACE=1`（GPU 作业与条带）、`PVC03V_KEY_TRACE=1`（按键与 GPIO 读取）、`PVC03V_NAND_TRACE=1`（NAND 控制器）、`PVC03V_SYSCON_TRACE=1`（系统控制器）、`-trace enable=gic_*,file=/tmp/gic.log`（GIC 中断）。
+- **硬件跟踪开关**：`PVC03V_DMP_TRACE=1`（GPU 作业与条带）、`PVC03V_DMP_PC_TRACE=1`（DMP 提交 PC/LR 与命令缓冲）、`PVC03V_KEY_TRACE=1`（按键与 GPIO 读取）、`PVC03V_NAND_TRACE=1`（NAND 控制器）、`PVC03V_SYSCON_TRACE=1`（系统控制器）、`-trace enable=gic_*,file=/tmp/gic.log`（GIC 中断）。
 
 ---
 

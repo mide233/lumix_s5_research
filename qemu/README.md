@@ -128,6 +128,10 @@ the Live Shooting HUD; `enter` opens the Main Menu (navigable with `up`/`down`/
   seven SSP channels use real PL022 controllers with an SSP3 RTC peer
   (`PVC03V_RTC_TRACE=1` traces the three-byte frames). Set
   `PVC03V_SSP_FWUART=1` to return to the legacy byte-latch UART model.
+- **DMP submit trace**: `PVC03V_DMP_PC_TRACE=1` logs the guest PC/LR and the
+  l1/l2 command-buffer ranges whenever the DMP kick registers
+  (`0x10D0/0x10E0/0x20F0/0x0C18/0x001C`) are written. Useful for locating
+  firmware-side OpenVG/font draw paths; it does not change rendering.
 
 ## Memory / devices
 
