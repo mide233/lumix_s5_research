@@ -290,16 +290,11 @@ static uint32_t poll_buttons(void)
 }
 
 /* ---- Menu rendering ---------------------------------------------------- */
-#define MENU_ITEM_COUNT 7
+#define MENU_ITEM_COUNT 6
 
 static void render_menu(int sel, int dirty, const char *status_msg)
 {
-    uint32_t accent = S5_RGB(0x38, 0xBD, 0xF8); /* Luminol Cyan */
-    if (g_cfg.menu_theme == 1u)
-        accent = S5_RGB(0xF5, 0x9E, 0x0B);      /* Amber */
-    else if (g_cfg.menu_theme == 2u)
-        accent = S5_RGB(0x34, 0xD3, 0x99);      /* Emerald */
-
+    const uint32_t accent    = S5_RGB(0x38, 0xBD, 0xF8); /* Fixed Luminol Cyan */
     const uint32_t bg        = S5_RGB(0x0F, 0x17, 0x2A);
     const uint32_t panel     = S5_RGB(0x1E, 0x29, 0x3B);
     const uint32_t row_sel   = S5_RGB(0x28, 0x37, 0x4F);
@@ -333,14 +328,12 @@ static void render_menu(int sel, int dirty, const char *status_msg)
 
     static const char *const labels[MENU_ITEM_COUNT] = {
         "Focus Beep Mute",
-        "Menu Accent Theme",
         "Boot Diag Status",
         "Persistence Backend",
         "Demo Feature Flag",
         "Reset Defaults",
         "Save to eep_ow & Exit",
     };
-    static const char *const themes[3] = { "CYAN", "AMBER", "EMERALD" };
 
     for (int i = 0; i < MENU_ITEM_COUNT; i++) {
         uint32_t y = 132u + (uint32_t)i * 62u;
@@ -357,21 +350,18 @@ static void render_menu(int sel, int dirty, const char *status_msg)
             val = g_cfg.focus_beep_mute ? "ON" : "OFF";
             vcol = g_cfg.focus_beep_mute ? badge_on : badge_off;
         } else if (i == 1) {
-            val = themes[g_cfg.menu_theme % 3u];
-            vcol = accent;
-        } else if (i == 2) {
             val = g_cfg.boot_diag_badge ? "ON" : "OFF";
             vcol = g_cfg.boot_diag_badge ? badge_on : badge_off;
-        } else if (i == 3) {
+        } else if (i == 2) {
             val = (g_cfg.persist_mode == 0u) ? "EEP_OW A/B" : "RAM ONLY";
             vcol = (g_cfg.persist_mode == 0u) ? badge_on : S5_RGB(0xF5, 0x9E, 0x0B);
-        } else if (i == 4) {
+        } else if (i == 3) {
             val = g_cfg.demo_flag ? "ON" : "OFF";
             vcol = g_cfg.demo_flag ? badge_on : badge_off;
-        } else if (i == 5) {
+        } else if (i == 4) {
             val = "[SET]";
             vcol = S5_RGB(0xEF, 0x44, 0x44);
-        } else if (i == 6) {
+        } else if (i == 5) {
             val = "[ENTER]";
             vcol = accent;
         }
@@ -434,30 +424,25 @@ static void luminol_menu_enter(int sel_arg __attribute__((unused)),
                 dirty = 1;
                 apply_settings();
             } else if (sel == 1) {
-                int dir = (edge & BTN_LEFT) ? 2 : 1;
-                g_cfg.menu_theme = (uint8_t)((g_cfg.menu_theme + dir) % 3);
-                dirty = 1;
-                apply_settings();
-            } else if (sel == 2) {
                 g_cfg.boot_diag_badge ^= 1u;
                 dirty = 1;
                 apply_settings();
-            } else if (sel == 3) {
+            } else if (sel == 2) {
                 g_cfg.persist_mode ^= 1u;
                 dirty = 1;
                 apply_settings();
-            } else if (sel == 4) {
+            } else if (sel == 3) {
                 g_cfg.demo_flag ^= 1u;
                 dirty = 1;
                 apply_settings();
-            } else if (sel == 5 && (edge & BTN_SET)) {
+            } else if (sel == 4 && (edge & BTN_SET)) {
                 uint32_t old_saves = g_cfg.save_count;
                 cfg_set_defaults(&g_cfg);
                 g_cfg.save_count = old_saves;
                 dirty = 1;
                 apply_settings();
                 msg = "Defaults restored (press Save & Exit to commit)";
-            } else if (sel == 6 && (edge & BTN_SET)) {
+            } else if (sel == 5 && (edge & BTN_SET)) {
                 render_menu(sel, dirty, "Saving to official eep_ow A/B NAND...");
                 int rc = cfg_save_to_eep(&g_cfg, 1);
                 dirty = 0;

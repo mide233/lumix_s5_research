@@ -30,7 +30,7 @@ typedef struct {
 
     /* ---- User-configurable Luminol settings (offset >= 0x10) ---- */
     uint8_t  focus_beep_mute;  /* 0 = Stock, 1 = Mute focus/shutter beep */
-    uint8_t  menu_theme;       /* 0 = Luminol Cyan, 1 = Amber, 2 = Emerald */
+    uint8_t  menu_theme;       /* deprecated / ignored (kept for v1 LMCF layout & CRC compat) */
     uint8_t  boot_diag_badge;  /* 0 = Off, 1 = On */
     uint8_t  persist_mode;     /* 0 = Official eep_ow A/B NAND, 1 = RAM Only */
     uint8_t  demo_flag;        /* 0 = Off, 1 = On (reserved toggle for mods) */

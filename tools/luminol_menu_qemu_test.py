@@ -5,9 +5,9 @@ Verifies:
   1. LUMINOL.BIN (mod_luminol_menu) loads via luminol_run_mem -> LMOK, LMNU, hook at 0x068A35A6.
   2. Real Main Menu navigation (Setup -> Other -> 原神，启动!) triggers luminol_menu_enter().
   3. 960x640 Luminol Control Center renders cleanly (captures initial & toggled PNGs).
-  4. D-pad + SET toggles Focus Beep Mute & Menu Accent Theme, and Save to eep_ow & Exit calls
+  4. D-pad + SET toggles Focus Beep Mute, and Save to eep_ow & Exit calls
      official s5_eep_ow_commit_save() (0x068324CB) without hanging or corrupting sentinel 0xDF19.
-  5. 0x062BA000 holds valid LMCF struct with save_count==1, focus_beep_mute==1, menu_theme==1,
+  5. 0x062BA000 holds valid LMCF struct with save_count==1, focus_beep_mute==1, menu_theme==0,
      valid CRC32, sentinel 0x062BA1FE == 0xDF19, and sound table entry 0 muted (size==0).
   6. Exits cleanly back to official Setup -> Other menu.
 """
@@ -173,13 +173,9 @@ def main() -> int:
         # 3. Interact inside Luminol Control Center:
         # Row 0 (Focus Beep Mute): press SET to toggle ON
         send_key(qmp_cmd, "ret", hold_ms=300, wait_s=0.9)
-        # Row 1 (Menu Accent Theme): DOWN then RIGHT -> AMBER
-        send_key(qmp_cmd, "down", hold_ms=300, wait_s=0.9)
-        send_key(qmp_cmd, "right", hold_ms=300, wait_s=0.9)
         screendump_png(qmp_cmd, "/tmp/s5_lmn_5_toggled.png")
 
-        # Wrap UP twice (Row 1 -> Row 0 -> Row 6 "Save to eep_ow & Exit"), then press SET!
-        send_key(qmp_cmd, "up", hold_ms=300, wait_s=0.9)
+        # Wrap UP once (Row 0 -> Row 5 "Save to eep_ow & Exit"), then press SET!
         send_key(qmp_cmd, "up", hold_ms=300, wait_s=0.9)
         send_key(qmp_cmd, "ret", hold_ms=300, wait_s=3.0)
         screendump_png(qmp_cmd, "/tmp/s5_lmn_6_after_exit.png")
@@ -205,7 +201,7 @@ def main() -> int:
         assert magic == 0x46434D4C, f"Bad LMCF magic: {magic:#x} (menu may not have been entered!)"
         assert crc == calc_crc, f"CRC mismatch: {crc:#x} != {calc_crc:#x}"
         assert save_cnt >= 1, f"Expected save_count >= 1, got {save_cnt}"
-        assert mute == 1 and theme == 1, f"Expected mute=1, theme=1, got mute={mute}, theme={theme}"
+        assert mute == 1 and theme == 0, f"Expected mute=1, theme=0, got mute={mute}, theme={theme}"
         assert beep0_sz == 0, f"Expected beep0_size==0, got {beep0_sz}"
 
         print("\n=== ALL LUMINOL MENU + OFFICIAL EEP_OW PERSISTENCE CHECKS PASSED ===")

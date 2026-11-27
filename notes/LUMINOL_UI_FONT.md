@@ -1,7 +1,6 @@
 # Luminol 菜单 UI 优化与固件字体调研（2026-11-27）
 
-> 状态：**评估完成，Luminol 业务代码未改动**。  
-> 本轮只新增了 QEMU 侧 opt-in 诊断 `PVC03V_DMP_PC_TRACE=1`，用于定位原厂 DMP/字体渲染链。  
+> 状态：**Phase 1（移除自定义颜色）已完成并回归通过；Phase 2（固件字体限时 spike）推进中**。  
 > 相关代码：`luminol/mod/mod_luminol_menu.c`、`luminol/include/luminol_cfg.h`、`tools/luminol_menu_qemu_test.py`。
 
 ---
