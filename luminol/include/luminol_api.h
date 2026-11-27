@@ -14,8 +14,9 @@
 #define LUMINOL_API_VER        1u
 
 /* Allowed executable RAM windows for LUMINOL.BIN payload + BSS */
-#define LUMINOL_STUB_BASE      0x06351000u /* 56 KiB immutable 0xFF ROM cave */
-#define LUMINOL_STATE_BASE     0x06370000u /* 4 KiB boot-zeroed runtime state */
+#define LUMINOL_STUB_BASE       0x06351000u /* 56 KiB immutable 0xFF ROM cave */
+#define LUMINOL_BOOT_LATCH_BASE 0x06351FF0u /* Boot-local once_flag/mounts inside NAND-reloaded .text */
+#define LUMINOL_STATE_BASE      0x06370000u /* 4 KiB runtime ctx page (preserved by dram_sleep!) */
 #define LUMINOL_WIN0_BASE      0x06371000u /* Primary 252 KiB RWX window */
 #define LUMINOL_WIN0_END       0x063B0000u
 #define LUMINOL_WIN1_BASE      0x0F000000u /* Extended 1,984 KiB RWX window */

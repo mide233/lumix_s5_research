@@ -38,11 +38,18 @@
 typedef uint32_t (*vfs_mount_fn)(void *out, uint32_t drive, uint32_t a2, uint32_t a3);
 
 typedef struct {
-    uint32_t      once_flag;
-    uint32_t      mount_calls;
+    uint32_t once_flag;
+    uint32_t mount_calls;
+} luminol_boot_latch_t;
+
+typedef struct {
+    uint32_t      once_flag_mirror; /* Mirror for legacy diagnostic readers */
+    uint32_t      mount_calls_mirror;
     luminol_ctx_t ctx;
 } luminol_state_t;
 
+static volatile luminol_boot_latch_t *const LATCH =
+    (volatile luminol_boot_latch_t *)LUMINOL_BOOT_LATCH_BASE;
 static volatile luminol_state_t *const STATE =
     (volatile luminol_state_t *)LUMINOL_STATE_BASE;
 static volatile luminol_diag_t *const DIAG =
@@ -185,7 +192,7 @@ static void luminol_init_diag(uint32_t drive, uint16_t body_ver)
     DIAG->payload_size = 0;
     DIAG->drive        = drive;
     DIAG->body_ver     = body_ver;
-    DIAG->boot_count   = STATE->mount_calls;
+    DIAG->boot_count   = (LATCH->once_flag == 0xFFFFFFFFu) ? 0u : LATCH->mount_calls;
     for (int i = 0; i < 8; i++)
         DIAG->reserved[i] = 0;
     for (int i = 0; i < 32; i++)
@@ -312,15 +319,17 @@ uint32_t luminol_try_drive_impl(uint32_t drive)
         return 0;
     }
 
-    /* One-shot guard per boot */
-    if (STATE->once_flag == ONCE_MAGIC)
+    /* One-shot guard per program.bin load (lives in NAND-reloaded 0x06351FF0
+     * so dram_sleep BSS preservation at 0x06370000 never suppresses reload!) */
+    if (LATCH->once_flag == ONCE_MAGIC)
         return 0;
 
     uint16_t body_ver = *(volatile uint16_t *)ADDR_BODY_VER;
     luminol_init_diag(drive, body_ver);
 
     if (luminol_skip_key_held()) {
-        STATE->once_flag = ONCE_MAGIC;
+        LATCH->once_flag = ONCE_MAGIC;
+        STATE->once_flag_mirror = ONCE_MAGIC;
         DIAG->status = LUMINOL_ST_SKIP_KEY;
         return LUMINOL_ST_SKIP_KEY;
     }
@@ -339,7 +348,8 @@ uint32_t luminol_try_drive_impl(uint32_t drive)
     }
 
     /* File exists: latch once_flag so errors or re-mounts never loop */
-    STATE->once_flag = ONCE_MAGIC;
+    LATCH->once_flag = ONCE_MAGIC;
+    STATE->once_flag_mirror = ONCE_MAGIC;
 
     luminol_hdr_t hdr;
     uint32_t got = f_read(&fp, &hdr, sizeof(hdr));
@@ -398,8 +408,13 @@ uint32_t luminol_mount_hook_impl(void *out, uint32_t drive, uint32_t a2, uint32_
     vfs_mount_fn orig_mount = (vfs_mount_fn)FN_VFS_MOUNT;
     uint32_t rc = orig_mount(out, drive, a2, a3);
 
-    STATE->mount_calls++;
-    if (rc == 0u && drive <= 1u && STATE->once_flag != ONCE_MAGIC) {
+    if (LATCH->once_flag == 0xFFFFFFFFu) {
+        LATCH->once_flag   = 0u;
+        LATCH->mount_calls = 0u;
+    }
+    LATCH->mount_calls++;
+    STATE->mount_calls_mirror = LATCH->mount_calls;
+    if (rc == 0u && drive <= 1u && LATCH->once_flag != ONCE_MAGIC) {
         luminol_call_on_safe_stack(drive);
     }
     return rc;
