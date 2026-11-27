@@ -61,6 +61,13 @@
   - Kept `PVC03V_SSP_FWUART=1`, `PVC03V_BANK1_LOW_ALIAS=1`, and `PVC03V_I2C_NO_ERROR=1` as comparison/fallback switches. Remaining gaps: QOM/JSON state export, SDHI/virtual SD, full Core-3 Linux IPC, sensor/IPU frame injection.
   - Regressions PASS: normal UI (pixel-identical outside battery animation), factory OSD (`Plane A` byte-identical), Luminol Control Center + `eep_ow` (second run; test is menu-timing sensitive). Details: [`notes/QEMU_COMPARISON.md`](notes/QEMU_COMPARISON.md).
 
+- **Luminol menu UI and firmware-font investigation (2026-11-27)**:
+  - Evaluated the requested UI changes: remove the custom accent-color option and use the firmware font instead of the compiled 8×8 font.
+  - **Remove color**: feasible and elegant; fixed Luminol Cyan, remove the `Menu Accent Theme` row, `MENU_ITEM_COUNT` 7→6, keep `luminol_cfg_t.menu_theme` as a deprecated compatibility field so existing v1 `LMCF`/`eep_ow` data stays valid. Not implemented yet.
+  - **Firmware font (A)**: located the full official FDL vector → OpenVG/DMP path in postboot1: text object renderer `0x072A81B4`, glyph outline decoder `0x072A7E6A`, VG wrappers `0x072A3296/0x072A336A/0x072A33C4`, layout copy `0x072A4002` (caller `0x072A4B32`), font layout `0x072B1696`. Observed text object `ctx=0x0AC0ECAC`, `obj=0x0AC125BC` (`+0` length, `+4` UTF-16 string, `+8` metrics).
+  - A is technically feasible at the engine level but **not a clean callable API**: it needs a stable UI context, a laid-out text object with 56-byte metrics records, and the active DMP/OpenVG surface. The menu hook at `0x068A35A6` receives no context (`0x06859420` sets only `r0=0, r1=1`). Direct string-substitution experiments were inconclusive. Recommend a time-boxed A spike; fallback to C (build-time firmware-derived glyph atlas) for fixed labels. Do not implement B (in-module FDL parser/rasterizer).
+  - Added opt-in QEMU diagnostic `PVC03V_DMP_PC_TRACE=1` (logs DMP kick PC/LR and l1/l2 ranges). No Luminol business code changed. Details and handoff prompt: [`notes/LUMINOL_UI_FONT.md`](notes/LUMINOL_UI_FONT.md).
+
 - **DMP offscreen texture V-flip (`fa9b5a9`)**: `dmp_sample_tex()` applies `ty = tex_h - 1 - ty` because offscreen icon surfaces are rasterized top-down in DDR, so QEMU-rendered icons/thumbnails are right-side-up.
 
 ### Working & verified

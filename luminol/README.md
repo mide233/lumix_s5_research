@@ -57,6 +57,12 @@ python3 tools/luminol_qemu_test.py        # Phase 2：红区审计 + Cortex-A7 7
    - 复用官方 `eep_ow_a` / `eep_ow_b` 128 KiB A/B 乒乓用户设置区中完全未使用的空闲扇区 **`+0x1A000`**（RAM 镜像 `0x062BA000..0x062BA1FD`，510 字节），**严格保留扇区尾 `+0x1FE` 官方哨兵魔数 `0xDF19`**。
    - 保存时写入带 `"LMCF"` 魔数与 IEEE CRC32 的 `luminol_cfg_t`，随后直接调用官方提交函数 **`s5_eep_ow_commit_save()`（`0x068324CB`）**，通过官方互斥锁、198 扇区哨兵校验与 A/B 乒乓写入机制安全落盘至 NAND，重启与拔电池后自动恢复。
 
+## UI 优化路线（2026-11-27 评估，尚未实施）
+
+- **移除自定义颜色**：建议删除 `Menu Accent Theme` 行，固定 Luminol Cyan；`MENU_ITEM_COUNT` 7→6，保存行索引改为 5；`luminol_cfg_t.menu_theme` 保留为 deprecated 兼容字段，避免旧 `LMCF` 配置因结构体布局/CRC 变化而失效。
+- **固件字体**：已定位原厂 FDL 矢量字体 → OpenVG/DMP 渲染链（文本对象渲染 `0x072A81B4`、字形解码 `0x072A7E6A`、布局复制 `0x072A4002`），但依赖 UI context、已排版文本对象和当前 DMP surface，不是公开 API。A 方案需限时 spike；固定英文标签的稳妥替代是构建期从固件字体生成字形图集（C 方案）。不建议在模块内重写 FDL 解析/光栅器（B 方案）。
+- 完整证据、地址、风险与交接提示词见 [`notes/LUMINOL_UI_FONT.md`](../notes/LUMINOL_UI_FONT.md)。
+
 ## 真机使用说明
 
 - 相机已刷入 Luminol `Ver.2.0` 后，只需将 `output/luminol/LUMINOL.BIN` 拷贝到 SD 卡根目录，**拔电池冷启动**即可自动加载。
