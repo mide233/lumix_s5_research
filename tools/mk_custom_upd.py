@@ -29,12 +29,38 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DECRYPTED_SRC = os.path.join(ROOT, "output", "decrypted")
 
 OLD_VER = b"\x90\x02\x90\x02"
+PROG_VA_BASE = 0x06280000
 PLANB_OFF = 0x6470A4  # VA 0x068C70A4
 PLANB_ORIG = bytes.fromhex("99f86800")
 PLANB_NEW = bytes.fromhex("f8e700bf")  # b #0x068c7098; nop
 
+# Luminol resident green-zone SD modloader constants (verified prog == ram)
+LUMINOL_STUB_VA = 0x06351000
+LUMINOL_STUB_OFF = LUMINOL_STUB_VA - PROG_VA_BASE  # 0x0D1000
+LUMINOL_STUB_MAX = 0x2000
+LUMINOL_HOOKS = [
+    (0x0646F8DC, bytes.fromhex("64f16dfb"), "Luminol hook #1 (vfs_mount @ 0x0646F8DC)"),
+    (0x0646FE98, bytes.fromhex("64f18ff8"), "Luminol hook #2 (vfs_mount @ 0x0646FE98)"),
+]
+
 OSD_STR_OFF = 0x880208
 OSD_STR_ORIG = "在线使用手册\x00".encode("utf-16le")  # 14 bytes (6 chars + NUL)
+
+
+def encode_thumb2_bl(src_va: int, dst_va: int) -> bytes:
+    rel = dst_va - (src_va + 4)
+    if not (-0x1000000 <= rel < 0x1000000) or (rel & 1):
+        raise SystemExit(f"ABORT: BL target {dst_va:#x} out of Thumb-2 range from {src_va:#x}")
+    S = (rel >> 24) & 1
+    I1 = (rel >> 23) & 1
+    I2 = (rel >> 22) & 1
+    J1 = (~(I1 ^ S)) & 1
+    J2 = (~(I2 ^ S)) & 1
+    imm10 = (rel >> 12) & 0x3FF
+    imm11 = (rel >> 1) & 0x7FF
+    hw1 = 0xF000 | (S << 10) | imm10
+    hw2 = 0xD000 | (J1 << 13) | (J2 << 11) | imm11
+    return struct.pack("<HH", hw1, hw2)
 
 
 def patch_exact(buf: bytearray, off: int, expected: bytes, replacement: bytes, label: str):
@@ -113,6 +139,9 @@ def main():
                     help="UPD header version BCD (e.g. 0x0280 or 0x0299)")
     ap.add_argument("--plan-b", action="store_true",
                     help="Apply 4-byte Plan B unsigned+SHA256 verifier patch at 0x068C70A4")
+    ap.add_argument("--luminol", metavar="STUB_BIN", default=None,
+                    help="Embed Luminol green-zone SD modloader stub at 0x06351000 "
+                         "and hook normal-mode vfs_mount (0x0646F8DC / 0x0646FE98)")
     ap.add_argument("--menu-text", default=None,
                     help="Replacement Chinese text (1..6 chars) for '在线使用手册' in osdover")
     ap.add_argument("--prog-only", action="store_true",
@@ -130,6 +159,18 @@ def main():
     patch_exact(prog, 0x0981E2, OLD_VER, new_ver_bytes, "program VA 0x063181E2..E5")
     if args.plan_b:
         patch_exact(prog, PLANB_OFF, PLANB_ORIG, PLANB_NEW, "Plan B VA 0x068C70A4 (b 0x068c7098; nop)")
+    if args.luminol:
+        stub = open(args.luminol, "rb").read()
+        if not (12 <= len(stub) <= LUMINOL_STUB_MAX):
+            raise SystemExit(f"ABORT: Luminol stub size {len(stub)} outside 12..{LUMINOL_STUB_MAX}")
+        cave = bytes(prog[LUMINOL_STUB_OFF:LUMINOL_STUB_OFF + len(stub)])
+        if cave != b"\xff" * len(stub):
+            raise SystemExit(f"ABORT: ROM cave @ {LUMINOL_STUB_VA:#x} is not clean 0xFF!")
+        prog[LUMINOL_STUB_OFF:LUMINOL_STUB_OFF + len(stub)] = stub
+        print(f"  embedded Luminol stub ({len(stub)} B) @ VA {LUMINOL_STUB_VA:#x}")
+        for hook_va, orig_bytes, label in LUMINOL_HOOKS:
+            bl = encode_thumb2_bl(hook_va, LUMINOL_STUB_VA)
+            patch_exact(prog, hook_va - PROG_VA_BASE, orig_bytes, bl, label)
     if args.save_prog:
         os.makedirs(os.path.dirname(os.path.abspath(args.save_prog)), exist_ok=True)
         open(args.save_prog, "wb").write(prog)

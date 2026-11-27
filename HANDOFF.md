@@ -37,7 +37,10 @@
     3. **Drive Dial `Burst II` (`319 -> 7`) + `AF-ON + PLAY` + SD card**: **L-Mount Lens Emergency Recovery Mode** (`0x08AA96F4 = 1` → `0x068C5646` bypasses `.lin` lens vendor/model check returning `0x33` and masks dead-lens AF/OIS errors).
   - Read `notes/RECOVERY_AND_SAFETY.md` before packing or flashing any future custom firmware (never include `loader1/2/3`, `eep_*`, `dram_sleep`, `usbcharge`; keep version `< 2.90`; pass QEMU boot + updater verification first).
   - Full log: `notes/CUSTOM_FW_AND_SD_EXPLORATION.md`; reusable repacker: `tools/mk_custom_upd.py`.
-  - **Active next milestone**: Green-zone minimal resident SD Modloader (`a:\LUMIX.BIN`, `LMX1` header + CRC32 + 4-core cache flush + safe-skip key) — full architecture & Phase 0–4 roadmap documented in `notes/SD_MODLOADER_PLAN.md`.
+  - **Active milestone — Luminol (Phase 0–2 COMPLETE, Phase 3 real-hardware kit ready)**:
+    - Implemented the green-zone resident SD Modloader (`luminol/luminol_stub.c`, **1,314 B**, `data=0, bss=0` at immutable 56 KiB ROM cave `0x06351000`, hooking normal-mode `vfs_mount` at `0x0646F8DC` / `0x0646FE98`), `LMNL` 64-byte container packer (`tools/mk_luminol.py`), reference module (`luminol/mod_hello.c` -> `output/luminol/LUMINOL.BIN`), and `tools/mk_custom_upd.py --luminol` (`output/luminol/S5___V281_luminol.bin`, `N=1` `program` only, Plan B + Luminol, CRC `0x5e4b18f9`).
+    - **Phase 2 QEMU 3-gate acceptance (`tools/luminol_qemu_test.py`) 100% PASS**: red-zone untouched audit PASS; Cortex-A7 7/7 stub cases PASS (`mod_hello` `LMOK`/BSS zero/4-core cache sync, CRC wipe, bad magic, version gate, OOB addr, truncated read, `Q.MENU` safe-skip `LSKP`); normal UI boot (0 pixel diffs outside battery) PASS; factory OSD self-test (2,949,120 B byte-identical) PASS.
+    - Ready for **Phase 3** zero-flash RAM dry-run (`tools/luminol_dryrun_ctrl.py push` + `a:\LUMINOL.BIN`) followed by one-time official-menu install of `S5___V281_luminol.bin` (see `luminol/README.md` & `notes/SD_MODLOADER_PLAN.md`).
 
 - **QEMU `pvc03v` Selective Fidelity Upgrade (merged from `qemu-fidelity` — 2026-11-27)**:
   - Audited all 12 commits of `qemu-fidelity` and selectively integrated only the clean, hardware-accurate, opt-in capabilities into `qemu/pvc03v.c` (synced to `tools_re/qemu-8.2.2/hw/arm/pvc03v.c`, 0-warning build):
