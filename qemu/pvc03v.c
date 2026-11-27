@@ -989,6 +989,9 @@ static inline uint32_t dmp_sample_tex(const uint8_t *ram, uint32_t tex_off,
     if (tx >= (int)tex_w) { tx = (int)tex_w - 1; }
     if (ty < 0) { ty = 0; }
     if (ty >= (int)tex_h) { ty = (int)tex_h - 1; }
+    /* Offscreen DMP icon surfaces are also rasterized top-down into DDR
+     * (fb_y = fb_h - 1 - y), so OpenVG v=0 (bottom) lives at DDR row tex_h-1. */
+    ty = (int)tex_h - 1 - ty;
     if ((uint64_t)tex_off + ((uint64_t)ty * tex_stride + (uint64_t)tx) * 4ULL + 4ULL >
         PVC03V_RAM_SIZE) {
         return 0x60646cffu;
