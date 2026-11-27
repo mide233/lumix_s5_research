@@ -1,7 +1,7 @@
 # S5 项目文档索引
 
 > 最后更新：2026-11-27  
-> 仓库总入口：`README.md` ｜ 当前交接总览：`HANDOFF.md` ｜ 迁移清单：`MIGRATION.md`
+> 仓库总入口：`README.md` ｜ 当前交接总览：`HANDOFF.md` ｜ 容器与工具重建：`.devcontainer/README.md`
 
 ---
 
@@ -18,7 +18,7 @@
 
 ## 2. 当前状态（一句话）
 
-- **🎉 真机官方菜单自刷定制固件全链路打通（2026-11-27）**：已在真实 LUMIX DC-S5 上完成 4 字节方案 B 验签补丁（`program.bin @ 0x6470A4` / `VA 0x068C70A4`）实装，并**零 USB 直接通过相机原厂菜单（`版本显示 → 固件更新`）成功刷入自打包 `output/custom_v28/S5___V28.bin`（`Ver.2.8` + `原神启动`）**；全包 CRC32 + 逐分区 SHA-256 强制生效，启动链与机身校准区 100% 未触碰，官方原版 `S5___V29.bin` 一键回滚通道完好；完整防砖与四通道恢复手册见 [`notes/RECOVERY_AND_SAFETY.md`](RECOVERY_AND_SAFETY.md)。
+- **🎉 真机官方菜单自刷 + 四通道防砖救砖全闭环（2026-11-27）**：已在真实 LUMIX DC-S5 上完成 4 字节方案 B 验签补丁（`program.bin @ 0x6470A4` / `VA 0x068C70A4`）实装，并**零 USB 经原厂菜单（`版本显示 → 固件更新`）成功刷入自打包 `output/custom_v28/S5___V28.bin`（`Ver.2.8` + `原神启动`）**；同时在 QEMU 变砖场景与真实 S5 上双双实测跑通**通道 4 早启动应急 SD 盲刷救砖**（左肩「自拍计时」+ `AF-ON + PLAY` + SD `MC801.upd`，黑屏蓝灯慢闪约 30 秒自动重启，`min_ver=0` 无视版本号），并破案了左肩「连拍 II」对应的 **L 卡口镜头强制救砖模式**（`0x08AA96F4=1`）。完整防砖与救砖手册见 [`notes/RECOVERY_AND_SAFETY.md`](RECOVERY_AND_SAFETY.md)。
 - **QEMU `pvc03v` 全链交互达标（2026-11-27）**：官方 `loader1 → loader2 → image3 → program` 与 567 个真实资源块零异常运行；DMP SMAPH-H OpenVG GPU（含 `0x31` 三次贝塞尔、硬件裁剪/混合、`irq surf` 清屏）+ 主电池 ADC ch 11 (`0x380`) + 完整硬件按键矩阵全部打通，并已用于定制固件开机 UI 与密码学三用例刷前离线验收。
 - **固件解密与逆向主干收官**：V2.90 5 轮 AES-128-CBC 密钥已恢复（槽 `0x88AB4E88`），全 48 分区明文已落地 `output/decrypted/`（47/47 SHA 复验），14 模块重建源码树已入库 `src/`；同时证实原厂 V2.90 无零改机原生 SD 二进制加载器，后续自定义功能开发可直接基于**方案 B 最小安全 UPD + QEMU 离线验收**闭环推进。
 
@@ -30,7 +30,7 @@
 |---|---|
 | `README.md` | 仓库总入口：快速上手、目录地图、硬约束 |
 | `HANDOFF.md` | 当前交接总览：状态、关键地址、构建与验收命令 |
-| `MIGRATION.md` | 工作区迁移与重型工具（Ghidra / QEMU）恢复清单 |
+| `.devcontainer/README.md` | 开发容器、USB 2.0 透传与重型逆向工具（Ghidra 12.2 / QEMU 8.2.2）一键恢复指南 |
 | `qemu/README.md` | QEMU `pvc03v` 构建、运行、显示/按键与开关速查 |
 | `tools/README.md` | `tools/` 脚本用途与风险分级（QEMU / 离线 / 只读 USB / 易失 RAM） |
 | `src/README.md` | 14 模块固件重建源码树导航（`boot`/`updater`/`sound`/`storage`/`koutei`/`input`/`psm`/`upnp`/`transfer`/`sysutil`/`platform`/`coproc`/`system`/`map`） |

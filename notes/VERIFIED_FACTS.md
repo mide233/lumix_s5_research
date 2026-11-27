@@ -114,7 +114,7 @@ r3 = start_lba     （SDHC 卡地址=扇区单位）
 ## 5. Payload 工程链（已验证的构建方法与坑）
 
 - 工具链：`/usr/bin/arm-none-eabi-gcc`，flags：`-mcpu=cortex-a7 -mthumb -O2 -nostdlib -ffreestanding -fno-builtin -fno-stack-protector -T <script>.ld -Wl,-e,_start` + `objcopy -O binary`。
-- **坑1（两次踩中）：GCC -O2 会重排函数**——`_start` 必须钉死在入口：`__attribute__((naked, section(".text.entry")))` + 链接脚本把 `.text.entry` 放首位（源链接脚本 `fat_load.ld` / `sfx.ld` 位于外部伴随仓库 `Lumix_Tool`，见 `MIGRATION.md`）。
+- **坑1（两次踩中）：GCC -O2 会重排函数**——`_start` 必须钉死在入口：`__attribute__((naked, section(".text.entry")))` + 链接脚本把 `.text.entry` 放首位（自定义 payload 链接脚本见 `payloads/payload_86370000.ld`）。
 - 坑2：naked 入口 asm 里 `bl body` 不可见 → **body 必须全局符号**（static 会被当死代码删除/内联失败）。
 - 入口桩（保 caller-saved 寄存器 + 8 字节栈对齐）：`push {r0,r1,r2,r3,ip,lr}; bl body; pop {r0,r1,r2,r3,ip,pc}`（24B）。
 - 固件函数直调：phys|1（Thumb bit），恒等映射已证。
@@ -130,7 +130,7 @@ r3 = start_lba     （SDHC 卡地址=扇区单位）
 | **`output/exfat_load_sfx.bin`** | **1522B** | 同上，目标名 `LUMIX_SFX.BIN`（配合 sfx_patch 音效替换） |
 | `output/LUMIX.BIN` | 28B | demo 用户二进制（写 0x5A5A5A5A@0x8F3000A0、0x1234ABCD@0x8F3000A4） |
 | `output/LUMIX_SFX.BIN` | 46148B | 音效替换用户二进制（合成 0.5s 铃声→对焦音）；exFAT 轮直接用 `exfat_load_sfx.bin` 载入，**不再改名** |
-| 测试卡镜像 | 12 份边界镜像（按需生成，见 `MIGRATION.md`） | golden=可直接 dd 的已知好卡；含 frag/exact_fit/badbpb 等边界变体 |
+| 测试卡镜像 | 12 份边界镜像（按需离线生成） | golden=可直接 dd 的已知好卡；含 frag/exact_fit/badbpb 等边界变体 |
 
 **用户二进制契约**：链接 0x86382000、≤184KiB、普通 C 函数 `bx lr` 返回、可破坏 r0-r3（入口桩恢复）；可用整个 256KB 洞做缓冲；大二进制改用 scratch 0x8F000000（8MB，XN=0）。
 
@@ -216,6 +216,6 @@ r3 = start_lba     （SDHC 卡地址=扇区单位）
 - **恢复边界与早启动紧急 SD 恢复门**：
   - `loader1` / `loader2` / `image3` / `loader3` 均**不含**任何 SDHCI（`0x7C30xxxx`）或 USB（`0x7C10`/`0x7C20`）寄存器引用；因此所有软件恢复通道均位于 **`program.bin`**，**绝对禁止**刷写 `loader1/2/3`、`eep_*`、`dram_sleep`、`usbcharge`。
   - 在 `program.bin` 中定位并经 **QEMU + 真机实测双闭环**验证了独立于 `postboot`/`osdover`/UI 的**早启动紧急 SD 盲刷通道**（`0x063C8A58 → 0x063C8BE2 → 0x063CA7A6`）：
-    - 真机实测按键 GPIO：`0x7F080420` (`raw 0x2000`) = **`AF-ON`**，`0x7F080050` (`raw 0x0400`) = **`PLAY`（回放键）**；左肩驱动模式拨盘 5 档实测：`单拍=670→2`（`AF-ON + PLAY` 进通道 3 服务模式 `0x062B5C26=2`）、`连拍I=490→0`、`连拍II=319→7`、`定格动画=160→4`、**`自拍计时=0→3`**（`AF-ON + PLAY` + SD 插卡进**通道 4 盲刷**）。
+    - 真机实测按键 GPIO：`0x7F080420` (`raw 0x2000`) = **`AF-ON`**，`0x7F080050` (`raw 0x0400`) = **`PLAY`（回放键）**；左肩驱动模式拨盘 5 档实测：`单拍=670→2`（`AF-ON + PLAY` 进通道 3 服务模式 `0x062B5C26=2`）、`连拍I=490→0`、`连拍II=319→7`（`AF-ON + PLAY + SD` 置 `0x08AA96F4=1`，实证为 **L 卡口镜头强制刷机/镜头救砖模式**：`0x068C5646` 跳过 `.lin` 镜头型号/版本校验返回 `0x33` 强制放行，并屏蔽坏镜头 AF/OIS 报错）、`定格动画=160→4`、**`自拍计时=0→3`**（`AF-ON + PLAY` + SD 插卡进**通道 4 机身盲刷**）。
     - 通道 4 在加载 `osdover`/`postboot` 前自动依次挂载槽 1 (`a:\`) / 槽 2 (`b:\`) 并盲刷 `MC801e.upd` 或 `MC801.upd`（`req->min_ver=0` **完全绕过版本门**；真机实测 `S5___V28.bin` 改名 `MC801.upd` 成功盲刷：黑屏约 30 秒 + 蓝灯慢闪 → 自动重启正常开机，FTL `L=215` 更新至 `P=353`；QEMU 实测 `osdover` 448 页清零变砖仍零崩溃进入）。原厂零补丁永久可用。
 - **当前真机基线（2026-11-27）**：机身永久运行自打包 **`Ver.2.8` + 方案 B + `原神启动`**（经官方菜单无 USB 刷入），对焦 hook 干净（`f0b591b00d460446`），启动链与机身校准区 100% 未触碰，可随时用原厂 `S5___V29.bin` 一键恢复官方 V2.90。

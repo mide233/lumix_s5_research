@@ -4,7 +4,7 @@ End-to-end research workspace for the Panasonic LUMIX DC-S5 (SoC `panasonic,pvc0
 
 - **Full-system QEMU `pvc03v` emulator** running the unmodified official boot chain (`loader1 -> loader2 -> image3 -> program`) + 567 NAND resource blocks, DMP SMAPH-H OpenVG UI rendering, and hardware ADC/GPIO camera button input (first-boot Time Zone/Clock Set wizard, Live View HUD, full Main Menu, Version Display, Playback, and factory OSD self-test).
 - **Complete V2.90 firmware decryption & static analysis** (5-round AES-128-CBC key recovered, 48 partitions decrypted and SHA-verified, 14-module reconstructed reference source tree in `src/`).
-- **Safe custom firmware workflow & recovery framework** (real-hardware verified 4-byte Plan B official-menu update unlock flashing self-repacked `S5___V28.bin` directly via the camera menu with CRC32 + SHA-256 intact and 100% stock `S5___V29.bin` rollback; see [`notes/RECOVERY_AND_SAFETY.md`](notes/RECOVERY_AND_SAFETY.md)).
+- **Safe custom firmware workflow & 4-channel recovery framework** (real-hardware verified 4-byte Plan B official-menu update unlock flashing self-repacked `S5___V28.bin` directly via the camera menu with CRC32 + SHA-256 intact, 100% stock `S5___V29.bin` rollback, AND real-hardware verified Channel 4 early-boot blind-flash unbrick via `Self-Timer + AF-ON + PLAY`; see [`notes/RECOVERY_AND_SAFETY.md`](notes/RECOVERY_AND_SAFETY.md)).
 
 ---
 
@@ -52,7 +52,9 @@ Read in this order to get full context with zero guesswork:
 4. [`notes/QEMU.md`](notes/QEMU.md) — Authoritative technical reference for the `pvc03v` QEMU machine, DMP GPU, and input model.
 5. [`notes/VERIFIED_FACTS.md`](notes/VERIFIED_FACTS.md) — Hardware-verified facts ledger (takes precedence over older exploratory notes).
 6. [`src/README.md`](src/README.md) — Navigation for the 14-module reconstructed firmware source tree.
-7. [`MIGRATION.md`](MIGRATION.md) — Workspace migration & tool-rehydration checklist.
+7. [`.devcontainer/README.md`](.devcontainer/README.md) — Dev container, USB 2.0 passthrough, and heavy tool (`Ghidra 12.2` / `QEMU 8.2.2`) provisioning via `provision-re-tools.sh`.
+
+> **Moving to another machine (non-tracked local data to copy manually)**: `official_firmware/`, `output/decrypted/`, `output/qemu/` (132 MiB `flash_full.bin` + baselines), `output/s5_*_ram.bin` & `output/s5_flash_*.bin` (unique hardware dumps), and `third_part_information/`. Everything under `tools_re/` is reproducible via `bash .devcontainer/scripts/provision-re-tools.sh`.
 
 ---
 

@@ -1,6 +1,6 @@
 # LUMIX DC-S5 Firmware Research, QEMU `pvc03v` & Custom Firmware — handoff (2026-11-27)
 
-> Entry point: `README.md` | Full docs map: `notes/INDEX.md` | Safety & recovery: `notes/RECOVERY_AND_SAFETY.md` | Tool catalog: `tools/README.md` | Workspace migration: `MIGRATION.md`
+> Entry point: `README.md` | Full docs map: `notes/INDEX.md` | Safety & recovery: `notes/RECOVERY_AND_SAFETY.md` | Tool catalog: `tools/README.md` | Dev container & tools: `.devcontainer/README.md`
 
 ## Goal
 1. Run the official Panasonic LUMIX DC-S5 firmware end-to-end in the local QEMU machine
@@ -29,14 +29,15 @@
   - Current real S5 state: permanently running **`Ver.2.8` + Plan B + `原神启动`**, focus hook clean,
     boot chain (`loader1/2/3`, `image3`) and EEPROM (`eep_*`) 100% untouched, instant rollback via
     stock `official_firmware/S5___V29.bin` intact.
-- **Recovery & Anti-Brick Safety Manual (`notes/RECOVERY_AND_SAFETY.md`)**:
-  - Proven that `loader1/2/3` and `image3` contain **zero SDHCI/USB MMIO references**; all 4 software
-    recovery channels reside in `program.bin`, including the newly discovered early-boot emergency SD
-    blind-flash gate (`0x063C8BF0 -> 0x063CA7A6`, running before `postboot`/`osdover`/UI).
-  - Read `notes/RECOVERY_AND_SAFETY.md` before packing or flashing any future custom firmware
-    (never include `loader1/2/3`, `eep_*`, `dram_sleep`, `usbcharge`; always keep version `< 2.90`;
-    always pass QEMU boot + updater verification first).
+- **Recovery, Unbrick & Official Hidden Boot Matrix (`notes/RECOVERY_AND_SAFETY.md`) — ALL 4 CHANNELS REAL-HARDWARE VERIFIED**:
+  - Proven that `loader1/2/3` and `image3` contain **zero SDHCI/USB/UART-console recovery paths** and no backup `program` slot; all software recovery lives in `program.bin`.
+  - Real-hardware PCB GPIO & 5-position Left Drive Mode Dial (`0x88E21132`, `ADC Block 0 ch 1`) calibration (`0x7F080420` = **`AF-ON`**, `0x7F080050` = **`PLAY`**) decoded Panasonic's symmetric **`AF-ON + PLAY` × Left Drive Dial** trio at `0x063C8A58 -> 0x063C8BE2` (runs **before** `postboot`/`osdover`/GPU/Linux/UI):
+    1. **Drive Dial `Single` (`670 -> 2`) + `AF-ON + PLAY`**: **Channel 3 — Service Mode USB** (`04da:2370`, `0x062B5C26 = 2`) — real-hardware verified.
+    2. **Drive Dial `Self-Timer` (`0 -> 3`) + `AF-ON + PLAY` + SD card**: **Channel 4 — Early Emergency SD Blind-Flash** (`0x063CA7A6 -> s5_upd_main`, probes `a:\MC801e.upd`/`MC801.upd` then `b:\`, `min_ver = 0` completely bypasses body version gate, supports both stock `S5___V29.bin` renamed to `MC801.upd` and Plan B packages) — **verified both in QEMU (with 448 `osdover` pages zeroed / UI bricked) AND live on real S5** (30 s black screen + slow blue LED blink → auto-reboot, NAND FTL `L=215 -> P=353`; works even without battery pull).
+    3. **Drive Dial `Burst II` (`319 -> 7`) + `AF-ON + PLAY` + SD card**: **L-Mount Lens Emergency Recovery Mode** (`0x08AA96F4 = 1` → `0x068C5646` bypasses `.lin` lens vendor/model check returning `0x33` and masks dead-lens AF/OIS errors).
+  - Read `notes/RECOVERY_AND_SAFETY.md` before packing or flashing any future custom firmware (never include `loader1/2/3`, `eep_*`, `dram_sleep`, `usbcharge`; keep version `< 2.90`; pass QEMU boot + updater verification first).
   - Full log: `notes/CUSTOM_FW_AND_SD_EXPLORATION.md`; reusable repacker: `tools/mk_custom_upd.py`.
+  - **Next recommended development step**: Green-zone minimal resident SD hot-loader (`a:\LUMIX.BIN` with magic+CRC32 + safe-skip button) so all future custom features iterate on SD card with zero NAND flashing risk.
 
 ### Working & verified
 1. **Full boot & 2 GiB DDR map (`qemu/pvc03v.c`, synced to `tools_re/qemu-8.2.2/hw/arm/pvc03v.c`, clean build)**:
