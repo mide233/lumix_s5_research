@@ -85,18 +85,44 @@ the Live Shooting HUD; `enter` opens the Main Menu (navigable with `up`/`down`/
 
 ## Input model
 
-- Real hardware path: 3 ADC blocks (`0x7F030000`/`1000`/`2000`) for the mode
-  dial, main battery voltage (Block 0 ch 11 = `0x380`), AF joystick, PLAY/LVF
-  and rear D-pad (`Block 2 ch 0`: `0`=LEFT, `184`=UP, `387`=RIGHT, `602`=DOWN),
-  plus 10 GPIO button pads (`0x7F08xxxx`). The firmware's own poller `0x06544974`
-  reads them and feeds the normal key pipeline.
-- QMP keys map through `pvc03v_key_event()`: `ret`/`enter` → `KEY_CENTER`
-  (`MENU/SET`, `0x7F082814`), arrows → rear D-pad ladder, `esc` → `Q_MENU`
+- Real hardware path: 3 ADC blocks (`0x7F030000`/`1000`/`2000`) for the Left
+  Drive Mode Dial (`Block 0 ch 1`, real S5 calibrated: `Single=670`,
+  `Burst I=490`, `Burst II=319`, `Time Lapse=160`, `Self-Timer=0`), Right Mode
+  Dial (`Block 1 ch 4`), main battery voltage (`Block 0 ch 11 = 0x380`), AF
+  joystick (`Block 0 ch 5`), PLAY/LVF (`Block 1 ch 6`) and rear D-pad
+  (`Block 2 ch 0`: `0`=LEFT, `184`=UP, `387`=RIGHT, `602`=DOWN), plus 10 GPIO
+  button pads (`0x7F08xxxx`, including `ISO`, `Fn1`, `Fn5`). The firmware's own
+  poller `0x06544974` reads them and feeds the normal key pipeline.
+- QMP keys map through `pvc03v_key_event()`: `ret`/`enter`/`kp_enter` →
+  `KEY_CENTER` (`MENU/SET`, `0x7F082814`), arrows → rear D-pad ladder,
+  `kp_4/8/6/2` (`joyleft/up/right/down`) → AF joystick ladder, `esc` → `Q_MENU`
   (`0x7F08106C`), `d` → `DISPLAY` (`0x7F080050`), `p` → `PLAY` (Block 1 ch 6 = 0),
-  `e` → `LCD_EVF` (Block 1 ch 6 = 850), `back` → `DELETE/BACK` (`0x7F08103C`, active-high).
+  `e` → `LCD_EVF` (Block 1 ch 6 = 850), `i` → `ISO`, `f1`/`f5` → `Fn1`/`Fn5`,
+  `back` → `DELETE/BACK` (`0x7F08103C`, active-high).
+- Virtual control panel (`PVC03V_CTL_BASE = 0x7F03E000`, emulator-only):
+  `+0x00` Left Drive Dial (`PVC03V_DRIVE_DIAL`), `+0x04` Right Mode Dial
+  (`PVC03V_MODE_DIAL`), `+0x08` Battery ADC (`PVC03V_BATTERY_ADC`), `+0x0C` Aux
+  ADC (`PVC03V_AUX_ADC`), `+0x10` flags (bit 1 = power off).
 - The poller runs about 4 times per second in TCG wall time; debounced keys need
   three consecutive polls, so `qemu/keys.py` defaults to `--hold 1500` ms.
 - `PVC03V_KEY_TRACE=1` logs QMP events and guest GPIO reads.
+
+## Opt-in extensions (off by default)
+
+- **Out-of-band service channel**: `PVC03V_SVC=1` with `-chardev socket,id=pvc03v-svc,...`
+  (or `tools/s5_qemu_run.py --svc /tmp/pvc03v.svc`) bridges the camera's
+  `0x5C`/`0x9B`/`0x9C` service protocol to host tools via `S5_SVC_BACKEND=qemu`
+  (`tools/s5svc_qemu.py`, verified by `tools/s5_svc_selftest.py`).
+- **NAND write/erase & cold boot**: `PVC03V_FLASH_ALLOW_WRITE=1` enables
+  page-program and block-erase (preserving factory `0x00` bad-block markers);
+  `PVC03V_FLASH_SAVE=<path>` persists on clean exit (never overwrites input);
+  `PVC03V_NAND_EXTEND=1` exposes the full 1 GiB (8192-block) backing;
+  `PVC03V_NAND_BOOT=1` (`--no-program-loader`) unpacks `program` directly from
+  NAND page 256 into `0x86280000`.
+- **Audio DMA capture**: `PVC03V_AUDIO_CAPTURE=/tmp/out.wav` overlays AVIO DMA
+  channel 1 (`0x7C140600`) transparently and exports 44.1 kHz mono s16le WAV.
+- **Live View test pattern**: `PVC03V_LIVEVIEW_TEST_PATTERN=1` fills transparent
+  (alpha=0) Live View HUD backgrounds with SMPTE bars + grayscale ramp.
 
 ## Memory / devices
 

@@ -37,6 +37,14 @@ ALIASES = {
     "f": "f", "af": "f",
     "back": "backspace", "backspace": "backspace", "del": "delete", "delete": "delete",
     "e": "e", "evf": "e",
+    "i": "i", "iso": "i",
+    "f1": "f1", "fn1": "f1",
+    "f5": "f5", "fn5": "f5",
+    "kp_enter": "kp_enter",
+    "kp_4": "kp_4", "kp_8": "kp_8",
+    "kp_6": "kp_6", "kp_2": "kp_2",
+    "joyleft": "kp_4", "joyup": "kp_8",
+    "joyright": "kp_6", "joydown": "kp_2",
 }
 
 

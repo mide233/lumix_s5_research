@@ -72,6 +72,14 @@ def main():
     ap.add_argument("--pmem", action="append", default=[],
                     help="saveaddr:hex,save:size:hex,out:name guest window")
     ap.add_argument("--no-screendump", action="store_true")
+    ap.add_argument("--no-program-loader", action="store_true",
+                    help="cold-boot program from NAND (PVC03V_NAND_BOOT=1) "
+                         "instead of a host loader")
+    ap.add_argument("--svc", metavar="PATH",
+                    help="enable the pvc03v service protocol on Unix socket PATH")
+    ap.add_argument("--program", default=None,
+                    help="program image loaded at 0x86280000 (default: "
+                         "output/decrypted/program.bin)")
     args = ap.parse_args()
 
     uart = "/tmp/s5_%s.uart" % args.tag
@@ -80,17 +88,31 @@ def main():
     png = "/tmp/s5_%s.png" % args.tag
 
     env = dict(BASE_ENV)
+    if args.no_program_loader:
+        env["PVC03V_NAND_BOOT"] = "1"
+    if args.svc:
+        env["PVC03V_SVC"] = "1"
     env.update({k: v for k, v in
                 (item.split("=", 1) for item in args.env)})
 
-    program = os.path.join(ROOT, "output/decrypted/program.bin")
+    program = args.program or os.path.join(
+        ROOT, "output/decrypted/program.bin")
+    if not os.path.isabs(program):
+        program = os.path.join(ROOT, program)
     cmd = [QEMU, "-M", "pvc03v", "-smp", "4",
-           "-kernel", os.path.join(ROOT, "output/decrypted/loader1.bin"),
-           "-device", "loader,file=%s,addr=0x86280000" % program,
-           "-display", "none",
-           "-serial", "file:" + uart,
-           "-monitor", "none",
-           "-qmp", "unix:%s,server,nowait" % qmp]
+           "-kernel", os.path.join(ROOT, "output/decrypted/loader1.bin")]
+    if not args.no_program_loader:
+        cmd += ["-device", "loader,file=%s,addr=0x86280000" % program]
+    if args.svc:
+        svc = os.path.abspath(args.svc)
+        if os.path.exists(svc):
+            os.unlink(svc)
+        cmd += ["-chardev",
+                "socket,id=pvc03v-svc,path=%s,server=on,wait=off" % svc]
+    cmd += ["-display", "none",
+            "-serial", "file:" + uart,
+            "-monitor", "none",
+            "-qmp", "unix:%s,server,nowait" % qmp]
     for p in [uart, err, png]:
         if os.path.exists(p):
             os.unlink(p)

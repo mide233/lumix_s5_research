@@ -39,6 +39,14 @@
   - Full log: `notes/CUSTOM_FW_AND_SD_EXPLORATION.md`; reusable repacker: `tools/mk_custom_upd.py`.
   - **Next recommended development step**: Green-zone minimal resident SD hot-loader (`a:\LUMIX.BIN` with magic+CRC32 + safe-skip button) so all future custom features iterate on SD card with zero NAND flashing risk.
 
+- **QEMU `pvc03v` Selective Fidelity Upgrade (merged from `qemu-fidelity` — 2026-11-27)**:
+  - Audited all 12 commits of `qemu-fidelity` and selectively integrated only the clean, hardware-accurate, opt-in capabilities into `qemu/pvc03v.c` (synced to `tools_re/qemu-8.2.2/hw/arm/pvc03v.c`, 0-warning build):
+    - **Out-of-band service channel (`PVC03V_SVC=1`)** + `tools/s5svc_qemu.py` + `tools/s5_svc_selftest.py` (`S5_SVC_BACKEND=qemu` works natively with `s5_status.py` and `s5_load_program.py`).
+    - **Clean opt-in NAND write/erase/persistence** (`PVC03V_FLASH_ALLOW_WRITE=1`, `PVC03V_FLASH_SAVE`, `PVC03V_NAND_EXTEND=1`, factory `0x00` bad-block preservation) + **NAND boot-ROM preload** (`PVC03V_NAND_BOOT=1` / `--no-program-loader`).
+    - **AVIO Audio DMA capture** (`PVC03V_AUDIO_CAPTURE` at `0x7C140600`), **Live View SMPTE test pattern** (`PVC03V_LIVEVIEW_TEST_PATTERN=1`), expanded input matrix (`ISO`, `Fn1`, `Fn5`, 4-way AF joystick), and **hardware-corrected virtual control panel** (`0x7F03E000`: Left Drive Dial on `b0 ch1`, Right Mode Dial on `b1 ch4`, battery, aux, power lever).
+  - **Explicitly rejected** generic `TYPE_SYSBUS_SDHCI` (wrong register set vs real Panasonic SDHI at `0x7C300000`), fake NAND MMIO debug backdoors (`+0x70/+0x74/+0x78`), `PVC03V_NAND_OOR_OK`, hardcoded `59 ff 00 00` spare synthesis, synthetic CRC32C ECC, dead `CARD_DOOR` flag, and duplicate V2.7 packers.
+  - All regressions PASS: normal UI boot (0 pixel diffs >10 outside battery icon), factory OSD self-test (`Plane A` byte-identical 2,949,120 B), `s5_svc_selftest.py` PASS, and NAND cold-boot + Live View test pattern PASS.
+
 ### Working & verified
 1. **Full boot & 2 GiB DDR map (`qemu/pvc03v.c`, synced to `tools_re/qemu-8.2.2/hw/arm/pvc03v.c`, clean build)**:
    - Official chain `loader1 -> loader2 -> image3 -> program` + all 567 logical blocks

@@ -25,6 +25,7 @@
 #include "hw/boards.h"
 #include "hw/char/serial.h"
 #include "chardev/char.h"
+#include "chardev/char-fe.h"
 #include "hw/qdev-properties.h"
 #include "hw/sysbus.h"
 #include "hw/arm/boot.h"
@@ -36,6 +37,7 @@
 #include "exec/address-spaces.h"
 #include "sysemu/reset.h"
 #include "sysemu/sysemu.h"
+#include "qemu/notify.h"
 #include "qemu/timer.h"
 #include "net/net.h"
 #include "ui/console.h"
@@ -75,13 +77,24 @@
  * through the controller at 0x70021000; mapped above the 32-bit ARM
  * address space at 0x100000000 so it never collides with DDR Bank 0/1
  * aliases (0x00000000..0x6FFFFFFF).
- * 65536 physical pages of 2112 bytes (132 MiB) covers all 1024 eraseblocks
- * (blocks 0..1023) of the 1 Gbit NAND part. */
+ * The captured baseline starts at page 0 and spans 65536 pages (132 MiB);
+ * the emulated part continues to the full 8192-eraseblock geometry below. */
 #define PVC03V_NAND_FLASH_BASE 0x100000000ULL
 #define PVC03V_NAND_PAGE_SIZE  2112
-#define PVC03V_NAND_FLASH_SIZE (65536ULL * PVC03V_NAND_PAGE_SIZE)
+/* Physical backing is 1 GiB (8192 eraseblocks), matching the geometry the
+ * updater's data-partition erase walks (blocks 0..8191).  The captured
+ * baseline only covers the first 132 MiB; normal runs keep nand_flash_len at
+ * the loaded length so the rest reads as erased flash.  PVC03V_NAND_EXTEND=1
+ * exposes the full backing for update experiments. */
+#define PVC03V_NAND_FLASH_SIZE (524288ULL * PVC03V_NAND_PAGE_SIZE)
 /* Boot window switch (loader1 writes 0x102, loader2 writes 0x104). */
 #define PVC03V_BOOTWIN_BASE    0x7C148000ULL
+/* Audio DMA channel 1 register window (inside the 0x7C000000 sysctl RAM).
+ * Opt-in capture overlays this range so the PCM source/length written by the
+ * firmware's AVIO layer can be copied out without changing guest state. */
+#define PVC03V_AUDIO_BASE      0x7C140600ULL
+#define PVC03V_AUDIO_SIZE      0x300
+#define PVC03V_AUDIO_MAX_BYTES (16 * MiB)
 /* loader2's DDR handshake register. */
 #define PVC03V_DDR_HANDSHAKE   0x7C015210ULL
 /* DDR PHY register block touched by the loader2 body. */
@@ -134,6 +147,19 @@
  * The bitmap uses the firmware's keyevent codes (LEFT=2, RIGHT=0x10,
  * UP=8, DOWN=1, CENTER=0x20, Q_MENU=0x4000, ...). */
 #define PVC03V_KEY_BASE        0x7F03F000ULL
+/* Debug-only virtual control panel.  Guest firmware never touches this
+ * window; host scripts and the service bridge can use it to move the
+ * drive/mode dials, change battery voltage, or assert the power lever.
+ * Registers are little-endian 32-bit (halfword-writable via 0x9C too). */
+#define PVC03V_CTL_BASE        0x7F03E000ULL
+#define PVC03V_CTL_SIZE        0x1000
+#define PVC03V_CTL_DRIVE       0x00 /* ADC block 0 ch 1 (Left Drive Mode Dial) */
+#define PVC03V_CTL_MODE        0x04 /* ADC block 1 ch 4 (Right Mode Dial) */
+#define PVC03V_CTL_BATTERY     0x08 /* ADC block 0 ch 11 (main battery) */
+#define PVC03V_CTL_AUX         0x0c /* ADC block 2 ch 3 (aux battery/temp) */
+#define PVC03V_CTL_FLAGS       0x10
+#define PVC03V_CTL_FLAG_POWER_OFF  (1u << 1)
+#define PVC03V_SVC_BUF_SIZE    2048
 #define PVC03V_DEMO_BASE       0x88000000ULL
 
 /* Bring-up: per-channel control-register shim (see pvc03v_chan_ctl_write). */
@@ -209,6 +235,12 @@ typedef struct PVC03VState {
     /* Bring-up: entry stub for the resource-partition SRAM helper. */
     MemoryRegion sram_helper;
     MemoryRegion sysctl;
+    MemoryRegion audio_cap;
+    uint32_t audio_src;
+    uint32_t audio_len;
+    int audio_captures;
+    const char *audio_path;
+    bool audio_trace;
     MemoryRegion stage_status;
     /* DMP SMAPH-H OpenVG/2D GPU at 0x7C168000 (IRQs 256/257/258). */
     MemoryRegion dmp_gpu;
@@ -222,6 +254,7 @@ typedef struct PVC03VState {
     uint32_t dmp_fb_h;
     bool dmp_fb_active;
     bool dmp_surface_resized;
+    bool liveview_pattern;
     uint8_t *ram_ptr;
     QEMUTimer *dmp_timer;
     qemu_irq dmp_irq_render;
@@ -265,6 +298,17 @@ typedef struct PVC03VState {
      * Reads beyond this return erased-flash 0xFF semantics, matching real
      * NAND behaviour for pages never captured in our dump. */
     uint64_t nand_flash_len;
+    /* NAND program/erase model.  Writes are opt-in (PVC03V_FLASH_ALLOW_WRITE)
+     * and, when PVC03V_FLASH_SAVE is set, the modified image is written on a
+     * clean QEMU exit only.  The input flash image is never written in place. */
+    bool nand_writable;
+    bool nand_wr_active;
+    bool nand_status_fail;
+    uint32_t nand_wr_pos;
+    uint8_t nand_wr_buf[PVC03V_NAND_PAGE_SIZE];
+    const char *nand_save_path;
+    bool nand_saved;
+    Notifier nand_save_notifier;
     uint8_t nand_regs[0x1000];
     uint16_t nand_id;       /* bring-up: fabricated chip ID (see write) */
     uint32_t nand_addr;
@@ -312,10 +356,22 @@ typedef struct PVC03VState {
     uint32_t syscon_regs[0x1000 / 4];
     MemoryRegion key;
     qemu_irq key_irq;
+    /* Optional out-of-band service char backend (PVC03V_SVC). */
+    CharBackend svc_chr;
+    uint8_t svc_buf[PVC03V_SVC_BUF_SIZE];
+    size_t svc_len;
+    bool svc_trace;
     uint32_t key_state;
     uint32_t key_latch;
     uint32_t key_irq_enable;
     bool key_trace;      /* bring-up: PVC03V_KEY_TRACE input logging */
+    /* Virtual control panel: dials, battery, aux, power lever. */
+    MemoryRegion ctl;
+    uint32_t ctl_drive_dial;
+    uint32_t ctl_mode_dial;
+    uint32_t ctl_battery;
+    uint32_t ctl_aux;
+    uint32_t ctl_flags;
     QemuInputHandlerState *key_handler;
     QemuConsole *osd_con;
     QEMUTimer *osd_timer;
@@ -1780,6 +1836,149 @@ static void pvc03v_nand_end_block(PVC03VState *s)
     s->nand_blk_pos = 0;
 }
 
+static void pvc03v_nand_wr_reset(PVC03VState *s)
+{
+    memset(s->nand_wr_buf, 0xff, sizeof(s->nand_wr_buf));
+    s->nand_wr_pos = 0;
+    s->nand_wr_active = false;
+}
+
+/* Commit the packed 4x(512+8) program stream into one physical NAND page.
+ * The controller's data stream is 2080 bytes: quarter q starts at q*520 and
+ * maps to physical offsets 0, 534, 1060 and 1586 (512 data + 8 user spare).
+ * The final 32 bytes of the driver's 2112-byte buffer are BCH/ECC tail and
+ * are not exposed by the read path, so they are intentionally ignored. */
+static void pvc03v_nand_commit_page(PVC03VState *s)
+{
+    static const uint32_t qoff[4] = { 0, 534, 1060, 1586 };
+    uint8_t *flash = memory_region_get_ram_ptr(&s->nand_flash);
+    uint32_t page = s->nand_addr;
+    uint64_t base = (uint64_t)page * PVC03V_NAND_PAGE_SIZE;
+    unsigned q, i;
+
+    s->nand_status_fail = false;
+    if (!s->nand_writable) {
+        /* Read-only emulation stays transparent to the stock firmware:
+         * acknowledge and ignore so the baseline UI does not enter recovery. */
+        if (pvc03v_nand_trace_enabled()) {
+            fprintf(stderr, "pvc03v.nand: PROGRAM page=%u ignored "
+                    "(set PVC03V_FLASH_ALLOW_WRITE=1 to enable writes)\n",
+                    page);
+        }
+        return;
+    }
+    if (base + PVC03V_NAND_PAGE_SIZE > s->nand_flash_len) {
+        s->nand_status_fail = true;
+        fprintf(stderr, "pvc03v.nand: program page %u out of range\n", page);
+        return;
+    }
+
+    for (q = 0; q < 4; q++) {
+        uint32_t src = q * 520;
+        uint8_t *dst = flash + base + qoff[q];
+
+        for (i = 0; i < 520; i++) {
+            dst[i] = (src + i < s->nand_wr_pos && src + i < 2080)
+                     ? s->nand_wr_buf[src + i] : 0xff;
+        }
+    }
+    if (pvc03v_nand_trace_enabled() || getenv("PVC03V_NAND_LOG_PROGRAM")) {
+        fprintf(stderr, "pvc03v.nand: PROGRAM page=%u bytes=%u\n",
+                page, s->nand_wr_pos);
+    }
+}
+
+static void pvc03v_nand_erase_block(PVC03VState *s)
+{
+    uint8_t *flash = memory_region_get_ram_ptr(&s->nand_flash);
+    uint32_t page = s->nand_addr;
+    uint64_t base = (uint64_t)page * PVC03V_NAND_PAGE_SIZE;
+    uint64_t len = 64ULL * PVC03V_NAND_PAGE_SIZE;
+
+    s->nand_status_fail = false;
+    if (!s->nand_writable) {
+        if (pvc03v_nand_trace_enabled()) {
+            fprintf(stderr, "pvc03v.nand: ERASE block page=%u..%u ignored "
+                    "(set PVC03V_FLASH_ALLOW_WRITE=1 to enable writes)\n",
+                    page, page + 63);
+        }
+        return;
+    }
+    if (base + len > s->nand_flash_len) {
+        s->nand_status_fail = true;
+        fprintf(stderr, "pvc03v.nand: erase block at page %u out of range\n",
+                page);
+        return;
+    }
+    /* Preserve factory bad-block marker (0x00) in page 0 spare byte 0;
+     * other non-FF spare bytes (e.g. FTL/resource metadata) clear to 0xFF. */
+    {
+        uint8_t bad = flash[base + 512];
+
+        memset(flash + base, 0xff, len);
+        if (bad == 0x00) {
+            flash[base + 512] = bad;
+        }
+    }
+    if (pvc03v_nand_trace_enabled()) {
+        fprintf(stderr, "pvc03v.nand: ERASE block page=%u..%u\n",
+                page, page + 63);
+    }
+}
+
+static bool pvc03v_nand_same_file(const char *a, const char *b)
+{
+    char ra[PATH_MAX], rb[PATH_MAX];
+
+    if (!a || !b) {
+        return false;
+    }
+    if (realpath(a, ra) && realpath(b, rb)) {
+        return strcmp(ra, rb) == 0;
+    }
+    return strcmp(a, b) == 0;
+}
+
+static void pvc03v_nand_save_image(PVC03VState *s)
+{
+    uint8_t *flash;
+    FILE *f;
+    size_t want;
+
+    if (!s->nand_save_path || !s->nand_save_path[0] || s->nand_saved) {
+        return;
+    }
+    flash = memory_region_get_ram_ptr(&s->nand_flash);
+    want = s->nand_flash_len;
+    f = fopen(s->nand_save_path, "wb");
+    if (!f) {
+        error_report("pvc03v: could not open NAND save path '%s': %s",
+                     s->nand_save_path, strerror(errno));
+        return;
+    }
+    if (fwrite(flash, 1, want, f) != want) {
+        error_report("pvc03v: short write saving NAND image '%s'",
+                     s->nand_save_path);
+        fclose(f);
+        return;
+    }
+    if (fclose(f) != 0) {
+        error_report("pvc03v: could not close NAND save path '%s': %s",
+                     s->nand_save_path, strerror(errno));
+        return;
+    }
+    s->nand_saved = true;
+    fprintf(stderr, "pvc03v.nand: saved %zu bytes to %s\n",
+            want, s->nand_save_path);
+}
+
+static void pvc03v_nand_save_notify(Notifier *notifier, void *data)
+{
+    PVC03VState *s = container_of(notifier, PVC03VState, nand_save_notifier);
+
+    pvc03v_nand_save_image(s);
+}
+
 /* Debug aid (PVC03V_NAND_TRACE=1): log every controller MMIO access with
  * the PC of the accessing instruction.  Bring-up only, off by default. */
 static bool pvc03v_nand_trace_enabled(void)
@@ -1987,6 +2186,21 @@ static void pvc03v_nand_write(void *opaque, hwaddr offset,
         return;
     }
 
+    /* Program data port: accumulate 512+spare chunks until finalize/status. */
+    if (offset == 0x1c || offset == 0x1d) {
+        if (!s->nand_wr_active) {
+            pvc03v_nand_wr_reset(s);
+            s->nand_wr_active = true;
+        }
+        for (i = 0; i < size; i++) {
+            uint8_t b = (value >> (8 * i)) & 0xff;
+            if (s->nand_wr_pos < sizeof(s->nand_wr_buf)) {
+                s->nand_wr_buf[s->nand_wr_pos++] = b;
+            }
+        }
+        return;
+    }
+
     if (offset == 0x04 || offset == 0x05) {
         uint32_t cmd = value & 0xffff;
 
@@ -1997,8 +2211,34 @@ static void pvc03v_nand_write(void *opaque, hwaddr offset,
             s->nand_regs[0x08] = s->nand_id & 0xff;
             s->nand_regs[0x09] = (s->nand_id >> 8) & 0xff;
         } else if (cmd == 0x8002) {
-            s->nand_regs[0x08] = 0xc0;
+            if (s->nand_wr_active || s->nand_wr_pos) {
+                pvc03v_nand_commit_page(s);
+                pvc03v_nand_wr_reset(s);
+            }
+            s->nand_regs[0x08] = 0xc0 | (s->nand_status_fail ? 1 : 0);
             s->nand_regs[0x09] = 0x00;
+        } else if ((cmd & 0x7800) == 0x7800) {
+            /* 0x7830: finalize the four-chunk RMW page write. */
+            if (s->nand_wr_active || s->nand_wr_pos) {
+                pvc03v_nand_commit_page(s);
+                pvc03v_nand_wr_reset(s);
+            }
+        } else if ((cmd & 0x780e) == 0x680e) {
+            /* 0x683e: page-program setup; data follows on +0x1c. */
+            if (s->nand_wr_pos == 0) {
+                pvc03v_nand_wr_reset(s);
+            }
+            s->nand_wr_active = true;
+        } else if ((cmd & 0x1ce) == 0x182) {
+            /* 0x1b2/0x182: block erase (64 pages per block).  Mask bits 1..8
+             * so read triggers such as 0x3be cannot match. */
+            if (pvc03v_nand_trace_enabled() ||
+                getenv("PVC03V_NAND_LOG_ERASE")) {
+                fprintf(stderr, "pvc03v.nand: erase cmd=0x%x page=%u\n",
+                        cmd, s->nand_addr);
+            }
+            pvc03v_nand_erase_block(s);
+            pvc03v_nand_wr_reset(s);
         }
 
         /* 0x78e | variant (0x30 on channel 1) queues the quarter selected
@@ -2010,7 +2250,7 @@ static void pvc03v_nand_write(void *opaque, hwaddr offset,
          * [+0x40] |= 0x10 before starting a new stream; 0x78e itself never
          * flushes the FIFO (the boot scan prefetches 4 non-sequential block
          * heads 64 pages apart in the FIFO). */
-        if ((cmd & 0x78e) == 0x78e) {
+        if ((cmd & 0x38e) == 0x38e) {
             /* The early boot loader ORs a spare-learned 0x40 "extra" into
              * +0x14 (plane/read-mode flag, not part of the page index).
              * Once the RTOS exception vector at PA 0x448 is live, +0x14..+0x16
@@ -2053,6 +2293,7 @@ static void pvc03v_nand_write(void *opaque, hwaddr offset,
     }
 
     if (offset == 0x14 || offset == 0x15) {
+        pvc03v_nand_wr_reset(s);
         if (size == 1) {
             unsigned shift = (offset - 0x14) * 8;
             s->nand_addr = (s->nand_addr & ~(0xffu << shift)) |
@@ -2064,6 +2305,7 @@ static void pvc03v_nand_write(void *opaque, hwaddr offset,
         return;
     }
     if (offset == 0x16) {
+        pvc03v_nand_wr_reset(s);
         s->nand_addr = (s->nand_addr & 0xffffu) |
                        ((value & 0xff) << 16);
         return;
@@ -2180,12 +2422,16 @@ static uint64_t pvc03v_pwr_gpio_read(void *opaque, hwaddr offset,
 {
     PVC03VState *s = opaque;
     uint32_t v = s->pwr_gpio_reg;
+    bool off = (s->ctl_flags & PVC03V_CTL_FLAG_POWER_OFF) != 0;
 
-    if (!getenv("PVC03V_POWER_OFF") ||
-        strcmp(getenv("PVC03V_POWER_OFF"), "0") == 0) {
-        v &= ~0x10u;
-    } else {
+    if (getenv("PVC03V_POWER_OFF") &&
+        strcmp(getenv("PVC03V_POWER_OFF"), "0") != 0) {
+        off = true;
+    }
+    if (off) {
         v |= 0x10u;
+    } else {
+        v &= ~0x10u;
     }
     return (v >> ((offset & 3) * 8)) & ((1ull << (size * 8)) - 1);
 }
@@ -2238,9 +2484,26 @@ static uint64_t pvc03v_adc_read(void *opaque, hwaddr offset, unsigned size)
     }
     if (offset >= 0x14 && offset <= 0x40 && ((offset - 0x14) & 3) == 0) {
         unsigned ch = (offset - 0x14) >> 2;
-        v = 0; /* default 0 keeps mode dial (b0 ch1) & drive dial (b1 ch4) valid */
-        if (ctx->block == 0 && ch == 5) {
+        v = 0;
+        if (ctx->block == 0 && ch == 1) {
+            /* Left Drive Mode Dial (real S5 hardware calibrated:
+             * Single=670, Burst I=490, Burst II=319, Time Lapse=160,
+             * Self-Timer=0). */
+            v = s->ctl_drive_dial;
+        } else if (ctx->block == 1 && ch == 4) {
+            /* Right Mode Dial (PASM/iA/C1/C2/C3/S&Q/Video). */
+            v = s->ctl_mode_dial;
+        } else if (ctx->block == 0 && ch == 5) {
             v = 0x3ffu; /* AF joystick ladder idle */
+            if (s->key_state & 0x00010000u) {        /* LEFT */
+                v = 0;
+            } else if (s->key_state & 0x00020000u) { /* UP */
+                v = 184;
+            } else if (s->key_state & 0x00040000u) { /* RIGHT */
+                v = 387;
+            } else if (s->key_state & 0x00080000u) { /* DOWN */
+                v = 602;
+            }
         } else if (ctx->block == 1 && ch == 1) {
             v = 0x3ffu; /* AF_AE_LOCK / Fn2 ladder idle */
             if (s->key_state & 0x00002000u) {        /* AF_AE_LOCK -> raw 0x4000 */
@@ -2265,9 +2528,9 @@ static uint64_t pvc03v_adc_read(void *opaque, hwaddr offset, unsigned size)
                 v = 602;
             }
         } else if (ctx->block == 0 && ch == 11) {
-            v = 0x380u; /* main battery voltage full (above 0x35e full threshold) */
+            v = s->ctl_battery; /* main battery voltage */
         } else if (ctx->block == 2 && ch == 3) {
-            v = 0x3ffu; /* auxiliary battery/temp monitor */
+            v = s->ctl_aux; /* auxiliary battery/temp monitor */
         }
     }
     return v;
@@ -2442,6 +2705,146 @@ static void pvc03v_media_dsp1_hs_write(void *opaque, hwaddr offset,
 static const MemoryRegionOps pvc03v_media_dsp1_hs_ops = {
     .read = pvc03v_media_dsp1_hs_read,
     .write = pvc03v_media_dsp1_hs_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+/* ---- Audio DMA capture ---------------------------------------------------
+ * The AVIO layer programs DMA channel 1 through the sysctl window.  The
+ * registers at 0x7C140618 (source PA) and 0x7C14061c (byte length) are
+ * written for every PCM burst; the overlay below mirrors all accesses back
+ * into the original sysctl RAM and, when PVC03V_AUDIO_CAPTURE is set, copies
+ * the source buffer out as a 44.1 kHz mono s16le WAV. */
+static void pvc03v_audio_put16(uint8_t *p, uint16_t v)
+{
+    p[0] = v & 0xff;
+    p[1] = (v >> 8) & 0xff;
+}
+
+static void pvc03v_audio_put32(uint8_t *p, uint32_t v)
+{
+    p[0] = v & 0xff;
+    p[1] = (v >> 8) & 0xff;
+    p[2] = (v >> 16) & 0xff;
+    p[3] = (v >> 24) & 0xff;
+}
+
+static void pvc03v_audio_capture(PVC03VState *s)
+{
+    uint32_t len = s->audio_len & ~1u;
+    uint8_t *buf, hdr[44];
+    char *name;
+    FILE *f;
+    MemTxResult res;
+    uint32_t i, nonzero = 0;
+
+    if (!s->audio_path || s->audio_src == 0 || len < 2 ||
+        len > PVC03V_AUDIO_MAX_BYTES) {
+        if (s->audio_trace) {
+            error_report("pvc03v.audio: skip capture src=%#x len=%u",
+                         s->audio_src, s->audio_len);
+        }
+        return;
+    }
+    if (s->audio_captures >= 32) {
+        return;
+    }
+
+    name = s->audio_captures == 0 ? g_strdup(s->audio_path) :
+           g_strdup_printf("%s.%02d", s->audio_path, s->audio_captures);
+    buf = g_malloc(len);
+    res = address_space_read(&address_space_memory, s->audio_src,
+                             MEMTXATTRS_UNSPECIFIED, buf, len);
+    if (res != MEMTX_OK) {
+        error_report("pvc03v.audio: read failed src=%#x len=%u",
+                     s->audio_src, len);
+        g_free(buf);
+        g_free(name);
+        return;
+    }
+    for (i = 0; i + 1 < len; i += 2) {
+        if (buf[i] || buf[i + 1]) {
+            nonzero++;
+        }
+    }
+
+    memcpy(hdr, "RIFF", 4);
+    pvc03v_audio_put32(hdr + 4, 36 + len);
+    memcpy(hdr + 8, "WAVEfmt ", 8);
+    pvc03v_audio_put32(hdr + 16, 16);
+    pvc03v_audio_put16(hdr + 20, 1);       /* PCM */
+    pvc03v_audio_put16(hdr + 22, 1);       /* mono */
+    pvc03v_audio_put32(hdr + 24, 44100);
+    pvc03v_audio_put32(hdr + 28, 44100 * 2);
+    pvc03v_audio_put16(hdr + 32, 2);
+    pvc03v_audio_put16(hdr + 34, 16);
+    memcpy(hdr + 36, "data", 4);
+    pvc03v_audio_put32(hdr + 40, len);
+
+    f = fopen(name, "wb");
+    if (!f) {
+        error_report("pvc03v.audio: cannot open %s", name);
+        g_free(buf);
+        g_free(name);
+        return;
+    }
+    fwrite(hdr, 1, sizeof(hdr), f);
+    fwrite(buf, 1, len, f);
+    fclose(f);
+    error_report("pvc03v.audio: captured %s src=%#x bytes=%u nonzero=%u",
+                 name, s->audio_src, len, nonzero);
+    s->audio_captures++;
+    g_free(buf);
+    g_free(name);
+}
+
+static uint64_t pvc03v_audio_cap_read(void *opaque, hwaddr offset,
+                                      unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint8_t *p = memory_region_get_ram_ptr(&s->sysctl) +
+                 (PVC03V_AUDIO_BASE - PVC03V_SYSCTL_BASE);
+    uint64_t v = 0;
+    unsigned i;
+
+    if (offset + size > PVC03V_AUDIO_SIZE) {
+        return 0;
+    }
+    for (i = 0; i < size; i++) {
+        v |= (uint64_t)p[offset + i] << (8 * i);
+    }
+    return v;
+}
+
+static void pvc03v_audio_cap_write(void *opaque, hwaddr offset,
+                                   uint64_t value, unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint8_t *p = memory_region_get_ram_ptr(&s->sysctl) +
+                 (PVC03V_AUDIO_BASE - PVC03V_SYSCTL_BASE);
+    unsigned i;
+
+    if (offset + size > PVC03V_AUDIO_SIZE) {
+        return;
+    }
+    for (i = 0; i < size; i++) {
+        p[offset + i] = (value >> (8 * i)) & 0xff;
+    }
+    if (s->audio_trace) {
+        error_report("pvc03v.audio: write +%#x = %#x size=%u",
+                     (unsigned)offset, (unsigned)value, size);
+    }
+    if (offset == 0x18) {
+        s->audio_src = value;
+    } else if (offset == 0x1c) {
+        s->audio_len = value;
+        pvc03v_audio_capture(s);
+    }
+}
+
+static const MemoryRegionOps pvc03v_audio_cap_ops = {
+    .read = pvc03v_audio_cap_read,
+    .write = pvc03v_audio_cap_write,
     .endianness = DEVICE_NATIVE_ENDIAN,
     .valid = { .min_access_size = 1, .max_access_size = 4 },
 };
@@ -2631,6 +3034,58 @@ static const MemoryRegionOps pvc03v_syscon_ops = {
 /* OSD scanout and virtual key controller                              */
 /* ------------------------------------------------------------------ */
 
+/*
+ * Virtual control panel.  Emulator-only debug surface outside every
+ * firmware-accessed window so enabling it cannot perturb the boot chain.
+ */
+static uint64_t pvc03v_ctl_read(void *opaque, hwaddr offset, unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint32_t v;
+
+    switch (offset & ~3u) {
+    case PVC03V_CTL_DRIVE:   v = s->ctl_drive_dial; break;
+    case PVC03V_CTL_MODE:    v = s->ctl_mode_dial; break;
+    case PVC03V_CTL_BATTERY: v = s->ctl_battery; break;
+    case PVC03V_CTL_AUX:     v = s->ctl_aux; break;
+    case PVC03V_CTL_FLAGS:   v = s->ctl_flags; break;
+    default:                 v = 0; break;
+    }
+    return (v >> ((offset & 3) * 8)) & ((1ull << (size * 8)) - 1);
+}
+
+static void pvc03v_ctl_write(void *opaque, hwaddr offset,
+                             uint64_t value, unsigned size)
+{
+    PVC03VState *s = opaque;
+    uint32_t mask = (size == 4) ? 0xffffffffu : ((1u << (size * 8)) - 1);
+    unsigned shift = (offset & 3) * 8;
+    uint32_t *reg;
+
+    switch (offset & ~3u) {
+    case PVC03V_CTL_DRIVE:   reg = &s->ctl_drive_dial; break;
+    case PVC03V_CTL_MODE:    reg = &s->ctl_mode_dial; break;
+    case PVC03V_CTL_BATTERY: reg = &s->ctl_battery; break;
+    case PVC03V_CTL_AUX:     reg = &s->ctl_aux; break;
+    case PVC03V_CTL_FLAGS:   reg = &s->ctl_flags; break;
+    default:
+        return;
+    }
+    *reg = (*reg & ~(mask << shift)) | (((uint32_t)value & mask) << shift);
+    if ((offset & ~3u) == PVC03V_CTL_FLAGS) {
+        fprintf(stderr, "pvc03v.ctl: flags=0x%x (power_off=%d)\n",
+                s->ctl_flags,
+                !!(s->ctl_flags & PVC03V_CTL_FLAG_POWER_OFF));
+    }
+}
+
+static const MemoryRegionOps pvc03v_ctl_ops = {
+    .read = pvc03v_ctl_read,
+    .write = pvc03v_ctl_write,
+    .endianness = DEVICE_NATIVE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
 static uint32_t pvc03v_key_bit(QKeyCode q)
 {
     switch (q) {
@@ -2638,17 +3093,26 @@ static uint32_t pvc03v_key_bit(QKeyCode q)
     case Q_KEY_CODE_DOWN:    return 0x00000001; /* DOWN */
     case Q_KEY_CODE_LEFT:    return 0x00000002; /* LEFT */
     case Q_KEY_CODE_RIGHT:   return 0x00000010; /* RIGHT */
-    case Q_KEY_CODE_RET:     return 0x00000020; /* CENTER */
+    case Q_KEY_CODE_RET:
+    case Q_KEY_CODE_KP_ENTER: return 0x00000020; /* CENTER */
     case Q_KEY_CODE_ESC:     return 0x00004000; /* Q_MENU */
     case Q_KEY_CODE_SPC:     return 0x00000800; /* SHUTTER_FULL */
-    case Q_KEY_CODE_TAB:     return 0x00000400; /* MOVIE */
+    case Q_KEY_CODE_TAB:     return 0x00000400; /* MOVIE / AF-ON */
     case Q_KEY_CODE_A:       return 0x00000200; /* SHUTTER_HALF */
-    case Q_KEY_CODE_D:       return 0x00000080; /* DISPLAY */
-    case Q_KEY_CODE_P:       return 0x00000040; /* PLAY */
+    case Q_KEY_CODE_D:       return 0x00000080; /* DISPLAY / PLAY */
+    case Q_KEY_CODE_P:       return 0x00000040; /* PLAY (ADC) */
     case Q_KEY_CODE_F:       return 0x00002000; /* AF_AE_LOCK */
     case Q_KEY_CODE_BACKSPACE:
     case Q_KEY_CODE_DELETE:  return 0x00000100; /* DELETE / BACK */
     case Q_KEY_CODE_E:       return 0x00008000; /* LCD_EVF */
+    case Q_KEY_CODE_I:       return 0x01000000; /* ISO */
+    case Q_KEY_CODE_F1:      return 0x00100000; /* Fn1 */
+    case Q_KEY_CODE_F5:      return 0x00800000; /* Fn5 */
+    /* Numeric keypad acts as the AF joystick (ADC block 0 ch 5). */
+    case Q_KEY_CODE_KP_4:    return 0x00010000; /* AF joystick LEFT */
+    case Q_KEY_CODE_KP_8:    return 0x00020000; /* AF joystick UP */
+    case Q_KEY_CODE_KP_6:    return 0x00040000; /* AF joystick RIGHT */
+    case Q_KEY_CODE_KP_2:    return 0x00080000; /* AF joystick DOWN */
     default:                 return 0;
     }
 }
@@ -2748,6 +3212,35 @@ static const MemoryRegionOps pvc03v_key_ops = {
     .valid = { .min_access_size = 4, .max_access_size = 4 },
 };
 
+/* Emulator-only Live View test pattern.  The DMP background alpha=0 is
+ * replaced with SMPTE-style bars (plus a bottom grayscale ramp), useful for
+ * UI/layout work until a real sensor/IPU stream exists. */
+static void pvc03v_liveview_pixel(int x, int y, int w, int h,
+                                  uint8_t *r, uint8_t *g, uint8_t *b)
+{
+    static const uint8_t bars[8][3] = {
+        { 235, 235, 235 }, { 235, 235,  16 }, {  16, 235, 235 },
+        {  16, 235,  16 }, { 235,  16, 235 }, { 235,  16,  16 },
+        {  16,  16, 235 }, {  16,  16,  16 },
+    };
+    int bar;
+
+    if (y >= (h * 3) / 4) {
+        uint8_t v = (uint8_t)((x * 255) / (w > 0 ? w - 1 : 1));
+        *r = *g = *b = v;
+        return;
+    }
+    bar = (x * 8) / (w > 0 ? w : 1);
+    if (bar < 0) {
+        bar = 0;
+    } else if (bar > 7) {
+        bar = 7;
+    }
+    *r = bars[bar][0];
+    *g = bars[bar][1];
+    *b = bars[bar][2];
+}
+
 static void pvc03v_osd_refresh(PVC03VState *s)
 {
     DisplaySurface *surface;
@@ -2791,6 +3284,9 @@ static void pvc03v_osd_refresh(PVC03VState *s)
                 uint8_t b = px & 0xffu;
                 uint8_t bg_r = 22, bg_g = 25, bg_b = 30;
 
+                if (s->liveview_pattern) {
+                    pvc03v_liveview_pixel(x, y, w, h, &bg_r, &bg_g, &bg_b);
+                }
                 if (a == 0) {
                     r = bg_r; g = bg_g; b = bg_b;
                 } else if (a != 255) {
@@ -2825,13 +3321,17 @@ static void pvc03v_osd_refresh(PVC03VState *s)
             uint8_t g = src[2];
             uint8_t r = src[3];
             uint8_t bg = ((x >> 5) ^ (y >> 5)) & 1 ? 24 : 28;
+            uint8_t bg_r = bg, bg_g = bg + 2, bg_b = bg + 4;
 
+            if (s->liveview_pattern) {
+                pvc03v_liveview_pixel(x, y, w, h, &bg_r, &bg_g, &bg_b);
+            }
             if (a == 0) {
-                r = g = b = bg;
+                r = bg_r; g = bg_g; b = bg_b;
             } else if (a != 255) {
-                r = (r * a + bg * (255 - a)) / 255;
-                g = (g * a + (bg + 2) * (255 - a)) / 255;
-                b = (b * a + (bg + 4) * (255 - a)) / 255;
+                r = (r * a + bg_r * (255 - a)) / 255;
+                g = (g * a + bg_g * (255 - a)) / 255;
+                b = (b * a + bg_b * (255 - a)) / 255;
             }
             line[x] = (uint32_t)r << 16 | (uint32_t)g << 8 | b;
             src += 4;
@@ -3615,6 +4115,8 @@ static void pvc03v_reset(void *opaque)
         s->nand_block = 0;
         s->nand_pos = 0;
         pvc03v_nand_fifo_clear(s);
+        pvc03v_nand_wr_reset(s);
+        s->nand_status_fail = false;
         s->nand_fifo_head = 0;
         s->nand_fifo_tail = 0;
         s->nand_fifo_count = 0;
@@ -3687,6 +4189,194 @@ static void pvc03v_reset(void *opaque)
     }
 }
 
+/* ---- out-of-band service channel -------------------------------------
+ * The real camera exposes a vendor USB endpoint for diagnostics.  QEMU
+ * cannot be a USB peripheral, so PVC03V_SVC attaches the same fixed-size
+ * request/reply protocol to a chardev (normally a Unix socket).  The
+ * transport is intentionally outside the guest CPU: it reads/writes guest
+ * RAM like the service firmware does, without modifying the official
+ * boot chain or requiring guest-side code.
+ */
+
+static uint16_t pvc03v_svc_le16(const uint8_t *p)
+{
+    return p[0] | (p[1] << 8);
+}
+
+static uint32_t pvc03v_svc_le32(const uint8_t *p)
+{
+    return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint8_t pvc03v_svc_checksum(const uint8_t *p, size_t len)
+{
+    unsigned sum = 0;
+    size_t i;
+
+    for (i = 1; i + 2 < len; i++) {
+        sum += p[i];
+    }
+    return sum & 0xff;
+}
+
+static void pvc03v_svc_finish(uint8_t *reply, size_t len)
+{
+    reply[len - 2] = pvc03v_svc_checksum(reply, len);
+    reply[len - 1] = 0;
+}
+
+static void pvc03v_svc_handle(PVC03VState *s, const uint8_t *req, size_t len)
+{
+    uint8_t reply[1030];
+    size_t rlen = req[0] == 0x01 ? 1030 : 16;
+    uint8_t op = req[3];
+    uint32_t addr;
+    uint16_t value;
+    MemTxResult res;
+
+    memset(reply, 0, sizeof(reply));
+    reply[0] = req[0];
+    reply[1] = 0x00;
+    reply[2] = 0xff;
+
+    if (req[len - 1] != 0 ||
+        req[len - 2] != pvc03v_svc_checksum(req, len)) {
+        if (s->svc_trace) {
+            error_report("pvc03v.svc: bad checksum op=0x%02x", op);
+        }
+        reply[3] = 0x00;
+        pvc03v_svc_finish(reply, rlen);
+        qemu_chr_fe_write_all(&s->svc_chr, reply, rlen);
+        return;
+    }
+
+    switch (op) {
+    case 0x5c: {
+        uint32_t end;
+
+        if (len != 1030) {
+            reply[3] = 0x00;
+            break;
+        }
+        addr = pvc03v_svc_le32(req + 4);
+        end = pvc03v_svc_le32(req + 8);
+        if (end < addr || end - addr != 1024 || (addr & 1023)) {
+            if (s->svc_trace) {
+                error_report("pvc03v.svc: bad 0x5c range 0x%08x..0x%08x",
+                             addr, end);
+            }
+            reply[3] = 0x00;
+            break;
+        }
+        res = address_space_read(&address_space_memory, addr,
+                                 MEMTXATTRS_UNSPECIFIED, reply + 4, 1024);
+        if (res != MEMTX_OK) {
+            if (s->svc_trace) {
+                error_report("pvc03v.svc: 0x5c read failed at 0x%08x", addr);
+            }
+            reply[3] = 0x00;
+            break;
+        }
+        reply[3] = 0x05;
+        if (s->svc_trace) {
+            error_report("pvc03v.svc: read 0x%08x (1 KiB)", addr);
+        }
+        break;
+    }
+    case 0x9b:
+        addr = pvc03v_svc_le32(req + 4);
+        res = address_space_read(&address_space_memory, addr,
+                                 MEMTXATTRS_UNSPECIFIED, &value, 2);
+        if (res != MEMTX_OK) {
+            reply[3] = 0x00;
+            break;
+        }
+        reply[3] = 0x36;
+        reply[4] = value & 0xff;
+        reply[5] = value >> 8;
+        if (s->svc_trace) {
+            error_report("pvc03v.svc: read16 0x%08x = 0x%04x", addr, value);
+        }
+        break;
+    case 0x9c:
+        addr = pvc03v_svc_le32(req + 4);
+        value = pvc03v_svc_le16(req + 8);
+        res = address_space_write(&address_space_memory, addr,
+                                  MEMTXATTRS_UNSPECIFIED, &value, 2);
+        if (res != MEMTX_OK) {
+            reply[3] = 0x00;
+            break;
+        }
+        reply[3] = 0x01;
+        if (s->svc_trace) {
+            error_report("pvc03v.svc: write16 0x%08x = 0x%04x", addr, value);
+        }
+        break;
+    default:
+        if (s->svc_trace) {
+            error_report("pvc03v.svc: unsupported op=0x%02x", op);
+        }
+        reply[3] = 0x00;
+        break;
+    }
+
+    pvc03v_svc_finish(reply, rlen);
+    qemu_chr_fe_write_all(&s->svc_chr, reply, rlen);
+}
+
+static int pvc03v_svc_can_read(void *opaque)
+{
+    PVC03VState *s = opaque;
+
+    return sizeof(s->svc_buf) - s->svc_len;
+}
+
+static void pvc03v_svc_read(void *opaque, const uint8_t *buf, int size)
+{
+    PVC03VState *s = opaque;
+
+    if (size <= 0 || (size_t)size > sizeof(s->svc_buf) - s->svc_len) {
+        return;
+    }
+    memcpy(s->svc_buf + s->svc_len, buf, size);
+    s->svc_len += size;
+
+    while (s->svc_len >= 4) {
+        size_t need = s->svc_buf[0] == 0x01 ? 1030 : 16;
+
+        if (s->svc_len < need) {
+            break;
+        }
+        pvc03v_svc_handle(s, s->svc_buf, need);
+        memmove(s->svc_buf, s->svc_buf + need, s->svc_len - need);
+        s->svc_len -= need;
+    }
+}
+
+static void pvc03v_svc_init(PVC03VState *s)
+{
+    const char *id = getenv("PVC03V_SVC_CHARDEV");
+    Chardev *chr;
+
+    if (!id || !id[0]) {
+        id = "pvc03v-svc";
+    }
+    chr = qemu_chr_find(id);
+    if (!chr) {
+        error_report("pvc03v: PVC03V_SVC=1 but chardev '%s' does not exist",
+                     id);
+        exit(1);
+    }
+    if (!qemu_chr_fe_init(&s->svc_chr, chr, &error_fatal)) {
+        error_report("pvc03v: cannot attach service chardev '%s'", id);
+        exit(1);
+    }
+    s->svc_trace = getenv("PVC03V_SVC_TRACE") != NULL &&
+                   strcmp(getenv("PVC03V_SVC_TRACE"), "0") != 0;
+    qemu_chr_fe_set_handlers(&s->svc_chr, pvc03v_svc_can_read,
+                             pvc03v_svc_read, NULL, NULL, s, NULL, true);
+}
+
 static void pvc03v_unimp(MachineState *machine, const char *name,
                          hwaddr base, hwaddr size)
 {
@@ -3697,6 +4387,63 @@ static void pvc03v_unimp(MachineState *machine, const char *name,
     qdev_prop_set_uint64(dev, "size", size);
     sysbus_realize_and_unref(sbd, &error_fatal);
     sysbus_mmio_map(sbd, 0, base);
+}
+
+/* Boot-ROM assist: the real boot ROM leaves the program payload in DDR
+ * before image3 starts.  When PVC03V_NAND_BOOT=1 is set, unpack it directly
+ * from the NAND program slot (default page 256) instead of requiring host
+ * -device loader. */
+static void pvc03v_nand_preload_program(PVC03VState *s)
+{
+    const char *enable = getenv("PVC03V_NAND_BOOT");
+    const char *page_env = getenv("PVC03V_NAND_BOOT_PAGE");
+    const char *size_env = getenv("PVC03V_NAND_BOOT_SIZE");
+    const char *path = getenv("PVC03V_FLASH");
+    static const uint32_t qoff[4] = { 0, 534, 1060, 1586 };
+    uint32_t page = page_env ? strtoul(page_env, NULL, 0) : 256;
+    uint32_t size = size_env ? strtoul(size_env, NULL, 0) : 0x00fe7000;
+    uint32_t pages, p, q;
+    uint64_t base;
+    gchar *data = NULL;
+    gsize data_len = 0;
+    uint8_t *dst;
+
+    if (!enable || !strcmp(enable, "0")) {
+        return;
+    }
+    if (size == 0 || (size & 0x7ff)) {
+        error_report("pvc03v: PVC03V_NAND_BOOT_SIZE must be a nonzero "
+                     "multiple of 2048");
+        exit(1);
+    }
+    if (!path || !g_file_get_contents(path, &data, &data_len, NULL)) {
+        error_report("pvc03v: PVC03V_NAND_BOOT requires a readable "
+                     "PVC03V_FLASH image");
+        exit(1);
+    }
+    pages = size / 2048;
+    base = (uint64_t)page * PVC03V_NAND_PAGE_SIZE;
+    if (base + (uint64_t)pages * PVC03V_NAND_PAGE_SIZE > data_len) {
+        error_report("pvc03v: NAND boot program pages %u..%u exceed flash "
+                     "length %zu", page, page + pages - 1, data_len);
+        exit(1);
+    }
+
+    dst = g_malloc(size);
+    memset(dst, 0xff, size);
+    for (p = 0; p < pages; p++) {
+        for (q = 0; q < 4; q++) {
+            memcpy(dst + (size_t)p * 2048 + q * 512,
+                   data + base + (size_t)p * PVC03V_NAND_PAGE_SIZE + qoff[q],
+                   512);
+        }
+    }
+    address_space_write(&address_space_memory, 0x86280000,
+                        MEMTXATTRS_UNSPECIFIED, dst, size);
+    error_report("pvc03v.nand: preloaded program %u bytes from NAND page %u "
+                 "to 0x86280000", size, page);
+    g_free(dst);
+    g_free(data);
 }
 
 static void pvc03v_init(MachineState *machine)
@@ -3775,6 +4522,8 @@ static void pvc03v_init(MachineState *machine)
                            PVC03V_NAND_FLASH_SIZE, &error_fatal);
     memory_region_add_subregion(sysmem, PVC03V_NAND_FLASH_BASE,
                                 &s->nand_flash);
+    memset(memory_region_get_ram_ptr(&s->nand_flash), 0xff,
+           PVC03V_NAND_FLASH_SIZE);
     if (getenv("PVC03V_FLASH")) {
         ssize_t n = load_image_targphys(getenv("PVC03V_FLASH"),
                                         PVC03V_NAND_FLASH_BASE,
@@ -3789,6 +4538,29 @@ static void pvc03v_init(MachineState *machine)
         /* No image file: trust the whole backing window (e.g. filled
          * through other loader devices). */
         s->nand_flash_len = PVC03V_NAND_FLASH_SIZE;
+    }
+    if (getenv("PVC03V_NAND_EXTEND") &&
+        strcmp(getenv("PVC03V_NAND_EXTEND"), "0") != 0) {
+        s->nand_flash_len = PVC03V_NAND_FLASH_SIZE;
+    }
+
+    s->nand_writable = getenv("PVC03V_FLASH_ALLOW_WRITE") != NULL &&
+                       strcmp(getenv("PVC03V_FLASH_ALLOW_WRITE"), "0") != 0;
+    s->nand_save_path = getenv("PVC03V_FLASH_SAVE");
+    if (s->nand_save_path && s->nand_save_path[0]) {
+        if (pvc03v_nand_same_file(s->nand_save_path,
+                                  getenv("PVC03V_FLASH"))) {
+            error_report("pvc03v: refusing to save over NAND input image '%s'",
+                         s->nand_save_path);
+            exit(1);
+        }
+        if (!s->nand_writable) {
+            error_report("pvc03v: PVC03V_FLASH_SAVE requires "
+                         "PVC03V_FLASH_ALLOW_WRITE=1");
+            exit(1);
+        }
+        s->nand_save_notifier.notify = pvc03v_nand_save_notify;
+        qemu_add_exit_notifier(&s->nand_save_notifier);
     }
 
     /* Media/DSP microcode window (see PVC03V_MEDIA_RAM_BASE).  The
@@ -3837,6 +4609,15 @@ static void pvc03v_init(MachineState *machine)
     memory_region_init_ram(&s->sysctl, NULL, "pvc03v.sysctl",
                            PVC03V_SYSCTL_SIZE, &error_fatal);
     memory_region_add_subregion(sysmem, PVC03V_SYSCTL_BASE, &s->sysctl);
+
+    s->audio_path = getenv("PVC03V_AUDIO_CAPTURE");
+    s->audio_trace = getenv("PVC03V_AUDIO_TRACE") != NULL;
+    if ((s->audio_path && s->audio_path[0]) || s->audio_trace) {
+        memory_region_init_io(&s->audio_cap, NULL, &pvc03v_audio_cap_ops, s,
+                              "pvc03v.audio_cap", PVC03V_AUDIO_SIZE);
+        memory_region_add_subregion_overlap(sysmem, PVC03V_AUDIO_BASE,
+                                            &s->audio_cap, 2);
+    }
 
     /* Bring-up: stage-completion bits (see pvc03v_stage_status_read). */
     if (getenv("PVC03V_STAGE_STATUS_STUB") == NULL ||
@@ -3908,9 +4689,9 @@ static void pvc03v_init(MachineState *machine)
             { 0x7F08103CULL, 0x00000100u, true,  "pvc03v.gpio_del" },
             { 0x7F081038ULL, 0x00000200u, false, "pvc03v.gpio_shalf" },
             { 0x7F080420ULL, 0x00000400u, false, "pvc03v.gpio_movie" },
-            { 0x7F08101CULL, 0x00000000u, false, "pvc03v.gpio_iso" },
-            { 0x7F081018ULL, 0x00000000u, false, "pvc03v.gpio_fn5" },
-            { 0x7F082C3CULL, 0x00000000u, false, "pvc03v.gpio_fn1" },
+            { 0x7F08101CULL, 0x01000000u, false, "pvc03v.gpio_iso" },
+            { 0x7F081018ULL, 0x00800000u, false, "pvc03v.gpio_fn5" },
+            { 0x7F082C3CULL, 0x00100000u, false, "pvc03v.gpio_fn1" },
             { 0x7F08104CULL, 0x00000000u, false, "pvc03v.gpio_sw4c" },
         };
         int b;
@@ -4043,6 +4824,10 @@ static void pvc03v_init(MachineState *machine)
      * (pattern changed).  Purely a host-side observation aid; the guest
      * sees the same RAM it would otherwise see.
      */
+    s->liveview_pattern = getenv("PVC03V_LIVEVIEW_TEST_PATTERN") != NULL &&
+                          strcmp(getenv("PVC03V_LIVEVIEW_TEST_PATTERN"),
+                                 "0") != 0;
+
     if (getenv("PVC03V_OSD_SENTINEL") != NULL &&
         strcmp(getenv("PVC03V_OSD_SENTINEL"), "0") != 0) {
         memset(s->osd_ptr, 0xa5, (size_t)PVC03V_OSD_STRIDE * 720);
@@ -4116,6 +4901,25 @@ static void pvc03v_init(MachineState *machine)
                   qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 1000);
     }
 
+    /* ---- virtual control panel -------------------------------------- */
+    {
+        const char *e;
+
+        e = getenv("PVC03V_DRIVE_DIAL");
+        s->ctl_drive_dial = e ? (uint32_t)strtoul(e, NULL, 0) : 0;
+        e = getenv("PVC03V_MODE_DIAL");
+        s->ctl_mode_dial = e ? (uint32_t)strtoul(e, NULL, 0) : 0;
+        e = getenv("PVC03V_BATTERY_ADC");
+        s->ctl_battery = e ? (uint32_t)strtoul(e, NULL, 0) : 0x380;
+        e = getenv("PVC03V_AUX_ADC");
+        s->ctl_aux = e ? (uint32_t)strtoul(e, NULL, 0) : 0x3ff;
+        s->ctl_flags = 0;
+    }
+    memory_region_init_io(&s->ctl, NULL, &pvc03v_ctl_ops, s,
+                          "pvc03v.ctl", PVC03V_CTL_SIZE);
+    memory_region_add_subregion_overlap(sysmem, PVC03V_CTL_BASE,
+                                        &s->ctl, 1);
+
     /* ---- virtual key controller ------------------------------------- */
     memory_region_init_io(&s->key, NULL, &pvc03v_key_ops, s,
                           "pvc03v.key", 0x1000);
@@ -4124,6 +4928,12 @@ static void pvc03v_init(MachineState *machine)
     s->key_irq = qdev_get_gpio_in(s->gic, PVC03V_IRQ_KEY);
     s->key_trace = (getenv("PVC03V_KEY_TRACE") != NULL &&
                     strcmp(getenv("PVC03V_KEY_TRACE"), "0") != 0);
+
+    /* ---- out-of-band service chardev (opt-in) ----------------------- */
+    if (getenv("PVC03V_SVC") != NULL &&
+        strcmp(getenv("PVC03V_SVC"), "0") != 0) {
+        pvc03v_svc_init(s);
+    }
 
     /* ---- DMP SMAPH-H OpenVG/2D GPU at 0x7C168000 -------------------- */
     if (getenv("PVC03V_DMP_GPU") == NULL ||
@@ -4264,6 +5074,9 @@ static void pvc03v_init(MachineState *machine)
         }
         s->kernel_loaded = true;
     }
+    /* Keep this after all RAM/window setup so later init steps cannot
+     * overwrite the boot-ROM program image. */
+    pvc03v_nand_preload_program(s);
     if (s->kernel_loaded || s->demo_mode) {
         qemu_register_reset(pvc03v_reset, s);
         /* set_pc for the initial (pre-reset) boot too */
