@@ -76,11 +76,12 @@ def patch_exact(buf: bytearray, off: int, expected: bytes, replacement: bytes, l
 def verify_zh_glyphs(osd: bytes, text: str):
     for ch in text:
         pat = ch.encode("utf-16le")
-        idx = osd.find(pat, 0x870000, 0x895000)
+        lo, hi = (0x700000, 0x950000) if ord(ch) < 0x80 else (0x870000, 0x895000)
+        idx = osd.find(pat, lo, hi)
         if idx < 0 or (idx % 2) != 0:
             raise SystemExit(
-                f"ABORT: character '{ch}' (U+{ord(ch):04X}) not found in Simplified Chinese string table; "
-                f"refusing to emit missing glyph!"
+                f"ABORT: character '{ch}' (U+{ord(ch):04X}) not found in verified UI string table "
+                f"({lo:#x}..{hi:#x}); refusing to emit missing glyph!"
             )
 
 

@@ -150,7 +150,7 @@ def main() -> int:
     ap.add_argument("--load-addr", type=lambda x: int(x, 0), default=None)
     ap.add_argument("--entry-off", type=lambda x: int(x, 0), default=None)
     ap.add_argument("--bss-size", type=lambda x: int(x, 0), default=None)
-    ap.add_argument("--min-ver", type=lambda x: int(x, 0), default=0x0270)
+    ap.add_argument("--min-ver", type=lambda x: int(x, 0), default=0x0200)
     ap.add_argument("--max-ver", type=lambda x: int(x, 0), default=0x0290)
     ap.add_argument("--name", default="luminol_mod")
     ap.add_argument("--flags", type=lambda x: int(x, 0), default=0)

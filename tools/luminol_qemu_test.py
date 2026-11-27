@@ -33,7 +33,8 @@ from s5_qemu_run import BASE_ENV, QEMU  # noqa: E402
 from s5svc_qemu import Service, read_bytes, write_bytes  # noqa: E402
 
 PROG_STOCK = os.path.join(ROOT, "output/decrypted/program.bin")
-PROG_LUM = os.path.join(ROOT, "output/luminol/program_v281_luminol.bin")
+PROG_LUM = os.path.join(ROOT, "output/luminol/program_v20_luminol.bin")
+EXPECT_BODY_VER = 0x0200
 MOD_HELLO_BIN = os.path.join(ROOT, "output/luminol/mod_hello.bin")
 LUMINOL_BIN = os.path.join(ROOT, "output/luminol/LUMINOL.BIN")
 
@@ -97,7 +98,7 @@ def check_red_zone_untouched():
 
 
 def gate_a_ui_regression():
-    print("\n--- Gate A: Normal UI boot regression (program_v281_luminol.bin) ---")
+    print("\n--- Gate A: Normal UI boot regression (program_v20_luminol.bin) ---")
     p = subprocess.run(
         [
             sys.executable,
@@ -135,7 +136,7 @@ def gate_a_ui_regression():
 
 
 def gate_b_osd_regression():
-    print("\n--- Gate B: Factory OSD self-test regression (program_v281_luminol.bin) ---")
+    print("\n--- Gate B: Factory OSD self-test regression (program_v20_luminol.bin) ---")
     p = subprocess.run(
         [
             sys.executable,
@@ -296,12 +297,12 @@ def gate_c_cortex_a7_stub_cases():
                 try:
                     with Service(path=sock, connect_timeout=1.0) as svc:
                         ver = struct.unpack("<H", read_bytes(svc, 0x863B0000, 2))[0]
-                    if ver == 0x0281:
+                    if ver == EXPECT_BODY_VER:
                         break
                 except Exception:
                     pass
             time.sleep(0.4)
-        assert ver == 0x0281, f"expected body_ver 0x0281, got {ver:#x}"
+        assert ver == EXPECT_BODY_VER, f"expected body_ver {EXPECT_BODY_VER:#x}, got {ver:#x}"
         # Give RTOS a moment to finish early zeroing of 0x06370000
         time.sleep(3.0)
 
@@ -330,7 +331,7 @@ def gate_c_cortex_a7_stub_cases():
             assert d1["mod_rc"] == 0x20261127
             assert d1["mod_name"] == "luminol_hello"
             assert d1["reserved"][0] == 0x314F4C48  # "HLO1"
-            assert d1["reserved"][1] == 0x00010281  # api_ver=1, body_ver=0x0281
+            assert d1["reserved"][1] == (0x00010000 | EXPECT_BODY_VER)  # api_ver=1, body_ver
             assert d1["reserved"][2] == 0x00FF0001  # drive=0xFF, bss_ok=1
             assert d1["reserved"][3] == 0xCAFEBABE
 

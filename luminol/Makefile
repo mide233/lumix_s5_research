@@ -38,7 +38,7 @@ $(OUT_DIR)/LUMINOL.BIN: $(OUT_DIR)/mod_hello.bin $(OUT_DIR)/mod_hello.elf
 	  --input $(OUT_DIR)/mod_hello.bin \
 	  --elf $(OUT_DIR)/mod_hello.elf \
 	  --name luminol_hello \
-	  --min-ver 0x0270 --max-ver 0x0290 \
+	  --min-ver 0x0200 --max-ver 0x0290 \
 	  -o $@
 
 $(OUT_DIR)/luminol_ram_dryrun.elf: luminol_ram_dryrun.c luminol_api.h luminol_ram_dryrun.ld | $(OUT_DIR)

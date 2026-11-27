@@ -20,11 +20,11 @@
 # 1. 编译 Stub、示例 LUMINOL.BIN 与真机 RAM 预演触发器
 make -C luminol
 
-# 2. 打包单分区官方菜单安装包（Plan B + Luminol Stub，仅改 program 分区）
-python3 tools/mk_custom_upd.py --body-ver 0x0281 --pkg-ver 0x0281 --plan-b --prog-only \
-  --luminol output/luminol/luminol_stub.bin \
-  --save-prog output/luminol/program_v281_luminol.bin \
-  -o output/luminol/S5___V281_luminol.bin
+# 2. 打包官方菜单安装包（Plan B + Luminol Stub，机身显示 Ver.2.0 + 菜单「原神，启动!」，外壳版本 0x0281 兼容从 Ver.2.8 直刷）
+python3 tools/mk_custom_upd.py --body-ver 0x0200 --pkg-ver 0x0281 --plan-b \
+  --luminol output/luminol/luminol_stub.bin --menu-text "原神，启动!" \
+  --save-prog output/luminol/program_v20_luminol.bin \
+  -o output/luminol/S5___V20_luminol.bin
 
 # 3. 运行 Phase 2 QEMU 三道门禁（红区审计 + Cortex-A7 7 用例 + UI/OSD 回归）
 python3 tools/luminol_qemu_test.py
@@ -48,5 +48,5 @@ python3 tools/mk_luminol.py --inspect output/luminol/LUMINOL.BIN
      sudo /opt/venv/bin/python3 tools/luminol_dryrun_ctrl.py restore
      ```
 2. **一次性官方菜单装机**：
-   - 预演通过后，将 `output/luminol/S5___V281_luminol.bin` 拷到 SD 卡根目录，通过相机 **`MENU → 扳手 → 其他 → 版本显示 → 固件更新`** 刷入；
+   - 预演通过后，将 `output/luminol/S5___V20_luminol.bin`（`Ver.2.0` + `原神，启动!`）与新版 `output/luminol/LUMINOL.BIN`（`min_ver=0x0200`）拷到 SD 卡根目录，通过相机 **`MENU → 扳手 → 其他 → 版本显示 → 固件更新`** 刷入；
    - 此后正常开机即自动加载 `a:\LUMINOL.BIN`（按住 **`Q.MENU`** 开机可跳过），不再需要刷机。
