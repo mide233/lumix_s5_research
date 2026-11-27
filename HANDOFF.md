@@ -21,14 +21,12 @@
     i.e., `b #0x068c7098; nop`) that accepts `payload[0]==0` unsigned containers while enforcing
     full CRC32 + per-partition SHA-256 (`verify_enabled=1`) and preserving 100% untouched official
     `S5___V29.bin` ECDSA-P256 rollback.
-  - Verified all 3 crypto cases in QEMU (`strict=1, skip_sw=0`), installed 1-entry `MC801_v27_planb.upd`
-    via staged Service-USB payloads (`payloads/s5_upd_{dryrun,flash}.c`, `tools/s5_stage_ctrl.py`, clean
-    high-DDR window `0x28000000`), and **successfully flashed self-repacked `output/custom_v28/S5___V28.bin`
-    (`Ver.2.8` + Plan B + `原神启动`, `N=2` `program`+`osdover`) directly via the camera's official
-    menu (`版本显示 → 固件更新`) with zero USB and zero errors**.
-  - Current real S5 state: permanently running **`Ver.2.8` + Plan B + `原神启动`**, focus hook clean,
-    boot chain (`loader1/2/3`, `image3`) and EEPROM (`eep_*`) 100% untouched, instant rollback via
-    stock `official_firmware/S5___V29.bin` intact.
+  - Verified all 3 crypto cases in QEMU (`strict=1, skip_sw=0`), installed Plan B via staged Service-USB
+    payloads (`payloads/s5_upd_{dryrun,flash}.c`, `tools/s5_stage_ctrl.py`, high-DDR window `0x28000000`),
+    and verified official-menu zero-USB flashing (`S5___V28.bin` → `S5___V20_luminol.bin`).
+  - Current real S5 state: permanently running **Luminol `Ver.2.0` (`0x0200`) + Plan B + menu marker `原神，启动!` + 1,314 B resident SD Modloader**,
+    focus hook clean (`f0b591b00d460446`), boot chain (`loader1/2/3`, `image3`) and EEPROM (`eep_*`) 100% untouched,
+    instant rollback via stock `official_firmware/S5___V29.bin` intact.
 - **Recovery, Unbrick & Official Hidden Boot Matrix (`notes/RECOVERY_AND_SAFETY.md`) — ALL 4 CHANNELS REAL-HARDWARE VERIFIED**:
   - Proven that `loader1/2/3` and `image3` contain **zero SDHCI/USB/UART-console recovery paths** and no backup `program` slot; all software recovery lives in `program.bin`.
   - Real-hardware PCB GPIO & 5-position Left Drive Mode Dial (`0x88E21132`, `ADC Block 0 ch 1`) calibration (`0x7F080420` = **`AF-ON`**, `0x7F080050` = **`PLAY`**) decoded Panasonic's symmetric **`AF-ON + PLAY` × Left Drive Dial** trio at `0x063C8A58 -> 0x063C8BE2` (runs **before** `postboot`/`osdover`/GPU/Linux/UI):

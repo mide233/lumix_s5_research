@@ -68,4 +68,4 @@
 - Ghidra 漏识别的函数已用 capstone 手工反汇编补齐（boot/updater/storage 等均标注）。
 - 代码中保留的 `DAT_xxxx` 注释是原 Ghidra 池标签，供回溯核对；正文引用已解析为命名常量/结构体字段。
 - 所有 `.c` 均经 `gcc -fsyntax-only`（部分用 ARM GCC）语法核对；逻辑正确性以 notes 证据链与真机实证为准。
-- 协处理器容器编码未解、postboot1/3/5 压缩体未破——这两处是已知边界，见 `coproc/` 与 `notes/CANDIDATE_PATHS_CHECKLIST.md`。
+- 协处理器容器编码未解、postboot1/3/5 压缩体未破——这两处是已知边界，见 `coproc/` 与 `notes/DECRYPTED_PRODUCTS_ANALYSIS.md`。

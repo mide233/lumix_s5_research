@@ -19,7 +19,9 @@ analysis/program_keystream.bin
 # lumix-firmware-research: https://github.com/flickering-star/lumix-firmware-research
 # doomgeneric:             https://github.com/ozkl/doomgeneric
 # Lumix_Tool (fat_load 等源码归宿): https://github.com/USER-HFC/Lumix_Tool
+# --- 外部克隆仓库与临时实验区 ---
 notes/repos/
+playground/
 
 # --- vendored Python 库（56M，pip 可装 unicorn==2.1.4）---
 .pylib/

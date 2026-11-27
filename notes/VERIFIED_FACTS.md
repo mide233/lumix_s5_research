@@ -2,7 +2,7 @@
 
 > 创建：2026-11-24（probe 轮1 实测后）；**最近更新：2026-11-27（补充 QEMU 硬件实证索引 & 校正产物路径）**  
 > 原则：**本文档只收录真机或固件反汇编/仿真交叉实证过的结论**，每条附证据。与旧文档冲突时以本文档为准。  
-> 旧约定作废声明见 §6。相关：`notes/PROJECT_GOAL_AND_PLAN.md`（目标）、`notes/CANDIDATE_PATHS_CHECKLIST.md`（路线）、`notes/DECRYPTION_WORKLOG.md`（解密记录）、`notes/QEMU.md`（QEMU 硬件模型与外设寄存器实证）。
+> 旧约定作废声明见 §6。相关：`notes/SD_MODLOADER_PLAN.md`（Luminol 架构与计划）、`notes/RECOVERY_AND_SAFETY.md`（防砖与四通道恢复）、`notes/DECRYPTION_WORKLOG.md`（解密记录）、`notes/QEMU.md`（QEMU 硬件模型与外设寄存器实证）。
 
 ---
 
@@ -218,4 +218,7 @@ r3 = start_lba     （SDHC 卡地址=扇区单位）
   - 在 `program.bin` 中定位并经 **QEMU + 真机实测双闭环**验证了独立于 `postboot`/`osdover`/UI 的**早启动紧急 SD 盲刷通道**（`0x063C8A58 → 0x063C8BE2 → 0x063CA7A6`）：
     - 真机实测按键 GPIO：`0x7F080420` (`raw 0x2000`) = **`AF-ON`**，`0x7F080050` (`raw 0x0400`) = **`PLAY`（回放键）**；左肩驱动模式拨盘 5 档实测：`单拍=670→2`（`AF-ON + PLAY` 进通道 3 服务模式 `0x062B5C26=2`）、`连拍I=490→0`、`连拍II=319→7`（`AF-ON + PLAY + SD` 置 `0x08AA96F4=1`，实证为 **L 卡口镜头强制刷机/镜头救砖模式**：`0x068C5646` 跳过 `.lin` 镜头型号/版本校验返回 `0x33` 强制放行，并屏蔽坏镜头 AF/OIS 报错）、`定格动画=160→4`、**`自拍计时=0→3`**（`AF-ON + PLAY` + SD 插卡进**通道 4 机身盲刷**）。
     - 通道 4 在加载 `osdover`/`postboot` 前自动依次挂载槽 1 (`a:\`) / 槽 2 (`b:\`) 并盲刷 `MC801e.upd` 或 `MC801.upd`（`req->min_ver=0` **完全绕过版本门**；真机实测 `S5___V28.bin` 改名 `MC801.upd` 成功盲刷：黑屏约 30 秒 + 蓝灯慢闪 → 自动重启正常开机，FTL `L=215` 更新至 `P=353`；QEMU 实测 `osdover` 448 页清零变砖仍零崩溃进入）。原厂零补丁永久可用。
-- **当前真机基线（2026-11-27）**：机身永久运行自打包 **`Ver.2.8` + 方案 B + `原神启动`**（经官方菜单无 USB 刷入），对焦 hook 干净（`f0b591b00d460446`），启动链与机身校准区 100% 未触碰，可随时用原厂 `S5___V29.bin` 一键恢复官方 V2.90。
+- **Luminol 常驻 SD 加载器真机实证（2026-11-27）**（详见 `notes/SD_MODLOADER_PLAN.md` 与 `luminol/README.md`）：
+  - **不可变 ROM 洞**：`0x06351000..0x0635F000`（56 KiB 全 `0xFF`，`program.bin == s5_program_ram.bin`，全镜像 0 引用，MMU `XN=0, AP=3`）用于驻留 1,314 B Luminol Stub（`data=0, bss=0`）；`0x06370000..0x063AFFFF`（256 KiB）开机清零且受稀疏 FTL 跳过，用于运行时 `once_flag` 状态页（`0x06370000`）与 `LUMINOL.BIN` 252 KiB 运行窗口（`0x06371000`）。
+  - **绿区挂载 Hook & 官方 VFS API**：正常模式存储任务两处 `bl 0x065d3fba`（`vfs_mount`）调用点为 `0x0646F8DC`（`64f16dfb`）与 `0x0646FE98`（`64f18ff8`），挂载返回 0 时驱动器表已就绪且无调用者持锁；官方 VFS 文件包装位于 `0x0685C661`（`open`）/ `0x0685C813`（`close`）/ `0x0685C821`（`read`）/ `0x0685C851`（`write`）/ `0x0685C881`（`seek`）/ `0x0685C905`（`size`），原生支持 FAT32 + exFAT + `a:\` / `b:\`。
+  - **当前真机基线（2026-11-27）**：机身永久运行 **Luminol `Ver.2.0`（`0x0200`）+ 菜单项「`原神，启动!`」+ Plan B + 1,314 B 绿区常驻 SD 加载器**（`output/luminol/S5___V20_luminol.bin`，经官方菜单零 USB 刷入），对焦 hook 原厂纯净（`f0b591b00d460446`）；实测零 USB、零按键正常开机第 1 次 SD 挂载即自动加载并执行 `a:\LUMINOL.BIN`（`LMOK`, `rc=0x20261127`, `HLO1`, `bss_ok=1`）；按住 `Q.MENU`（`0x7F08106C` bit 4 active-low）或拔卡即可 1 秒回纯净状态，官方 `S5___V29.bin` 一键回滚与通道 3/4 100% 完好。

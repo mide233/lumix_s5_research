@@ -56,7 +56,7 @@
 0x68675d8 bl 0x68604fe           ; 日志/进度
 ```
 
-→ 与 DECRYPTION_WORKLOG §4/§5 的 AES 对象 vtable 语义（+0x08=IV / +0x0C=key）及 slot88 key 破案完全自洽。**更新器从 RAM 槽 0x08AB4E88 读 key、从 program 内 0x06F53764 读 ECDSA 公钥**（公钥在明文 program 里，与 KEY_AND_UPDATE_ASSESSMENT §O4 记录一致）。
+→ 与 DECRYPTION_WORKLOG §4/§5 的 AES 对象 vtable 语义（+0x08=IV / +0x0C=key）及 slot88 key 破案完全自洽。**更新器从 RAM 槽 0x08AB4E88 读 key、从 program 内 0x06F53764 读 ECDSA 公钥**（公钥在明文 program 里）。
 
 ### 池区 0x6867724..0x6867790（更新器数据段）
 

@@ -2,7 +2,7 @@
 
 > 本文是**子文档**：记录固件解密/更新器/AES/ECDSA 的技术细节与实验。
 >
-> 项目总目标与 SD 侧载路线见 **`notes/PROJECT_GOAL_AND_PLAN.md`**；文档索引见 **`notes/INDEX.md`**。
+> 项目总目标与 Luminol SD 热加载架构见 **`notes/SD_MODLOADER_PLAN.md`**；文档索引见 **`notes/INDEX.md`**。
 >
 > 目的：把当前进展、地址、代码路径、实验结论和待验证假设写入文档，避免上下文压缩导致细节丢失。
 >

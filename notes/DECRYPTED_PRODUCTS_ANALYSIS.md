@@ -1,7 +1,7 @@
 # S5 官方 V29 解密产物逐项分析（DECRYPTED_PRODUCTS_ANALYSIS）
 
 > 生成：2026-11-24。对象：`output/decrypted/`（48 表项 = 41 加密 + 6 明文 + 1 空 storage）。
-> 上游：`DECRYPTION_WORKLOG.md` §5.1（key 破案配方）、`KEY_AND_UPDATE_ASSESSMENT.md`（容器/更新器）。
+> 上游：`DECRYPTION_WORKLOG.md` §5.1（key 破案配方）、`VERIFIED_FACTS.md`（容器/更新器实证）。
 > 原始明细：`output/decrypted_analysis_raw.txt`（未入库）。
 
 ---

@@ -2,7 +2,7 @@
  * net —— LUMIX DC-S5 rootfs2 用户态守护"总启动器"
  * 重建自 Ghidra 反编译产物 output/decompiled/net/（V29 固件，ARM EABI5 Cortex-A7）
  * 原始二进制: output/decrypted_extracted/rootfs2/usr/pvc/bin/net (5552B, 已剥离符号)
- * 由 rootfs1 的 /etc/init.d/netstart 以 root 执行（notes/CANDIDATE_PATHS_CHECKLIST.md 已证）。
+ * 由 rootfs1 的 /etc/init.d/netstart 以 root 执行（notes/RE_PSM_CGI.md 已证）。
  *
  * 一句话职责：fork 出 7 个网络侧守护子进程（picm/link/psm/lvdp/nws/bt/linuxutil），
  * 然后永久 sleep 充当"不会退出"的父进程；SIGCHLD 由收割器回收，不重启子进程。

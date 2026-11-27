@@ -41,10 +41,7 @@
 | `notes/SD_MODLOADER_PLAN.md` | **Luminol 常驻 SD 自定义二进制加载器（`LUMINOL.BIN` / `LMNL`）架构设计与实施计划**（Phase 0 实证地址总账、绿区挂载 Hook、VFS API、4 核清缓存与 `Q.MENU` 安全跳过键） |
 | `notes/RECOVERY_AND_SAFETY.md` | **刷机失败/坏固件回滚与防砖安全手册**（boot 链零恢复实证、四级故障边界、四条恢复通道、五条防砖铁律） |
 | `notes/VERIFIED_FACTS.md` | **真机已验证事实总账**（冲突时以此为准） |
-| `notes/PROJECT_GOAL_AND_PLAN.md` | 相机 SD 侧载顶层目标、路线对比与阶段状态 |
-| `notes/CANDIDATE_PATHS_CHECKLIST.md` | SD 侧载 / 最小改机候选取证清单（含各路线当前判定） |
-| `notes/DECRYPTION_WORKLOG.md` | UPD 容器、48 分区、5 轮 AES-CBC、ECDSA 与密钥破案记录（历史工作日志） |
-| `notes/KEY_AND_UPDATE_ASSESSMENT.md` | 固件密钥与更新包离线评估及历史勘误 |
+| `notes/DECRYPTION_WORKLOG.md` | UPD 容器、48 分区、5 轮 AES-CBC、ECDSA 与密钥破案记录 |
 | `notes/DECRYPTED_PRODUCTS_ANALYSIS.md` | 47 项解密产物逐项分析（类型、program diff、CDNN、rootfs、vmlinux、28 音效） |
 | `notes/DEV_ASSIST_FINDINGS.md` | 开发辅助资源地图（DTB 硬件地址、RTOS 按键/音效/路径、Linux psm、kallsyms） |
 | `notes/RE_BOOTCHAIN.md` | boot 链逆向（loader1/2/3 多核 bring-up、NAND 原语、zboot） |
@@ -74,8 +71,8 @@
 | `output/s5_*_ram.bin` / `output/s5_flash_*.bin` | 相机只读转储 | 真机安装版 RAM 与 NAND boot/flash 转储（唯一数据，保留） |
 | `output/mmu_l1_table.bin` / `output/s5_aes_key_region.bin` | 16 KiB / 256 B | 真机 L1 页表与密钥槽区取证 |
 | `output/exfat_load.bin` / `output/exfat_load_sfx.bin` / `output/LUMIX*.BIN` | 侧载产物 | exFAT SD 侧载加载器与 demo/自定义音效二进制 |
-| `output/custom_v27/` | 定制与刷机产物 | `flash_v27.bin`、QEMU 验收截图、`MC801_v27_planb.upd`（CRC `0x01b360a1`）、`s5_upd_{dryrun,flash}.bin` |
-| `output/custom_v28/S5___V28.bin` | 26 MiB | 真机官方菜单实测通过的自打包 `Ver.2.8` + 方案 B + `原神启动` 固件包（CRC `0xbdb81874`） |
+| `output/luminol/` | Luminol 产物 | `luminol_stub.bin` (1,314 B)、`LUMINOL.BIN` (`mod_hello`)、`S5___V20_luminol.bin`（真机已装机 `Ver.2.0` + `原神，启动!`） |
+| `output/custom_v27/` / `custom_v28/` | 历史定制产物 | 早期 `Ver.2.7` / `Ver.2.8` 验证包与 QEMU 截图（留档对照） |
 
 > 可按需重建的中间展开目录（迁移时未保留）：`output/decrypted_extracted/`（解包 rootfs/vmlinux/音频）、`output/decompiled/`（Ghidra 导出 `.c`）、`output/rea/`（符号化 `vmlinux`）。
 
@@ -89,7 +86,12 @@ program 虚拟基址        0x06280000    (物理 0x86280000；硬件忽略 bit3
 L1 页表 (TTBR0)         0x86270000    (4 GiB 平铺恒等映射，XN=0)
 签名开关                0x8631801A    (u16，==1 跳过 ECDSA)
 机身版本                0x863B0000 / 0x863181E2
-focus hook              0x8647994C    (payload 洞 0x86370000..0x863B0000)
+focus hook              0x8647994C    (原厂纯净；Luminol 不占用)
+Luminol Stub ROM 洞     0x06351000    (56 KiB 全 0xFF，常驻 1,314 B)
+Luminol 挂载 Hook       0x0646F8DC / 0x0646FE98 (bl 0x06351000)
+Luminol 状态/加载窗     0x06370000 (4 KiB) / 0x06371000..0x063AFFFF (252 KiB)
+Luminol 诊断槽          0x8F300000    (Uncached，LMOK=0x4C4D4F4B)
+官方 VFS 文件 API       0x0685C661(open) / C813(close) / C821(read) / C851(write) / C905(size)
 容器 AES key 槽         0x88AB4E88    (5 轮 AES-128-CBC)
 DMP SMAPH-H GPU         0x7C168000    (颜色缓冲 0x8DA0A800 / 0x8DD0A800)
 OSD 平面 A / B          0x8DC00000 / 0x8DF00000
@@ -102,9 +104,8 @@ ECDSA wrapper / SHA     0x068C08C6 / 0x068C32FA
 
 ---
 
-## 6. 后续可选扩展方向
+## 6. 后续扩展方向（Phase 4）
 
-1. **QEMU 外设扩展**：接入虚拟 SDHCI/SD 卡（测试卡内回放与离线 exFAT 侧载仿真）、Core-3 Linux 启动与 IPC、传感器图像帧注入。
-2. **真机 exFAT SD 侧载闭环**（待用户上机）：使用 `output/exfat_load.bin` + `output/LUMIX.BIN` 验证，随后验证 `output/exfat_load_sfx.bin` + `output/LUMIX_SFX.BIN` 自定义对焦音。
-3. **真机 `psm` 遥控 API 实测**（待联网）：以只读 `getstate`/`getinfo` 验证 238 类型协议表（`analysis/psm_type_table.json`）。
-4. **深层 RE 待办**：`postboot1/3/5` 压缩算法、协处理器私有流编码（`src/coproc/coproc_family.md`）。
+1. **Luminol 实用功能模块（纯 SD 卡 `LUMINOL.BIN` 热迭代，零刷机）**：基于 [`luminol/luminol_api.h`](../luminol/luminol_api.h) 开发配置驱动的运行时热补丁框架、自定义 OSD 叠层与快捷工具菜单、自定义快门/对焦音效、录像/按键功能增强等。
+2. **QEMU 外设深化**：松下专有 SDHI 控制器（`0x7C300000`）真机级建模、Core-3 Linux 启动与 IPC、传感器图像帧注入。
+3. **深层 RE 待办**：`postboot1/3/5` 压缩算法、协处理器私有流编码（`src/coproc/coproc_family.md`）、`psm` 遥控 API 实测（`analysis/psm_type_table.json`）。

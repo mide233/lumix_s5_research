@@ -16,7 +16,7 @@
 
 ### net
 1. **7 个子进程表**（.data 0x208a8 实证）：`picm, link, psm, lvdp, nws, bt, linuxutil`
-   —— psm 是 root 权限进程这一既有结论（notes/CANDIDATE_PATHS_CHECKLIST.md）在
+   —— psm 是 root 权限进程这一既有结论（`notes/RE_PSM_CGI.md`）在
    代码层闭环：psm 只是 net 的第 3 个 fork。
 2. **无 watchdog**：父进程 `sleep(10000)` 死循环；SIGCHLD handler 仅批量 waitpid 回收，
    不重启、不看退出码 —— 子进程可安全替换/终止，不会被拉起。
