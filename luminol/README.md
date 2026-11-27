@@ -1,52 +1,64 @@
-# Luminol — LUMIX DC-S5 Resident SD Modloader & SDK
+# Luminol（鲁米诺）— LUMIX DC-S5 Resident SD Modloader & Modules
 
-极简绿区常驻 SD 自定义二进制加载器（Stub 仅 **1,314 字节**，`data=0, bss=0`）。一次性经官方菜单装入后，开机自动从 `a:\LUMINOL.BIN`（或槽 2 `b:\LUMINOL.BIN`）加载并校验 `LMNL` 模块执行，实现运行时热修改原厂固件与功能拓展；**拔卡重启**或**开机按住 `Q.MENU`** 即可 1 秒回到纯净原厂状态。
+极简绿区常驻 SD 自定义二进制加载器（Stub 仅 **1,314 字节**，`data=0, bss=0`）。一次性经官方菜单装入后，开机自动从 `a:\LUMINOL.BIN`（或槽 2 `b:\LUMINOL.BIN`）加载并校验 `LMNL` 模块执行，实现运行时热修改原厂固件、自定义控制中心菜单与官方级持久化设置；**拔卡重启**或**开机按住 `Q.MENU`** 即可 1 秒回到纯净原厂状态。
 
-完整架构设计与 Phase 0 逆向定址总账见 [`notes/SD_MODLOADER_PLAN.md`](../notes/SD_MODLOADER_PLAN.md)。
+完整架构设计与 Phase 0–4 逆向定址总账见 [`notes/SD_MODLOADER_PLAN.md`](../notes/SD_MODLOADER_PLAN.md)。
 
-## 目录结构
+## 目录结构（固件构建与模块开发分离）
 
-| 文件 | 作用 |
-|---|---|
-| `luminol_api.h` | 公开 ABI 头文件：`LMNL` 64 字节容器头、诊断区 `luminol_diag_t`（`0x8F300000`）、上下文 `luminol_ctx_t` |
-| `luminol_stub.c` / `luminol_stub.ld` | 常驻绿区加载器 Stub（链接于 `0x06351000`，含 3 槽入口向量、模式守卫、`Q.MENU` 跳过键、VFS 流式读取、IEEE CRC32、BSS 清零、4 核 ARMv7 清缓存与热补丁原语） |
-| `mod_hello.c` / `luminol_mod.ld` | 最小参考模块 `LUMINOL.BIN`（链接于 `0x06371000`，验证入口、BSS 清零、诊断槽与 `cache_flush`） |
-| `luminol_ram_dryrun.c` / `luminol_ram_dryrun.ld` | Phase 3 真机零刷机 RAM 预演触发器（链接于 `0x06370800`，通过快门半按单次触发 `luminol_try_drive`） |
-| `Makefile` | 一键构建 `output/luminol/{luminol_stub.bin,LUMINOL.BIN,luminol_ram_dryrun.bin}` |
+```
+luminol/
+├── Makefile                 # 顶层编排：一键构建 firmware + mod
+├── include/                 # 公共 ABI 与配置持久化头
+│   ├── luminol_api.h        #   LMNL 64B 容器头、诊断区 0x8F300000、luminol_ctx_t
+│   └── luminol_cfg.h        #   Luminol 设置结构（LMCF + CRC32，映射官方 eep_ow +0x1A000）
+├── firmware/                # 固件侧构建（刷机包 / 常驻 Stub / 零刷机预演）
+│   ├── Makefile             #   all (stub + dryrun) / upd (打包 S5___V20_luminol.bin)
+│   ├── luminol_stub.c/.ld   #   1,314 B 绿区常驻加载器（0x06351000）
+│   └── luminol_ram_dryrun.c/.ld # Phase 3A 零刷机 RAM 预演触发器（0x06370800）
+└── mod/                     # SD 卡可热插拔模块开发（输出 output/luminol/LUMINOL.BIN）
+    ├── Makefile             #   默认 MOD=mod_luminol_menu（可指定 MOD=mod_hello）
+    ├── luminol_mod.ld       #   模块链接脚本（0x06371000，16 KiB 绿区窗口）
+    ├── luminol_font8x8.h    #   内置 8x8 ASCII 位图字体
+    ├── mod_luminol_menu.c   #   Phase 4 鲁米诺控制中心菜单 + 官方 eep_ow 持久化
+    └── mod_hello.c          #   最小参考验证模块
+```
 
 ## 快速命令
 
 ```sh
-# 1. 编译 Stub、示例 LUMINOL.BIN 与真机 RAM 预演触发器
+# 1. 一键编译 firmware（Stub + dryrun）与默认模块 LUMINOL.BIN（mod_luminol_menu）
 make -C luminol
 
-# 2. 打包官方菜单安装包（Plan B + Luminol Stub，机身显示 Ver.2.0 + 菜单「原神，启动!」，外壳版本 0x0281 兼容从 Ver.2.8 直刷）
-python3 tools/mk_custom_upd.py --body-ver 0x0200 --pkg-ver 0x0281 --plan-b \
-  --luminol output/luminol/luminol_stub.bin --menu-text "原神，启动!" \
-  --save-prog output/luminol/program_v20_luminol.bin \
-  -o output/luminol/S5___V20_luminol.bin
+# 仅编译 LUMINOL.BIN（修改模块后热迭代，无需重编固件）
+make -C luminol/mod
+# 或切换编译最小测试模块：
+make -C luminol/mod MOD=mod_hello
 
-# 3. 运行 Phase 2 QEMU 三道门禁（红区审计 + Cortex-A7 7 用例 + UI/OSD 回归）
-python3 tools/luminol_qemu_test.py
+# 2. 打包官方菜单固件安装包（Plan B + Luminol Stub + Ver.2.0 + 菜单「原神，启动!」）
+make -C luminol/firmware upd
 
-# 4. 检查任意 LUMINOL.BIN 头与 CRC32
+# 3. 检查任意 LUMINOL.BIN 头与 CRC32
 python3 tools/mk_luminol.py --inspect output/luminol/LUMINOL.BIN
+
+# 4. QEMU 端到端验证
+python3 tools/luminol_menu_qemu_test.py   # Phase 4：控制中心菜单 Hook + 官方 eep_ow 持久化
+python3 tools/luminol_qemu_test.py        # Phase 2：红区审计 + Cortex-A7 7 用例 + UI/OSD 回归
 ```
 
-## Phase 3 真机上机流程（先零刷机预演，通过后再装机）
+## Phase 4：Luminol Control Center 菜单与官方 `eep_ow` 持久化
 
-1. **零刷机 RAM 预演（0 次 NAND 写入，拔电池 100% 复原）**：
-   - 将 `output/luminol/LUMINOL.BIN` 拷入 SD 卡根目录；
-   - 相机拨盘「单拍」+ 按住 `AF-ON + PLAY` 进服务模式接 USB 2.0：
-     ```sh
-     sudo /opt/venv/bin/python3 tools/luminol_dryrun_ctrl.py push
-     ```
-   - 关机（**不要拔电池**），插入 SD 卡正常开机，半按快门 **1 次**，随后切回服务模式核对结果：
-     ```sh
-     sudo /opt/venv/bin/python3 tools/luminol_dryrun_ctrl.py status
-     # 预期：Status = 0x4c4d4f4b (LMOK), Module RC = 0x20261127, Mod Diag[0] = 0x314f4c48 ("HLO1")
-     sudo /opt/venv/bin/python3 tools/luminol_dryrun_ctrl.py restore
-     ```
-2. **一次性官方菜单装机**：
-   - 预演通过后，将 `output/luminol/S5___V20_luminol.bin`（`Ver.2.0` + `原神，启动!`）与新版 `output/luminol/LUMINOL.BIN`（`min_ver=0x0200`）拷到 SD 卡根目录，通过相机 **`MENU → 扳手 → 其他 → 版本显示 → 固件更新`** 刷入；
-   - 此后正常开机即自动加载 `a:\LUMINOL.BIN`（按住 **`Q.MENU`** 开机可跳过），不再需要刷机。
+`mod_luminol_menu.c`（编译后约 3.5 KiB）实现了：
+
+1. **官方菜单入口 Hook（`0x068A35A6` `OnlineManual_Enter`）**：
+   - 通过 `ctx->hook_thumb_ldr` 10 字节 Thumb-2 补丁接管官方菜单 **`MENU → 扳手（设置）→ 其他 → 原神，启动!`**（原「在线使用手册」条目）。
+   - 点击后进入原生 **960×640 ARGB8888** 鲁米诺控制中心（直接双缓冲渲染至 DMP 活跃帧缓冲 `0x8DA0A800` / `0x8DD0A800`），支持方向键选择、左/右/`MENU/SET` 切换开关与主题（`CYAN`/`AMBER`/`EMERALD`）、`Focus Beep Mute` 实时静音（修改 `0x06E35100` 音频表），按 `Save to eep_ow & Exit` 或 `BACK` 后自动持久化并无损返回原厂菜单。
+2. **与原厂设置完全一致的持久化机制（官方 `eep_ow` A/B 双槽 NAND）**：
+   - 复用官方 `eep_ow_a` / `eep_ow_b` 128 KiB A/B 乒乓用户设置区中完全未使用的空闲扇区 **`+0x1A000`**（RAM 镜像 `0x062BA000..0x062BA1FD`，510 字节），**严格保留扇区尾 `+0x1FE` 官方哨兵魔数 `0xDF19`**。
+   - 保存时写入带 `"LMCF"` 魔数与 IEEE CRC32 的 `luminol_cfg_t`，随后直接调用官方提交函数 **`s5_eep_ow_commit_save()`（`0x068324CB`）**，通过官方互斥锁、198 扇区哨兵校验与 A/B 乒乓写入机制安全落盘至 NAND，重启与拔电池后自动恢复。
+
+## 真机使用说明
+
+- 相机已刷入 Luminol `Ver.2.0` 后，只需将 `output/luminol/LUMINOL.BIN` 拷贝到 SD 卡根目录，**拔电池冷启动**即可自动加载。
+- 进入方式：**`MENU → 扳手 → 其他 → 原神，启动!`**。
+- 安全兜底：开机按住 **`Q.MENU`** 跳过加载，或拔掉 SD 卡重启立即恢复原厂行为；随时可通过官方 `S5___V29.bin` 回滚。

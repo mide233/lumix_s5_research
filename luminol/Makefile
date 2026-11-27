@@ -1,54 +1,24 @@
-# Luminol build system (ARMv7-A Cortex-A7 Thumb-2, freestanding)
-CC      := arm-none-eabi-gcc
-OBJCOPY := arm-none-eabi-objcopy
-OBJDUMP := arm-none-eabi-objdump
-PYTHON  := python3
+# Top-level Luminol Makefile
+#   luminol/firmware/ : Resident green-zone stub, RAM dry-run trigger, UPD builder
+#   luminol/mod/      : Loadable SD card modules (LUMINOL.BIN)
+#   luminol/include/  : Shared public ABI (luminol_api.h)
 
-CFLAGS  := -mcpu=cortex-a7 -mthumb -Os -Wall -Wextra -Werror \
-           -ffreestanding -fno-builtin -fno-pic -fno-pie \
-           -fno-stack-protector -nostdlib -nostartfiles -I.
+.PHONY: all firmware mod upd inspect clean
 
-OUT_DIR := ../output/luminol
+all: firmware mod
 
-.PHONY: all clean inspect
+firmware:
+	$(MAKE) -C firmware all
 
-all: $(OUT_DIR)/luminol_stub.bin $(OUT_DIR)/LUMINOL.BIN $(OUT_DIR)/luminol_ram_dryrun.bin
+mod:
+	$(MAKE) -C mod all
 
-$(OUT_DIR):
-	mkdir -p $(OUT_DIR)
+upd:
+	$(MAKE) -C firmware upd
 
-$(OUT_DIR)/luminol_stub.elf: luminol_stub.c luminol_api.h luminol_stub.ld | $(OUT_DIR)
-	$(CC) $(CFLAGS) -T luminol_stub.ld -o $@ luminol_stub.c
-
-$(OUT_DIR)/luminol_stub.bin: $(OUT_DIR)/luminol_stub.elf
-	$(OBJCOPY) -O binary $< $@
-	@$(PYTHON) -c "import os, subprocess; sz=os.path.getsize('$@'); \
-	  assert sz <= 4096, f'Stub too big: {sz}'; \
-	  secs = subprocess.check_output(['arm-none-eabi-size', '$<'], text=True); \
-	  print(secs.strip()); print(f'luminol_stub.bin: {sz} bytes (OK <= 4096)')"
-
-$(OUT_DIR)/mod_hello.elf: mod_hello.c luminol_api.h luminol_mod.ld | $(OUT_DIR)
-	$(CC) $(CFLAGS) -T luminol_mod.ld -o $@ mod_hello.c
-
-$(OUT_DIR)/mod_hello.bin: $(OUT_DIR)/mod_hello.elf
-	$(OBJCOPY) -O binary $< $@
-
-$(OUT_DIR)/LUMINOL.BIN: $(OUT_DIR)/mod_hello.bin $(OUT_DIR)/mod_hello.elf
-	$(PYTHON) ../tools/mk_luminol.py \
-	  --input $(OUT_DIR)/mod_hello.bin \
-	  --elf $(OUT_DIR)/mod_hello.elf \
-	  --name luminol_hello \
-	  --min-ver 0x0200 --max-ver 0x0290 \
-	  -o $@
-
-$(OUT_DIR)/luminol_ram_dryrun.elf: luminol_ram_dryrun.c luminol_api.h luminol_ram_dryrun.ld | $(OUT_DIR)
-	$(CC) $(CFLAGS) -T luminol_ram_dryrun.ld -o $@ luminol_ram_dryrun.c
-
-$(OUT_DIR)/luminol_ram_dryrun.bin: $(OUT_DIR)/luminol_ram_dryrun.elf
-	$(OBJCOPY) -O binary $< $@
-
-inspect: $(OUT_DIR)/LUMINOL.BIN
-	$(PYTHON) ../tools/mk_luminol.py --inspect $(OUT_DIR)/LUMINOL.BIN
+inspect:
+	$(MAKE) -C mod inspect
 
 clean:
-	rm -rf $(OUT_DIR)/luminol_stub.* $(OUT_DIR)/mod_hello.* $(OUT_DIR)/luminol_ram_dryrun.* $(OUT_DIR)/LUMINOL.BIN
+	$(MAKE) -C firmware clean
+	$(MAKE) -C mod clean
