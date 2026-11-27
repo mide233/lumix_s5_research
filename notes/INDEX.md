@@ -41,7 +41,8 @@
 | `luminol/README.md` | **Luminol 常驻 SD 自定义二进制加载器与 SDK**（1,382 B 绿区 Stub、Phase 4 控制中心与 QEMU 门禁指南） |
 | `notes/QEMU.md` | QEMU `pvc03v` 完整技术参考（2 GiB 内存图、26 SP804、PL022/SSP3 RTC、I2C、VD IRQ、DMP GPU、按键矩阵、回归与调试） |
 | `notes/QEMU_COMPARISON.md` | **`playground/s5-emulator` 全量对比与取舍记录**（问题清单、已采纳修复、明确拒绝的 HLE/Linux 路径、剩余差距与回归结果） |
-| `notes/LUMINOL_UI_FONT.md` | **Luminol 菜单 UI 优化与固件字体调研**（移除颜色方案、FDL 矢量字体 → OpenVG/DMP 链路地址、文本对象实测、A/B/C 方案评估与交接提示词） |
+| `notes/LUMINOL_UI_FONT.md` | **Luminol 菜单 UI 优化与固件字体调研**（移除颜色方案、FDL 矢量字体 → OpenVG/DMP 链路地址、文本对象实测与方案 A 落地记录） |
+| `notes/LUMINOL_PHASE5_PLAN.md` | **Luminol Phase 5 功能扩展实施计划与进度记录**（官方菜单半透壁纸、28 项自定义 WAV 提示音、6K/5.9K 片门全开与不限时录制解锁、8 MiB 内存可视化诊断） |
 | `notes/CUSTOM_FW_AND_SD_EXPLORATION.md` | **定制固件（`Ver.2.7`→方案 B→官方菜单直刷 `Ver.2.8`）与零注入 SD 侧载完整实录**（含 QEMU 实拍、48 分区审计、真机全流程验收） |
 | `notes/SD_MODLOADER_PLAN.md` | **Luminol 常驻 SD 自定义二进制加载器（`LUMINOL.BIN` / `LMNL`）架构设计与实施计划**（Phase 0 实证地址总账、绿区挂载 Hook、VFS API、4 核清缓存与 `Q.MENU` 安全跳过键） |
 | `notes/RECOVERY_AND_SAFETY.md` | **刷机失败/坏固件回滚与防砖安全手册**（boot 链零恢复实证、四级故障边界、四条恢复通道、五条防砖铁律） |

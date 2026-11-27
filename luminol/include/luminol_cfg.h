@@ -29,14 +29,25 @@ typedef struct {
     uint32_t crc32;            /* +0x0C: IEEE CRC32 over bytes [0x10..size) */
 
     /* ---- User-configurable Luminol settings (offset >= 0x10) ---- */
-    uint8_t  focus_beep_mute;  /* 0 = Stock, 1 = Mute focus/shutter beep */
-    uint8_t  menu_theme;       /* deprecated / ignored (kept for v1 LMCF layout & CRC compat) */
-    uint8_t  boot_diag_badge;  /* 0 = Off, 1 = On */
-    uint8_t  persist_mode;     /* 0 = Official eep_ow A/B NAND, 1 = RAM Only */
-    uint8_t  demo_flag;        /* 0 = Off, 1 = On (reserved toggle for mods) */
-    uint8_t  reserved[43];     /* Future Phase 4 feature flags */
+    uint8_t  focus_beep_mute;    /* +0x10: 0 = Stock, 1 = Mute focus/shutter beep */
+    uint8_t  menu_theme;         /* +0x11: deprecated / ignored (kept for v1 LMCF layout & CRC compat) */
+    uint8_t  boot_diag_badge;    /* +0x12: 0 = Off, 1 = On */
+    uint8_t  persist_mode;       /* +0x13: 0 = Official eep_ow A/B NAND, 1 = RAM Only */
+    uint8_t  demo_flag;          /* +0x14: 0 = Off, 1 = On (reserved toggle for mods) */
+
+    /* ---- Phase 5 feature settings (uses former reserved[43], keeps 64B v1 layout!) ---- */
+    uint8_t  menu_bg_enable;     /* +0x15: 0 = Off, 1 = Official Main Menu photo wallpaper */
+    uint8_t  menu_bg_opacity;    /* +0x16: 0 = 25%, 1 = 15%, 2 = 35%, 3 = 50% */
+    uint8_t  menu_bg_mode;       /* +0x17: 0 = BG-pixel blend (crisp text), 1 = GPU SRC_OVER */
+    uint8_t  sfx_enable;         /* +0x18: 0 = Off, 1 = Auto-load custom SD WAV SFX */
+    uint8_t  spec_unlock_enable; /* +0x19: 0 = Stock, 1 = OpenGate 6K/5.9K + Unlimited Rec */
+    uint8_t  reserved_pad[2];    /* +0x1A..+0x1B: alignment pad (0) */
+    uint32_t sfx_slot_mask;      /* +0x1C: 28-bit bitmask of sound slots 0..27 to replace */
+    uint8_t  reserved[32];       /* +0x20..+0x3F: reserved for future phases */
 } luminol_cfg_t;
 
+_Static_assert(sizeof(luminol_cfg_t) == 64u,
+               "luminol_cfg_t must remain 64 bytes for v1 LMCF/eep_ow backwards compatibility");
 _Static_assert(sizeof(luminol_cfg_t) <= LUMINOL_EEP_SLOT_MAX,
                "luminol_cfg_t must fit inside 510-byte eep_ow sector (keep +0x1FE sentinel untouched)");
 

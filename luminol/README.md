@@ -17,10 +17,14 @@ luminol/
 │   ├── luminol_stub.c/.ld   #   1,382 B 绿区常驻加载器（0x06351000，once_flag @ 0x06351FF0）
 │   └── luminol_ram_dryrun.c/.ld # Phase 3A 零刷机 RAM 预演触发器（0x06370800）
 └── mod/                     # SD 卡可热插拔模块开发（输出 output/luminol/LUMINOL.BIN）
-    ├── Makefile             #   默认 MOD=mod_luminol_menu（可指定 MOD=mod_hello）
-    ├── luminol_mod.ld       #   模块链接脚本（0x06371000，16 KiB 绿区窗口）
-    ├── luminol_font8x8.h    #   可选 8x8 ASCII 位图字体（遗留备用，控制中心已改用原厂 FDL 矢量字体）
-    ├── mod_luminol_menu.c   #   Phase 4 控制中心菜单（原厂 FDL 矢量字体 + 官方 eep_ow 持久化）
+    ├── Makefile             #   默认 MOD=mod_luminol_menu（多文件编译，可指定 MOD=mod_hello）
+    ├── luminol_mod.ld       #   模块链接脚本（0x06374000，240 KiB 绿区窗口，避开 Resource L=4）
+    ├── ui_gfx.c/.h          #   DMP 960x640 图元、原厂 FDL 矢量字体、按键/电源轮询与 VFS 封装
+    ├── feat_menu_bg.c/.h    #   Phase 5 功能 1：官方主菜单半透明写真壁纸（JPG/BMP + eglSwap Hook）
+    ├── feat_sfx.c/.h        #   Phase 5 功能 2：28 槽位自定义 WAV 提示音管理与 LMXTSLOT 分配器
+    ├── feat_spec_unlock.c/.h#   Phase 5 功能 3：6K 3:2 片门全开 / 5.9K 16:9 / 不限时录制解锁
+    ├── feat_mem_diag.c/.h   #   Phase 5 功能 4：8 MiB 暂存内存只读热力图诊断与 SD 导出
+    ├── mod_luminol_menu.c   #   多页控制中心主入口 + 开机自动应用 + 官方 eep_ow 持久化
     └── mod_hello.c          #   最小参考验证模块
 ```
 
@@ -42,28 +46,37 @@ make -C luminol/firmware upd
 python3 tools/mk_luminol.py --inspect output/luminol/LUMINOL.BIN
 
 # 4. QEMU 端到端验证
+python3 tools/luminol_phase5_qemu_test.py # Phase 5：4 大扩展功能全链路 + 持久化 + 零污染验证
 python3 tools/luminol_menu_qemu_test.py   # Phase 4：控制中心菜单 Hook + 官方 eep_ow 持久化
 python3 tools/luminol_qemu_test.py        # Phase 2：红区审计 + Cortex-A7 7 用例 + UI/OSD 回归
 ```
 
-## Phase 4：Luminol Control Center 菜单与官方 `eep_ow` 持久化
+## Phase 5：多页 Luminol Control Center 四大运行时功能
 
-`mod_luminol_menu.c`（**3,072 B** `LUMINOL.BIN`，固定 Luminol Cyan 6 项菜单，运行时调用原厂 FDL 矢量字体，保留 v1 `LMCF` 布局兼容）实现了：
+`output/luminol/LUMINOL.BIN`（**23,116 B**，加载基址 `0x06374000`，纯 SD 卡热加载、**零 NAND 重刷**，保持 64 B v1 `LMCF` 布局与 `0x062BA1FE == 0xDF19` 哨兵兼容）提供 4 项完整子页功能（详述见 [`notes/LUMINOL_PHASE5_PLAN.md`](../notes/LUMINOL_PHASE5_PLAN.md)）：
 
-1. **官方菜单入口 Hook（`0x068A35A6` `OnlineManual_Enter`）**：
-   - 通过 `ctx->hook_thumb_ldr` 10 字节 Thumb-2 补丁接管官方菜单 **`MENU → 扳手（设置）→ 其他 → 原神，启动!`**（原「在线使用手册」条目）。
-   - 点击后进入原生 **960×640 `0xRRGGBBAA` 顶向下**鲁米诺控制中心：CPU 直接绘制双缓冲界面布局并调用原厂 **FDL 矢量字体 + DMP OpenVG**（`*(void **)0x0B14BF4C` / `0x072A09B7` / `0x072A09F1` / `0x072A09BF` + `vgFinish` `0x065D92CB`）渲染抗锯齿中英文文本并自动同步 `FB0`/`FB1`；支持真机方向键、左/右/`MENU/SET`、`Block 1 ch 6` `BACK` 键与 `0x7F081000` 电源开关即时响应、`Focus Beep Mute` 实时静音（修改 `0x06E35100` 音频表），退出后完整恢复 OpenVG 状态并无损返回原厂菜单。
-2. **与原厂设置完全一致的持久化机制（官方 `eep_ow` A/B 双槽 NAND）**：
-   - 复用官方 `eep_ow_a` / `eep_ow_b` 128 KiB A/B 乒乓用户设置区中完全未使用的空闲扇区 **`+0x1A000`**（RAM 镜像 `0x062BA000..0x062BA1FD`，510 字节），**严格保留扇区尾 `+0x1FE` 官方哨兵魔数 `0xDF19`**。
-   - 保存时写入带 `"LMCF"` 魔数与 IEEE CRC32 的 `luminol_cfg_t`，随后直接调用官方提交函数 **`s5_eep_ow_commit_save()`（`0x068324CB`）**，通过官方互斥锁、198 扇区哨兵校验与 A/B 乒乓写入机制安全落盘至 NAND，重启与拔电池后自动恢复。
-
-## UI 优化进展（2026-11-27）
-
-- **Phase 1（已完成并回归通过）**：移除 `Menu Accent Theme` 行，固定 Luminol Cyan；`MENU_ITEM_COUNT` 7→6，保存行索引 6→5；`luminol_cfg_t.menu_theme` 保留为 deprecated 兼容字段，不改 v1 `LMCF` 布局/CRC、不触碰 `0x062BA1FE == 0xDF19` 哨兵。
-- **Phase 2（已完成并回归通过 — 方案 A）**：成功打通原厂全局 FDL 矢量字体与 OpenVG/DMP 渲染链（`0x0B14BF4C` / `0x065DAAB5` / `0x072A09B7` / `0x072A09F1` / `0x072A09BF`），去除编译期 8×8 字体表，`LUMINOL.BIN` 缩减至 3,072 B 且天然支持抗锯齿 ASCII/UTF-8 中文。详见 [`notes/LUMINOL_UI_FONT.md`](../notes/LUMINOL_UI_FONT.md)。
+1. **官方菜单美化（Menu Wallpaper）**：
+   - 将任意基线 `.JPG`（或 24-bit `.BMP`）放入 SD 卡 **`\LUMINOL\MENU_BG.JPG`**（或 `MENU_BG.BMP`），在子页点击 **Reload** 并开启开关即可在官方主菜单叠加半透明照片（支持 15%/25%/35%/50% 透明度、默认 `BG-BLEND` 保留锐利文字与图标 / `UNIFORM` 全局半透两种模式，内置 150×100 实时预览缩略图；实时取景与回放零污染）。
+2. **相机提示音自定义（Custom SFX）**：
+   - 将 16-bit PCM `.WAV`（单/立体声，8–96 kHz，板载自动混缩并重采样至 44.1 kHz 单声道，最长 3 秒）放入 **`\LUMINOL\SFX\00.WAV` ~ `27.WAV`**（或通用 **`\LUMINOL\SFX\CUSTOM.WAV`**），支持 28 个槽位独立/批量替换（兼容 `Lumix_Tool` `LMXTSLOT` + 2 KiB 全零静音尾）、真机实时试听（右方向键）及单项/全部无损还原原厂音效。
+3. **拍摄 / 录制规格解锁（Spec Unlocker）**：
+   - 严格校验 MC801 V2.90 特征锚点后在易失性 RAM 中热打入补丁，解锁 **Open Gate 6K 3:2（5952×3968 23.98p 10-bit HEVC MOV）**、**5.9K 16:9（5888×3312 23.98p 10-bit HEVC MOV）** 以及 **全受限模式不限时录制**（`0x068261B6` 经 4 核缓存同步）；支持一键还原原厂与开机自动应用。
+4. **内存诊断（Memory Diagnostics）**：
+   - 毫秒级只读扫描 `0x8F000000..0x8F800000`（8 MiB）全部分布，绘制彩色分段占用条、KPI 卡片、活跃自定义音效地址与可滚动合并区段明细，按 `SET` 可重扫并导出纯文本报告至 **`\LUMINOL\MEM_DIAG.TXT`**。
 
 ## 真机使用说明
 
-- 相机已刷入 Luminol `Ver.2.0` 后，只需将 `output/luminol/LUMINOL.BIN` 拷贝到 SD 卡根目录，**拔电池冷启动**即可自动加载。
+- 相机已刷入 Luminol `Ver.2.0` 后，只需将 `output/luminol/LUMINOL.BIN` 拷贝到 SD 卡根目录（无需重刷固件），**拔电池冷启动**即可自动加载。
+- SD 卡可选资源目录结构：
+  ```text
+  SD 卡根目录/
+  ├── LUMINOL.BIN                 # 必需：Luminol Phase 5 控制中心模块
+  └── LUMINOL/
+      ├── MENU_BG.JPG             # 可选：官方菜单背景图（基线 JPG，或 MENU_BG.BMP）
+      ├── MEM_DIAG.TXT            # 自动导出：内存诊断报告
+      └── SFX/
+          ├── 01.WAV              # 可选：对焦提示音 1（00.WAV..27.WAV 对应 28 槽位）
+          └── CUSTOM.WAV          # 可选：未放置专属编号时的通用自定义提示音
+  ```
 - 进入方式：**`MENU → 扳手 → 其他 → 原神，启动!`**。
 - 安全兜底：开机按住 **`Q.MENU`** 跳过加载，或拔掉 SD 卡重启立即恢复原厂行为；随时可通过官方 `S5___V29.bin` 回滚。

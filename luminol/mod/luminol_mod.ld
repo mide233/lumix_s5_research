@@ -1,10 +1,11 @@
 /* luminol_mod.ld — Linker script for loadable SD modules (LUMINOL.BIN).
- * Default load address: 0x06371000 (252 KiB boot-zeroed RWX RAM window).
+ * Load address: 0x06374000 (240 KiB pure boot-zeroed RWX RAM inside WIN0,
+ * cleanly above NAND Resource L=4 @ 0x0633E700..0x06372xxx).
  */
 ENTRY(luminol_main)
 
 MEMORY {
-    MOD_RAM (rwx) : ORIGIN = 0x06371000, LENGTH = 0x3F000
+    MOD_RAM (rwx) : ORIGIN = 0x06374000, LENGTH = 0x3C000
 }
 
 SECTIONS {

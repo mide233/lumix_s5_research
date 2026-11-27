@@ -10,6 +10,18 @@ CFLAGS  := -mcpu=cortex-a7 -mthumb -Os -Wall -Wextra -Werror \
 OUT_DIR := ../../output/luminol
 MOD     ?= mod_luminol_menu
 
+MENU_SRCS := mod_luminol_menu.c ui_gfx.c feat_mem_diag.c feat_spec_unlock.c feat_sfx.c feat_menu_bg.c
+MENU_HDRS := ../include/luminol_api.h ../include/luminol_cfg.h \
+             ui_gfx.h feat_mem_diag.h feat_spec_unlock.h feat_sfx.h feat_menu_bg.h
+
+ifeq ($(MOD),mod_luminol_menu)
+MOD_SRCS := $(MENU_SRCS)
+MOD_DEPS := $(MENU_SRCS) $(MENU_HDRS) luminol_mod.ld
+else
+MOD_SRCS := $(MOD).c
+MOD_DEPS := $(MOD).c ../include/luminol_api.h luminol_mod.ld
+endif
+
 .PHONY: all inspect clean
 
 all: $(OUT_DIR)/LUMINOL.BIN
@@ -17,8 +29,8 @@ all: $(OUT_DIR)/LUMINOL.BIN
 $(OUT_DIR):
 	mkdir -p $(OUT_DIR)
 
-$(OUT_DIR)/$(MOD).elf: $(MOD).c ../include/luminol_api.h luminol_mod.ld | $(OUT_DIR)
-	$(CC) $(CFLAGS) -T luminol_mod.ld -o $@ $(MOD).c
+$(OUT_DIR)/$(MOD).elf: $(MOD_DEPS) | $(OUT_DIR)
+	$(CC) $(CFLAGS) -T luminol_mod.ld -o $@ $(MOD_SRCS)
 
 $(OUT_DIR)/$(MOD).bin: $(OUT_DIR)/$(MOD).elf
 	$(OBJCOPY) -O binary $< $@

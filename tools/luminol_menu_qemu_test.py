@@ -142,14 +142,17 @@ def main() -> int:
                 break
 
         # Open Main Menu and verify black menu sidebar at (60, 355) (vs Live View (22,25,30))
-        for attempt in range(4):
+        menu_opened = False
+        for attempt in range(10):
             send_key(qmp_cmd, "ret", hold_ms=400, wait_s=2.5)
             screendump_png(qmp_cmd, "/tmp/s5_lmn_1_mainmenu.png")
             r, g, b = Image.open("/tmp/s5_lmn_1_mainmenu.png").convert("RGB").getpixel((60, 355))
             print(f"  [open-menu {attempt}] sidebar px=(60,355) rgb=({r},{g},{b})")
             if r < 10 and g < 10 and b < 10:
+                menu_opened = True
                 time.sleep(0.8)
                 break
+        assert menu_opened, "Official Main Menu did not open after 10 attempts"
 
         # Move down 1 item: 版本显示 -> 在线使用手册 ("原神，启动!" on Luminol flash)
         # Verify LUMIX yellow highlight bar at (650, 520) (R > 200, G > 140, B < 60)
@@ -198,7 +201,7 @@ def main() -> int:
         )
         calc_crc = zlib.crc32(slot[16:64]) & 0xFFFFFFFF
         sent_after = struct.unpack("<H", read_bytes(svc, EEP_SENTINEL_PA, 2))[0]
-        beep0_sz = struct.unpack("<I", read_bytes(svc, SOUND_TBL_PA + 4, 4))[0]
+        beep0_sz = struct.unpack("<I", read_bytes(svc, SOUND_TBL_PA + 0x14, 4))[0]
         print(
             f"  eep_ow @ 0x062BA000: magic={magic:#x} ver={ver} sz={sz} "
             f"crc={crc:#x} (calc={calc_crc:#x}) saves={save_cnt} "
