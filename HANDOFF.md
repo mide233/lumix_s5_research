@@ -13,7 +13,7 @@
 
 ## Current state (verified 2026-11-27)
 
-### Real-hardware Baseline (`main @ 104d994` — 100% ACCEPTED ON REAL S5, 2026-11-27)
+### Real-hardware Baseline (current `main`; hardware acceptance at `104d994` — 100% ACCEPTED ON REAL S5, 2026-11-27)
 - **Official-Menu Custom Firmware Flashing Unlocked (Plan B)**:
   - Audited all 48 decrypted partitions and boot chain: both ECDSA-P256 public keys (`0x06F53722`,
     `0x06F537C0`) and `s5_upd_verify_full` (`0x068C6DFA`) exist **exclusively in `program.bin`**.
@@ -35,11 +35,17 @@
     3. **Drive Dial `Burst II` (`319 -> 7`) + `AF-ON + PLAY` + SD card**: **L-Mount Lens Emergency Recovery Mode** (`0x08AA96F4 = 1` → `0x068C5646` bypasses `.lin` lens vendor/model check returning `0x33` and masks dead-lens AF/OIS errors).
   - Read `notes/RECOVERY_AND_SAFETY.md` before packing or flashing any future custom firmware (never include `loader1/2/3`, `eep_*`, `dram_sleep`, `usbcharge`; keep version `< 2.90`; pass QEMU boot + updater verification first).
   - Full log: `notes/CUSTOM_FW_AND_SD_EXPLORATION.md`; reusable repacker: `tools/mk_custom_upd.py`.
-  - **🎉 Luminol Resident SD Modloader & Phase 4 Control Center — FULL REAL-HARDWARE ACCEPTANCE (`main @ 104d994`, 2026-11-27)**:
+  - **🎉 Luminol Resident SD Modloader & Phase 4 Control Center — FULL REAL-HARDWARE ACCEPTANCE (`main`, hardware acceptance at `104d994`, 2026-11-27)**:
     - Separated `luminol/` cleanly into `luminol/firmware/` (stub, dryrun, `.upd` packager), `luminol/include/` (`luminol_api.h`, `luminol_cfg.h`), and `luminol/mod/` (`mod_luminol_menu.c`, `mod_hello.c`, `luminol_font8x8.h`).
     - **Stub (`luminol/firmware/luminol_stub.c`, 1,382 B, `data=0, bss=0` at immutable ROM cave `0x06351000`)**: Hooks normal-mode `vfs_mount` at `0x0646F8DC` / `0x0646FE98`. Moved `once_flag`/`mount_calls` latch to **NAND-reloaded `0x06351FF0`** (fixing the real-hardware discovery that `0x06370000` survives `dram_sleep`/full battery pull while `program.bin` code reloads from NAND). Packed in `output/luminol/S5___V20_luminol.bin` (`CRC32=0x3d402b2f`).
-    - **Phase 4 Control Center (`luminol/mod/mod_luminol_menu.c`, 3,640 B `LUMINOL.BIN`)**: Hooks `OnlineManual_Enter` (`0x068A35A6`), renders crisp **960×640 `0xRRGGBBAA` top-down** UI directly to DMP double buffers (`0x8DA0A800`/`0x8DD0A800`), supports real S5 D-pad, `MENU/SET`, `Block 1 ch 6` `BACK`, and `0x7F081000` Power Switch immediate exit, applies live `Focus Beep Mute` (`0x06E35100`), and persists `luminol_cfg_t` (`"LMCF"` + IEEE CRC32) into unused official `eep_ow` sector `+0x1A000` (`0x062BA000..0x062BA1FD`, strictly preserving sentinel `0xDF19` at `0x062BA1FE`) via official `s5_eep_ow_commit_save()` (`0x068324CB` A/B NAND ping-pong).
-    - **Verified end-to-end both in QEMU (`tools/luminol_menu_qemu_test.py` + `tools/luminol_qemu_test.py`) AND on real S5 hardware** (including full power-off / battery-pull cold boot reloading `LUMINOL.BIN` and retaining `eep_ow` settings). Hold `Q.MENU` or remove SD card for instant stock behavior.
+    - **Phase 4 Control Center (`luminol/mod/mod_luminol_menu.c`, 3,640 B `LUMINOL.BIN`, CRC32 `0x7f225f4c`)**: Hooks `OnlineManual_Enter` (`0x068A35A6`), renders crisp **960×640 `0xRRGGBBAA` top-down** UI directly to DMP double buffers (`0x8DA0A800`/`0x8DD0A800`), supports real S5 D-pad, `MENU/SET`, `Block 1 ch 6` `BACK`, and `0x7F081000` Power Switch immediate exit, applies live `Focus Beep Mute` (`0x06E35100`), and persists `luminol_cfg_t` (`"LMCF"` + IEEE CRC32) into unused official `eep_ow` sector `+0x1A000` (`0x062BA000..0x062BA1FD`, strictly preserving sentinel `0xDF19` at `0x062BA1FE`) via official `s5_eep_ow_commit_save()` (`0x068324CB` A/B NAND ping-pong).
+    - **Verified end-to-end both in QEMU (`tools/luminol_menu_qemu_test.py` + `tools/luminol_qemu_test.py`) AND on real S5 hardware** (including full power-off / battery-pull cold boot reloading `LUMINOL.BIN` and retaining `eep_ow` settings). Post-merge QEMU smoke test PASS: `status=0x4c4d4f4b`, `mod_rc=0x20261127`, `eep_ow` CRC OK, sentinel `0xDF19`. Hold `Q.MENU` or remove SD card for instant stock behavior.
+
+### Branch & workspace status (2026-11-27)
+- `main` is the active product line; the official-style native-menu-tab experiment was abandoned.
+- Kept from the experiment: QEMU offscreen texture V-flip (`fa9b5a9`) and corrected main-baseline docs (`82635f7`).
+- Removed from the active tree: Phase 0 PoC (`mod_native_menu_poc.c`), `notes/NATIVE_MENU_TAB_PLAN.md`, experimental `mod_luminol_native_menu.c`, and all native-menu hooks/addresses. `LUMINOL.BIN` installs no native-menu code.
+- The abandoned branch is preserved as tag `archive/native-menu-tab`; the working branch is `main`.
 
 - **QEMU `pvc03v` Selective Fidelity Upgrade (merged from `qemu-fidelity` — 2026-11-27)**:
   - Audited all 12 commits of `qemu-fidelity` and selectively integrated only the clean, hardware-accurate, opt-in capabilities into `qemu/pvc03v.c` (synced to `tools_re/qemu-8.2.2/hw/arm/pvc03v.c`, 0-warning build):
