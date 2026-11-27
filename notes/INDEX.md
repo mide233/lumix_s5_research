@@ -18,6 +18,7 @@
 
 ## 2. 当前状态（一句话）
 
+- **🎉 Luminol 常驻 SD 自定义二进制加载器（`Ver.2.0`）真机全自动冷启闭环（2026-11-27）**：已在真实 LUMIX DC-S5 上通过官方菜单装入 `output/luminol/S5___V20_luminol.bin`（`Ver.2.0` + 菜单项 `原神，启动!` + Plan B + 1,314 B 绿区常驻核），并在**零 USB、零按快门、原厂纯净 focus hook**下开机第 1 次 SD 挂载即自动加载执行 `a:\LUMINOL.BIN`（`LMOK`, `rc=0x20261127`, `HLO1`, `bss_ok=1`）；按住 `Q.MENU` 或拔卡即恢复原厂，四通道防砖与官方 `S5___V29.bin` 一键回滚 100% 完好。详见 [`notes/SD_MODLOADER_PLAN.md`](SD_MODLOADER_PLAN.md) 与 [`luminol/README.md`](../luminol/README.md)。
 - **🎉 真机官方菜单自刷 + 四通道防砖救砖全闭环（2026-11-27）**：已在真实 LUMIX DC-S5 上完成 4 字节方案 B 验签补丁（`program.bin @ 0x6470A4` / `VA 0x068C70A4`）实装，并**零 USB 经原厂菜单（`版本显示 → 固件更新`）成功刷入自打包 `output/custom_v28/S5___V28.bin`（`Ver.2.8` + `原神启动`）**；同时在 QEMU 变砖场景与真实 S5 上双双实测跑通**通道 4 早启动应急 SD 盲刷救砖**（左肩「自拍计时」+ `AF-ON + PLAY` + SD `MC801.upd`，黑屏蓝灯慢闪约 30 秒自动重启，`min_ver=0` 无视版本号），并破案了左肩「连拍 II」对应的 **L 卡口镜头强制救砖模式**（`0x08AA96F4=1`）。完整防砖与救砖手册见 [`notes/RECOVERY_AND_SAFETY.md`](RECOVERY_AND_SAFETY.md)。
 - **QEMU `pvc03v` 全链交互达标（2026-11-27）**：官方 `loader1 → loader2 → image3 → program` 与 567 个真实资源块零异常运行；DMP SMAPH-H OpenVG GPU（含 `0x31` 三次贝塞尔、硬件裁剪/混合、`irq surf` 清屏）+ 主电池 ADC ch 11 (`0x380`) + 完整硬件按键矩阵全部打通，并已用于定制固件开机 UI 与密码学三用例刷前离线验收。
 - **固件解密与逆向主干收官**：V2.90 5 轮 AES-128-CBC 密钥已恢复（槽 `0x88AB4E88`），全 48 分区明文已落地 `output/decrypted/`（47/47 SHA 复验），14 模块重建源码树已入库 `src/`；同时证实原厂 V2.90 无零改机原生 SD 二进制加载器，后续自定义功能开发可直接基于**方案 B 最小安全 UPD + QEMU 离线验收**闭环推进。
