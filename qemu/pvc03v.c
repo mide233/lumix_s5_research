@@ -981,7 +981,7 @@ static inline uint32_t dmp_sample_tex(const uint8_t *ram, uint32_t tex_off,
     uint32_t px;
 
     if (tex_w == 0 || tex_h == 0 || tex_stride == 0) {
-        return 0xff60646c;
+        return 0x60646cffu;
     }
     tx = (int)(u * (float)tex_w);
     ty = (int)(v * (float)tex_h);
@@ -991,11 +991,10 @@ static inline uint32_t dmp_sample_tex(const uint8_t *ram, uint32_t tex_off,
     if (ty >= (int)tex_h) { ty = (int)tex_h - 1; }
     if ((uint64_t)tex_off + ((uint64_t)ty * tex_stride + (uint64_t)tx) * 4ULL + 4ULL >
         PVC03V_RAM_SIZE) {
-        return 0xff60646c;
+        return 0x60646cffu;
     }
     memcpy(&px, ram + tex_off + ((size_t)ty * tex_stride + (size_t)tx) * 4u, 4);
-    /* DMP SMAPH-H 32-bit ARGB8888 texture (matches rasterizer solid color
-     * and offscreen icon cache surfaces directly). */
+    /* DMP SMAPH-H surface format 6: 0xRRGGBBAA (LE bytes [A, B, G, R]), top-down. */
     return px;
 }
 
@@ -1161,7 +1160,11 @@ static void pvc03v_dmp_raster_strip(PVC03VState *s, const DmpEdgeList *el,
             }
         }
         if (min_x <= max_x) {
-            uint32_t *row = fb + (size_t)y * fb_w;
+            /* Real DMP SMAPH-H hardware writes OpenVG y into top-down DDR row
+             * (fb_h - 1 - y), mapping active OpenVG viewport y=128..767 to DDR
+             * rows 0..639 (verified directly on live LUMIX DC-S5 0x8DA0A800). */
+            uint32_t fb_y = (fb_h - 1u) - (uint32_t)y;
+            uint32_t *row = fb + (size_t)fb_y * fb_w;
             int x;
             for (x = min_x; x <= max_x; x++) {
                 uint8_t c = cov[x];
@@ -1188,40 +1191,48 @@ static void pvc03v_dmp_raster_strip(PVC03VState *s, const DmpEdgeList *el,
                     float v = tm[3] * (float)x + tm[4] * (float)y + tm[5];
                     src_col = dmp_sample_tex(s->ram_ptr, tex_off,
                                              tex_w, tex_h, tex_stride, u, v);
-                } else if (paint_mode == 0u) {
-                    float t = gm[0] * (float)x + gm[1] * (float)y + gm[2];
-                    int gi;
-                    if (t == 0.0f && (gm[3] != 0.0f || gm[4] != 0.0f)) {
-                        t = gm[3] * (float)x + gm[4] * (float)y + gm[5];
-                    }
-                    gi = (int)(t * 255.0f + 0.5f);
-                    if (gi < 0) { gi = 0; }
-                    if (gi > 255) { gi = 255; }
-                    src_col = s->dmp_grad_lut[gi];
+                    sr = (src_col >> 24) & 0xffu;
+                    sg = (src_col >> 16) & 0xffu;
+                    sb = (src_col >> 8) & 0xffu;
+                    sa = src_col & 0xffu;
                 } else {
-                    src_col = solid;
+                    if (paint_mode == 0u) {
+                        float t = gm[0] * (float)x + gm[1] * (float)y + gm[2];
+                        int gi;
+                        if (t == 0.0f && (gm[3] != 0.0f || gm[4] != 0.0f)) {
+                            t = gm[3] * (float)x + gm[4] * (float)y + gm[5];
+                        }
+                        gi = (int)(t * 255.0f + 0.5f);
+                        if (gi < 0) { gi = 0; }
+                        if (gi > 255) { gi = 255; }
+                        src_col = s->dmp_grad_lut[gi];
+                    } else {
+                        src_col = solid;
+                    }
+                    /* DMP solid/gradient register is 0xAABBGGRR; surface format 6
+                     * in DDR is 0xRRGGBBAA (LE bytes [A, B, G, R]). */
+                    sa = (src_col >> 24) & 0xffu;
+                    sb = (src_col >> 16) & 0xffu;
+                    sg = (src_col >> 8) & 0xffu;
+                    sr = src_col & 0xffu;
                 }
-                sa = (src_col >> 24) & 0xffu;
-                sr = (src_col >> 16) & 0xffu;
-                sg = (src_col >> 8) & 0xffu;
-                sb = src_col & 0xffu;
                 ea = (sa * c) / (uint32_t)sub;
                 if (!blend_over) {
-                    row[x] = (ea << 24) | (sr << 16) | (sg << 8) | sb;
+                    row[x] = (sr << 24) | (sg << 16) | (sb << 8) | ea;
                 } else if (ea == 255u) {
-                    row[x] = 0xff000000u | (sr << 16) | (sg << 8) | sb;
+                    row[x] = (sr << 24) | (sg << 16) | (sb << 8) | 0xffu;
                 } else if (ea > 0u) {
                     uint32_t dst = row[x];
-                    uint32_t da = (dst >> 24) & 0xffu;
-                    uint32_t dr = (dst >> 16) & 0xffu;
-                    uint32_t dg = (dst >> 8) & 0xffu;
-                    uint32_t db = dst & 0xffu;
+                    uint32_t dr = (dst >> 24) & 0xffu;
+                    uint32_t dg = (dst >> 16) & 0xffu;
+                    uint32_t db = (dst >> 8) & 0xffu;
+                    uint32_t da = dst & 0xffu;
                     uint32_t inv = 255u - ea;
                     uint32_t or_ = (sr * ea + dr * inv) / 255u;
                     uint32_t og_ = (sg * ea + dg * inv) / 255u;
                     uint32_t ob_ = (sb * ea + db * inv) / 255u;
                     uint32_t oa_ = ea + (da * inv) / 255u;
-                    row[x] = (oa_ << 24) | (or_ << 16) | (og_ << 8) | ob_;
+                    row[x] = (or_ << 24) | (og_ << 16) | (ob_ << 8) | oa_;
                 }
             }
         }
@@ -3271,17 +3282,18 @@ static void pvc03v_osd_refresh(PVC03VState *s)
         w = MIN(surface_width(surface), 960);
         h = MIN(surface_height(surface), 640);
         for (y = 0; y < h; y++) {
-            uint32_t src_y = (s->dmp_fb_h - 1u) - (uint32_t)y;
+            /* Real S5 AVIO scans out DMP DDR top-down (rows 0..639) in
+             * 0xRRGGBBAA format (LE bytes [A, B, G, R]), matching Plane A. */
             const uint32_t *src = (const uint32_t *)(s->ram_ptr + s->dmp_fb_pa) +
-                                  (size_t)src_y * s->dmp_fb_w;
+                                  (size_t)y * s->dmp_fb_w;
             uint32_t *line = (uint32_t *)(dst + y * stride);
 
             for (x = 0; x < w; x++) {
                 uint32_t px = src[x];
-                uint8_t a = (px >> 24) & 0xffu;
-                uint8_t r = (px >> 16) & 0xffu;
-                uint8_t g = (px >> 8) & 0xffu;
-                uint8_t b = px & 0xffu;
+                uint8_t r = (px >> 24) & 0xffu;
+                uint8_t g = (px >> 16) & 0xffu;
+                uint8_t b = (px >> 8) & 0xffu;
+                uint8_t a = px & 0xffu;
                 uint8_t bg_r = 22, bg_g = 25, bg_b = 30;
 
                 if (s->liveview_pattern) {

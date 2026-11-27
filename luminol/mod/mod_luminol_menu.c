@@ -21,18 +21,27 @@
 #define FN_SLEEP_MS             0x066C23E9u /* Thumb: RTOS task sleep (ticks/ms) */
 #define FN_UI_REPAINT           0x0683291Du /* Thumb: trigger DMP UI redraw */
 
-/* Active DMP SMAPH-H double color buffers (uncached alias, 1024x768 ARGB8888, Y-flipped) */
+/* Active DMP SMAPH-H double color buffers (uncached alias, 1024x768, top-down 960x640 viewport).
+ * Real-S5-hardware-verified pixel format: 0xRRGGBBAA (LE bytes: [A, B, G, R]), A=0xFF opaque. */
 #define DMP_FB0_BASE            0x8DA0A800u
 #define DMP_FB1_BASE            0x8DD0A800u
 #define DMP_FB_W                1024u
-#define DMP_FB_H                768u
 #define LCD_W                   960u
 #define LCD_H                   640u
 
-/* Hardware input registers (verified in QEMU & real S5) */
-#define GPIO_CENTER_SET         0x7F082814u /* bit 4 active-low: MENU/SET */
-#define GPIO_DELETE_BACK        0x7F08103Cu /* bit 4 active-high: DELETE/BACK */
-#define ADC_BLK2_CH0            0x7F032014u /* Rear D-pad: 0=L, 184=U, 387=R, 602=D */
+#define S5_RGBA(r, g, b, a) \
+    (((uint32_t)(r) << 24) | ((uint32_t)(g) << 16) | ((uint32_t)(b) << 8) | (uint32_t)(a))
+#define S5_RGB(r, g, b)         S5_RGBA((r), (g), (b), 0xFFu)
+
+/* Hardware input registers & official key-poller RAM (verified on real S5 + QEMU) */
+#define GPIO_POWER_SW           0x7F081000u /* u16 bit 4 active-low: 0=ON, 1=OFF */
+#define GPIO_CENTER_SET         0x7F082814u /* u16 bit 4 active-low: MENU/SET */
+#define GPIO_QMENU              0x7F08106Cu /* u16 bit 4 active-low: Q.MENU (failsafe exit) */
+#define GPIO_SHUTTER_HALF       0x7F08103Cu /* u16 bit 4 active-high: SHUTTER_HALF / QEMU BACK */
+#define KEY_POLLER_RAW0_VA      0x08E20F74u /* Official debounced raw0 bitmask (0x06544974) */
+#define KEY_POLLER_RAW2_VA      0x08E20F7Cu /* Official debounced AF joystick bitmask */
+#define ADC_RAM_B1C6_VA         0x08E21154u /* Official ADC Block 1 ch 6 (>=682: real S5 DELETE/BACK) */
+#define ADC_BLK2_CH0            0x7F032014u /* Rear D-pad ADC fallback (QEMU) */
 
 /* Sound table @ 0x06E35100 (28 entries x 16B: {ptr, size, ...}) */
 #define SOUND_TABLE_VA          0x06E35100u
@@ -160,29 +169,29 @@ static void apply_settings(void)
     }
 }
 
-/* ---- Direct 960x640 ARGB8888 renderer (DMP double buffers) -------------- */
-static inline void put_px(uint32_t x, uint32_t y, uint32_t argb)
+/* ---- Direct 960x640 RGBA8888 (0xRRGGBBAA) top-down renderer (DMP FB0/FB1) */
+static inline void put_px(uint32_t x, uint32_t y, uint32_t rgba)
 {
     if (x >= LCD_W || y >= LCD_H)
         return;
-    uint32_t off = (DMP_FB_H - 1u - y) * DMP_FB_W + x;
-    ((volatile uint32_t *)DMP_FB0_BASE)[off] = argb;
-    ((volatile uint32_t *)DMP_FB1_BASE)[off] = argb;
+    uint32_t off = y * DMP_FB_W + x;
+    ((volatile uint32_t *)DMP_FB0_BASE)[off] = rgba;
+    ((volatile uint32_t *)DMP_FB1_BASE)[off] = rgba;
 }
 
-static void fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t argb)
+static void fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgba)
 {
     for (uint32_t dy = 0; dy < h; dy++) {
         uint32_t yy = y + dy;
         if (yy >= LCD_H)
             break;
-        uint32_t row = (DMP_FB_H - 1u - yy) * DMP_FB_W;
+        uint32_t row = yy * DMP_FB_W;
         volatile uint32_t *fb0 = (volatile uint32_t *)DMP_FB0_BASE + row;
         volatile uint32_t *fb1 = (volatile uint32_t *)DMP_FB1_BASE + row;
         uint32_t xend = (x + w > LCD_W) ? LCD_W : (x + w);
         for (uint32_t xx = x; xx < xend; xx++) {
-            fb0[xx] = argb;
-            fb1[xx] = argb;
+            fb0[xx] = rgba;
+            fb1[xx] = rgba;
         }
     }
 }
@@ -234,24 +243,49 @@ static void u32_to_dec(uint32_t v, char *buf)
     buf[n] = '\0';
 }
 
-/* ---- Hardware button polling ------------------------------------------- */
+/* ---- Hardware button polling (official key poller + direct fallback) --- */
+static int power_switch_is_off(void)
+{
+    return (*(volatile uint16_t *)GPIO_POWER_SW & 0x10u) != 0u;
+}
+
 static uint32_t poll_buttons(void)
 {
     uint32_t b = 0u;
-    if ((*(volatile uint32_t *)GPIO_CENTER_SET & 0x10u) == 0u)
-        b |= BTN_SET;
-    if ((*(volatile uint32_t *)GPIO_DELETE_BACK & 0x10u) != 0u)
-        b |= BTN_BACK;
+    uint32_t raw0 = *(volatile uint32_t *)KEY_POLLER_RAW0_VA;
+    uint32_t raw2 = *(volatile uint32_t *)KEY_POLLER_RAW2_VA;
 
-    uint32_t adc = *(volatile uint32_t *)ADC_BLK2_CH0 & 0x3FFu;
-    if (adc < 90u)
-        b |= BTN_LEFT;
-    else if (adc < 285u)
-        b |= BTN_UP;
-    else if (adc < 495u)
-        b |= BTN_RIGHT;
-    else if (adc < 750u)
-        b |= BTN_DOWN;
+    /* Rear D-pad & AF joystick from official calibrated key poller (0x06544974) */
+    if ((raw0 & 0x00000004u) || (raw2 & 0x00000004u)) b |= BTN_UP;
+    if ((raw0 & 0x00000008u) || (raw2 & 0x00000008u)) b |= BTN_DOWN;
+    if ((raw0 & 0x00000010u) || (raw2 & 0x00000010u)) b |= BTN_RIGHT;
+    if ((raw0 & 0x00000020u) || (raw2 & 0x00000020u)) b |= BTN_LEFT;
+
+    /* MENU/SET */
+    if ((raw0 & 0x00008000u) || ((*(volatile uint16_t *)GPIO_CENTER_SET & 0x10u) == 0u))
+        b |= BTN_SET;
+
+    /* BACK / EXIT: real S5 DELETE/BACK (raw0 0x10000 / ADC B1C6 >= 682),
+     * Q.MENU (failsafe), or SHUTTER_HALF (stock exit & QEMU backspace). */
+    if ((raw0 & 0x00010801u) ||
+        (*(volatile uint16_t *)ADC_RAM_B1C6_VA >= 682u) ||
+        ((*(volatile uint16_t *)GPIO_QMENU & 0x10u) == 0u) ||
+        ((*(volatile uint16_t *)GPIO_SHUTTER_HALF & 0x10u) != 0u)) {
+        b |= BTN_BACK;
+    }
+
+    /* Direct ADC Block 2 ch 0 fallback (for fast single-frame edge response in QEMU) */
+    if ((b & (BTN_UP | BTN_DOWN | BTN_LEFT | BTN_RIGHT)) == 0u) {
+        uint32_t adc = *(volatile uint32_t *)ADC_BLK2_CH0 & 0x3FFu;
+        if (adc < 90u)
+            b |= BTN_LEFT;
+        else if (adc < 285u)
+            b |= BTN_UP;
+        else if (adc < 495u)
+            b |= BTN_RIGHT;
+        else if (adc < 750u)
+            b |= BTN_DOWN;
+    }
     return b;
 }
 
@@ -260,19 +294,19 @@ static uint32_t poll_buttons(void)
 
 static void render_menu(int sel, int dirty, const char *status_msg)
 {
-    uint32_t accent = 0xFF38BDF8u; /* Luminol Cyan */
+    uint32_t accent = S5_RGB(0x38, 0xBD, 0xF8); /* Luminol Cyan */
     if (g_cfg.menu_theme == 1u)
-        accent = 0xFFF59E0Bu;      /* Amber */
+        accent = S5_RGB(0xF5, 0x9E, 0x0B);      /* Amber */
     else if (g_cfg.menu_theme == 2u)
-        accent = 0xFF34D399u;      /* Emerald */
+        accent = S5_RGB(0x34, 0xD3, 0x99);      /* Emerald */
 
-    const uint32_t bg        = 0xFF0F172Au;
-    const uint32_t panel     = 0xFF1E293Bu;
-    const uint32_t row_sel   = 0xFF28374Fu;
-    const uint32_t txt_hi    = 0xFFF8FAFCu;
-    const uint32_t txt_dim   = 0xFF94A3B8u;
-    const uint32_t badge_on  = 0xFF10B981u;
-    const uint32_t badge_off = 0xFF475569u;
+    const uint32_t bg        = S5_RGB(0x0F, 0x17, 0x2A);
+    const uint32_t panel     = S5_RGB(0x1E, 0x29, 0x3B);
+    const uint32_t row_sel   = S5_RGB(0x28, 0x37, 0x4F);
+    const uint32_t txt_hi    = S5_RGB(0xF8, 0xFA, 0xFC);
+    const uint32_t txt_dim   = S5_RGB(0x94, 0xA3, 0xB8);
+    const uint32_t badge_on  = S5_RGB(0x10, 0xB9, 0x81);
+    const uint32_t badge_off = S5_RGB(0x47, 0x55, 0x69);
 
     /* Background & top header */
     fill_rect(0, 0, LCD_W, LCD_H, bg);
@@ -283,7 +317,7 @@ static void render_menu(int sel, int dirty, const char *status_msg)
     draw_str(690, 28, "S5 v2.0", txt_hi, 2);
 
     /* Left sidebar tab indicator (highlights Luminol tab) */
-    fill_rect(0, 78, 96, LCD_H - 134, 0xFF141E30u);
+    fill_rect(0, 78, 96, LCD_H - 134, S5_RGB(0x14, 0x1E, 0x30));
     fill_rect(0, 108, 6, 72, accent);
     fill_rect(6, 108, 90, 72, row_sel);
     draw_str(22, 128, "LMN", accent, 2);
@@ -294,7 +328,8 @@ static void render_menu(int sel, int dirty, const char *status_msg)
     u32_to_dec(g_cfg.save_count, num);
     draw_str(124, 92, "eep_ow SAVES:", txt_dim, 2);
     draw_str(344, 92, num, accent, 2);
-    draw_str(440, 92, dirty ? "[UNSAVED]" : "[SYNCED]", dirty ? 0xFFF59E0Bu : badge_on, 2);
+    draw_str(440, 92, dirty ? "[UNSAVED]" : "[SYNCED]",
+             dirty ? S5_RGB(0xF5, 0x9E, 0x0B) : badge_on, 2);
 
     static const char *const labels[MENU_ITEM_COUNT] = {
         "Focus Beep Mute",
@@ -329,31 +364,32 @@ static void render_menu(int sel, int dirty, const char *status_msg)
             vcol = g_cfg.boot_diag_badge ? badge_on : badge_off;
         } else if (i == 3) {
             val = (g_cfg.persist_mode == 0u) ? "EEP_OW A/B" : "RAM ONLY";
-            vcol = (g_cfg.persist_mode == 0u) ? badge_on : 0xFFF59E0Bu;
+            vcol = (g_cfg.persist_mode == 0u) ? badge_on : S5_RGB(0xF5, 0x9E, 0x0B);
         } else if (i == 4) {
             val = g_cfg.demo_flag ? "ON" : "OFF";
             vcol = g_cfg.demo_flag ? badge_on : badge_off;
         } else if (i == 5) {
             val = "[SET]";
-            vcol = 0xFFEF4444u;
+            vcol = S5_RGB(0xEF, 0x44, 0x44);
         } else if (i == 6) {
             val = "[ENTER]";
             vcol = accent;
         }
         if (val) {
             fill_rect(736, y + 10, 180, 32, vcol);
-            draw_str(748, y + 18, val, 0xFF0F172Au, 2);
+            draw_str(748, y + 18, val, S5_RGB(0x0F, 0x17, 0x2A), 2);
         }
     }
 
     /* Footer bar */
     fill_rect(0, LCD_H - 56, LCD_W, 56, panel);
-    fill_rect(0, LCD_H - 56, LCD_W, 2, 0xFF334155u);
+    fill_rect(0, LCD_H - 56, LCD_W, 2, S5_RGB(0x33, 0x41, 0x55));
     if (status_msg && status_msg[0]) {
         draw_str(32, LCD_H - 38, status_msg, accent, 2);
     } else {
-        draw_str(32, LCD_H - 38, "UP/DN:Select  L/R/SET:Toggle  BACK:Save&Exit", txt_dim, 2);
+        draw_str(32, LCD_H - 38, "UP/DN:Select  L/R/SET:Toggle  BACK/Q:Exit", txt_dim, 2);
     }
+    __asm volatile("dsb sy" ::: "memory");
 }
 
 /* ---- Hook target replacing OnlineManual_Enter (0x068A35A6) ------------- */
@@ -375,7 +411,11 @@ static void luminol_menu_enter(int sel_arg __attribute__((unused)),
     render_menu(sel, dirty, msg);
 
     for (;;) {
+        if (power_switch_is_off())
+            break;
         sleep_ms(2);
+        if (power_switch_is_off())
+            break;
         uint32_t now = poll_buttons();
         uint32_t edge = now & ~prev;
         prev = now;

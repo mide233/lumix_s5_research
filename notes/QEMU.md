@@ -104,7 +104,7 @@
 
 ### 3.2 OSD 扫描输出（`pvc03v_osd_refresh`）
 
-- 正常官方 UI 使用双缓冲 DMP 颜色缓冲 `0x8DA0A800` / `0x8DD0A800`（1024×768 ARGB8888，有效 LCD 视口为 OpenVG `x=0..960, y=128..768`，Y 翻转后 960×640）。
+- 正常官方 UI 使用双缓冲 DMP 颜色缓冲 `0x8DA0A800` / `0x8DD0A800`（1024×768 中有效视口为 **DDR 顶向下 `row 0..639, x 0..959`**，格式 `0xRRGGBBAA` / 小端字节 `[A,B,G,R]`，与实机 DDR 及 Plane A 完全一致；DMP 硬件写入时自动将 OpenVG `y=128..767` 翻转为 DDR `row=0..639`，并把 `0xAABBGGRR` 寄存器色转换为 `0xRRGGBBAA`）。
 - `pvc03v_dmp_raster_strip` 仅在 `fb_w >= 960 && fb_h >= 640` 时更新 `s->dmp_fb_pa`，防止 48×40 离屏图标缓存覆盖显示扫描指针。
 - 当启用 `PVC03V_OSD_SELFTEST=1` 时，由于 DMP 缓冲与 Plane A (`0x8DC00000`) 物理重叠，模型跳过 DMP 渲染并直接扫描 Plane A（1024×720，stride 4096，`[A,B,G,R]`），保证工厂自检逐字节一致。
 

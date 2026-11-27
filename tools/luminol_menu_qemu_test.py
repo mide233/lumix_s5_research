@@ -152,13 +152,13 @@ def main() -> int:
                 break
 
         # Move down 1 item: 版本显示 -> 在线使用手册 ("原神，启动!" on Luminol flash)
-        # Verify cyan highlight bar at (650, 520) (B > 200)
+        # Verify LUMIX yellow highlight bar at (650, 520) (R > 200, G > 140, B < 60)
         for attempt in range(4):
             send_key(qmp_cmd, "down", hold_ms=350, wait_s=1.4)
             screendump_png(qmp_cmd, "/tmp/s5_lmn_3_highlight.png")
             r, g, b = Image.open("/tmp/s5_lmn_3_highlight.png").convert("RGB").getpixel((650, 520))
             print(f"  [highlight {attempt}] row7 px=(650,520) rgb=({r},{g},{b})")
-            if b > 200 and r < 50:
+            if r > 200 and g > 140 and b < 60:
                 break
 
         # Press SET (ret) to trigger hooked OnlineManual_Enter (0x068A35A6) -> Luminol Control Center!

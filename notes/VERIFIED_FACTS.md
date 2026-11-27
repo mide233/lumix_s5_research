@@ -197,8 +197,8 @@ r3 = start_lba     （SDHC 卡地址=扇区单位）
 - **2 GiB DDR 内存布局**（表 `0x06FF11B0`）：Bank 0 `0x80000000..0xBFFFFFFF`（低别名 `0x00000000..0x3FFFFFFF`），Bank 1 `0xC0000000..0xFFFFFFFF`（别名 `0x40000000..0x6FFFFFFF`）。
 - **26 路 SP804 定时器**（表 `0x06FF2A50` / IRQ 映射 `0x06FF1240`）：`0x7F020000 + (ch/2)*0x1000 + (ch%2)*0x20` → GIC INTID `36..61`；AVIO VD INTID `196/230/231/232/233`、Sensor SOF/EOF VD INTID `192/193`。
 - **电源与主电池 ADC**：电源拨杆 `0x7F081000` bit 4 active-low；主电池电压为 ADC Block 0 ch 11 (`0x7F030040`)，阈值表 `0x06319100..0x06319140`（满电 `> 0x35E`，低于 `0x255` 触发自动关机 `0x066c1486(4)`）。
-- **23 项硬件按键矩阵**（表 `0x08AA89E4`，分发器 `0x0663eb5a`）：`0x7F082814`=`MENU/SET`、`0x7F080050`=`DISP`、`0x7F08106C`=`Q_MENU`、`0x7F08103C` (active-high)=`DELETE/BACK`、`Block 2 ch 0` 后方向键阶梯 (`0`=LEFT, `184`=UP, `387`=RIGHT, `602`=DOWN)、`Block 1 ch 6` (`0`=PLAY, `850`=LCD_EVF)。
-- **DMP SMAPH-H OpenVG/2D GPU**（`0x7C168000`, GIC INTID `256/257/258`）：`cmd1` 几何 + `cmd2` 着色/多矩形裁剪 (`0x0115 bit 0`, `0x0100`, `0x00c0..0x00ff`) + `SRC_OVER` (`0x01a5 bit 0`) + `irq surf` 硬件清屏；活跃双缓冲 `0x8DA0A800` / `0x8DD0A800`（1024×768 中 `960×640` 有效视口）。
+- **23 项硬件按键矩阵**（表 `0x08AA89E4`，轮询器 `0x06544974` 输出 `raw0 @ 0x08E20F74`、`AF 摇杆 raw2 @ 0x08E20F7C`，分发器 `0x0663eb5a`）：`0x7F082814`=`MENU/SET`、`0x7F080050`=`PLAY`、`0x7F08106C`=`Q_MENU`、`0x7F08103C` (active-high)=`SHUTTER_HALF`（`raw0 0x1` → `cooked 0x100`）、`0x7F081038`=`SHUTTER_FULL`、`Block 2 ch 0` 后方向键阶梯 (`0`=LEFT, `184`=UP, `387`=RIGHT, `602`=DOWN)、`Block 1 ch 6`（RAM `0x08E21154`：`≤341`=`DISP` `raw0 0x20000`，`≥682`=**实机 `DELETE/BACK` `raw0 0x10000`**）。
+- **DMP SMAPH-H OpenVG/2D GPU**（`0x7C168000`, GIC INTID `256/257/258`）：`cmd1` 几何 + `cmd2` 着色/多矩形裁剪 (`0x0115 bit 0`, `0x0100`, `0x00c0..0x00ff`) + `SRC_OVER` (`0x01a5 bit 0`) + `irq surf` 硬件清屏；活跃双缓冲 `0x8DA0A800` / `0x8DD0A800`（实机直读验证：**顶向下 `row 0..639, col 0..959`**，stride 1024，像素格式 **`0xRRGGBBAA` / 小端 `[A,B,G,R]`**，如实机蓝扳手 `0x006effff`、黄选中条 `0xffb316ff`；`row 640..767` 为未初始化 `0xAAAAAAAA`）。
 
 ---
 
