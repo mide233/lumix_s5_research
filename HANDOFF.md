@@ -1,17 +1,42 @@
-# LUMIX DC-S5 QEMU bring-up — handoff (2026-11-27)
+# LUMIX DC-S5 Firmware Research, QEMU `pvc03v` & Custom Firmware — handoff (2026-11-27)
 
-> Entry point: `README.md` | Full docs map: `notes/INDEX.md` | Tool catalog: `tools/README.md` | Workspace migration: `MIGRATION.md`
+> Entry point: `README.md` | Full docs map: `notes/INDEX.md` | Safety & recovery: `notes/RECOVERY_AND_SAFETY.md` | Tool catalog: `tools/README.md` | Workspace migration: `MIGRATION.md`
 
 ## Goal
-Run the official Panasonic LUMIX DC-S5 firmware end-to-end in the local QEMU machine
-`pvc03v` with normal official UI/OSD composition, menus, playback, and hardware
-button input (with live view only as far as faithfully modeled). All camera-side
-work is read-only service-mode RAM diagnostics; official firmware binaries remain
-unmodified.
+1. Run the official Panasonic LUMIX DC-S5 firmware end-to-end in the local QEMU machine
+   `pvc03v` with normal official UI/OSD composition, menus, playback, and hardware button input.
+2. Build a safe, repeatable, QEMU-verified custom firmware workflow with official-menu
+   flashing and guaranteed rollback to stock V2.90, while keeping official firmware
+   binaries unmodified.
 
-**Status: GOAL ACHIEVED & ACCEPTED (2026-11-27).**
+**Status: BOTH MILESTONES ACHIEVED & VERIFIED ON REAL HARDWARE (2026-11-27).**
 
 ## Current state (verified 2026-11-27)
+
+### Real-hardware Custom Firmware & Recovery Milestone (NEW — 2026-11-27)
+- **Official-Menu Custom Firmware Flashing Unlocked (Plan B)**:
+  - Audited all 48 decrypted partitions and boot chain: both ECDSA-P256 public keys (`0x06F53722`,
+    `0x06F537C0`) and `s5_upd_verify_full` (`0x068C6DFA`) exist **exclusively in `program.bin`**.
+  - Implemented a 4-byte Plan B patch (`program.bin @ 0x6470A4` / `VA 0x068C70A4`: `99f86800 -> f8e700bf`,
+    i.e., `b #0x068c7098; nop`) that accepts `payload[0]==0` unsigned containers while enforcing
+    full CRC32 + per-partition SHA-256 (`verify_enabled=1`) and preserving 100% untouched official
+    `S5___V29.bin` ECDSA-P256 rollback.
+  - Verified all 3 crypto cases in QEMU (`strict=1, skip_sw=0`), installed 1-entry `MC801_v27_planb.upd`
+    via staged Service-USB payloads (`payloads/s5_upd_{dryrun,flash}.c`, `tools/s5_stage_ctrl.py`, clean
+    high-DDR window `0x28000000`), and **successfully flashed self-repacked `output/custom_v28/S5___V28.bin`
+    (`Ver.2.8` + Plan B + `原神启动`, `N=2` `program`+`osdover`) directly via the camera's official
+    menu (`版本显示 → 固件更新`) with zero USB and zero errors**.
+  - Current real S5 state: permanently running **`Ver.2.8` + Plan B + `原神启动`**, focus hook clean,
+    boot chain (`loader1/2/3`, `image3`) and EEPROM (`eep_*`) 100% untouched, instant rollback via
+    stock `official_firmware/S5___V29.bin` intact.
+- **Recovery & Anti-Brick Safety Manual (`notes/RECOVERY_AND_SAFETY.md`)**:
+  - Proven that `loader1/2/3` and `image3` contain **zero SDHCI/USB MMIO references**; all 4 software
+    recovery channels reside in `program.bin`, including the newly discovered early-boot emergency SD
+    blind-flash gate (`0x063C8BF0 -> 0x063CA7A6`, running before `postboot`/`osdover`/UI).
+  - Read `notes/RECOVERY_AND_SAFETY.md` before packing or flashing any future custom firmware
+    (never include `loader1/2/3`, `eep_*`, `dram_sleep`, `usbcharge`; always keep version `< 2.90`;
+    always pass QEMU boot + updater verification first).
+  - Full log: `notes/CUSTOM_FW_AND_SD_EXPLORATION.md`; reusable repacker: `tools/mk_custom_upd.py`.
 
 ### Working & verified
 1. **Full boot & 2 GiB DDR map (`qemu/pvc03v.c`, synced to `tools_re/qemu-8.2.2/hw/arm/pvc03v.c`, clean build)**:
@@ -153,6 +178,6 @@ unmodified.
 ## Constraints
 - Never modify `official_firmware/` or `output/decrypted/`.
 - Keep `qemu/pvc03v.c` and `tools_re/qemu-8.2.2/hw/arm/pvc03v.c` byte-for-byte identical.
-- Camera-side work is RAM-resident and read-only; never write flash; battery-pull recovery.
+- Never flash `loader1/2/3`, `eep_*`, `dram_sleep`, or `usbcharge`; always keep custom firmware version `< 2.90` (`0x0270..0x028F`) and pass QEMU verification before touching real hardware (see `notes/RECOVERY_AND_SAFETY.md`).
 - Commit locally only; never `git push`; no large binaries in git (`output/` and `tools_re/` are gitignored).
 - Use neutral embedded/emulator engineering terminology.

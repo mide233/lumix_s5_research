@@ -1,7 +1,7 @@
 # S5 项目总目标与侧载路线计划
 
-> 最后更新：2026-11-27（同步自 2026-11-24 初始规划）  
-> 本文记录相机侧载主线目标与路线对比；当前全局交接见 [`HANDOFF.md`](../HANDOFF.md)，文档索引见 [`notes/INDEX.md`](INDEX.md)，QEMU 仿真已达标详情见 [`notes/QEMU.md`](QEMU.md)。
+> 最后更新：2026-11-27（同步真机方案 B 突破与零改机 SD 审计终判）  
+> **2026-11-27 路线里程碑**：全 48 分区审计证实原厂 V2.90 无原生零改机 SD 二进制加载器；已改为通过 **Track A（最小单分区 `program` 4 字节方案 B 补丁）** 在真机实测打通**官方菜单零 USB 直刷自打包固件包**（`S5___V28.bin`，CRC32+SHA-256 强制校验，原厂 `S5___V29.bin` 一键无损回滚）。详情见 [`notes/CUSTOM_FW_AND_SD_EXPLORATION.md`](CUSTOM_FW_AND_SD_EXPLORATION.md) 与防砖恢复手册 [`notes/RECOVERY_AND_SAFETY.md`](RECOVERY_AND_SAFETY.md)；全局交接见 [`HANDOFF.md`](../HANDOFF.md)。
 
 ---
 

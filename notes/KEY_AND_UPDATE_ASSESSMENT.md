@@ -9,6 +9,8 @@
 
 ## 0. 一句话结论（Bottom line）
 
+> ⚠️ **2026-11-27 真机终判补充**：历史中关于“菜单更新在复位后由未定位的外部更新器执行”的推断已被真机实测终结——全 48 分区审计与方案 B 真机验证证实，**官方菜单更新复位后执行的验签/写盘逻辑就是 NAND 中 `program.bin` 的 `s5_upd_main` / `s5_upd_verify_full`（`0x068C70A4`）**，两把 ECDSA 公钥仅存在于 `program.bin`。通过 4 字节方案 B 补丁后，真机已零 USB 经官方菜单直刷自打包 `S5___V28.bin`（`Ver.2.8` + `原神启动`），同时保留整包 CRC32 + 逐分区 SHA-256 及原厂 `S5___V29.bin` ECDSA 回滚（详见 `notes/CUSTOM_FW_AND_SD_EXPLORATION.md` §5 与 `notes/RECOVERY_AND_SAFETY.md`）。
+
 > ⚠️ **2026-11-24 真机实测终判**：第 3 条（服务模式直读槽拿 key）**已实测成功**——槽 88 live 值 `194364775255595d04e48de2b15e5c2c` 配 **5 轮 AES** 解开全部 41 个加密条目（SHA 41/41 全 PASS，明文已落地 output/decrypted/，47/47 复验）；第 5 条（zboot→0x82300000 链）已被装机 boot 链实测推翻（0x82300000=Linux 守护进程堆）；第 6 条（flash 存明文）已由 NAND 直读实证。正文旧推断以文末 **## 9** 为准。
 
 1. **无 key 的"混合重打包"（hybrid repack）走官方更新流程不可行**：三堵独立的墙 ——

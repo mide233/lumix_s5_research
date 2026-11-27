@@ -199,3 +199,21 @@ r3 = start_lba     （SDHC 卡地址=扇区单位）
 - **电源与主电池 ADC**：电源拨杆 `0x7F081000` bit 4 active-low；主电池电压为 ADC Block 0 ch 11 (`0x7F030040`)，阈值表 `0x06319100..0x06319140`（满电 `> 0x35E`，低于 `0x255` 触发自动关机 `0x066c1486(4)`）。
 - **23 项硬件按键矩阵**（表 `0x08AA89E4`，分发器 `0x0663eb5a`）：`0x7F082814`=`MENU/SET`、`0x7F080050`=`DISP`、`0x7F08106C`=`Q_MENU`、`0x7F08103C` (active-high)=`DELETE/BACK`、`Block 2 ch 0` 后方向键阶梯 (`0`=LEFT, `184`=UP, `387`=RIGHT, `602`=DOWN)、`Block 1 ch 6` (`0`=PLAY, `850`=LCD_EVF)。
 - **DMP SMAPH-H OpenVG/2D GPU**（`0x7C168000`, GIC INTID `256/257/258`）：`cmd1` 几何 + `cmd2` 着色/多矩形裁剪 (`0x0115 bit 0`, `0x0100`, `0x00c0..0x00ff`) + `SRC_OVER` (`0x01a5 bit 0`) + `irq surf` 硬件清屏；活跃双缓冲 `0x8DA0A800` / `0x8DD0A800`（1024×768 中 `960×640` 有效视口）。
+
+---
+
+## 12. 真机定制固件、方案 B 官方菜单自刷与恢复边界实证（2026-11-27）
+
+以下事实均由真机实测与全 48 分区静态逆向交叉验证（完整操作与防砖规范见 `notes/CUSTOM_FW_AND_SD_EXPLORATION.md` 与 `notes/RECOVERY_AND_SAFETY.md`）：
+
+- **零 USB / 零改机原厂 SD 二进制加载器终判**：全 48 个解密分区逐项审计确认，原厂 V2.90 固件**不存在**可直接从 SD 卡无条件加载执行未签名代码的原生入口（`A:\koutei.dyc` 等仅解析数据）。
+- **官方菜单更新器真身实证（推翻旧悬案）**：全 48 分区与启动链（`loader1/2/3`、`image3`、`zboot`、`postboot1..5`、`rootfs1/2`、`zimage`）检索确认，两把 ECDSA-P256 公钥（`0x06F53722`/`0x06F537C0`）与素数 `p`（`0x06F0D8D8`）**仅存在于 `program.bin`**。真机仅向 `program.bin` 打入 4 字节方案 B 补丁（文件偏移 `0x6470A4` / `VA 0x068C70A4`：`99f86800 -> f8e700bf`，即 `b #0x068c7098; nop`）后，官方菜单 **`版本显示 → 固件更新`** 即在零 USB 下原生刷入自打包 `S5___V28.bin`（`Ver.2.8` + `原神启动`），同时强制保留整包 CRC32 + 逐分区 SHA-256，且官方原版签名 `S5___V29.bin` 真 ECDSA-P256 回滚通道 100% 完好（QEMU `strict=1, skip_sw=0` 三用例 + 真机实测闭环）。
+- **高段 DDR 安全暂存窗 & NAND 实证**：
+  - 正常模式下 `0x0FC00000`（`PA 0x8FC00000`）与实时取景 / CDNN DMA 重叠（曾触发 CRC32 `0x80000064`）；高段 DDR **`0x28000000`（`PA 0xA8000000`，64 MiB，空闲态填 `0x55`）** 在正常模式下完全干净，作为自定义 payload 暂存大 UPD 的安全窗已多次真机实测通过。
+  - `program` 在 NAND 上使用**稀疏 FTL**（spare `sp0 = 59 ff <logical_blk>`，跳过全 0 的 128 KiB 块）；**严禁绕过官方 `s5_upd_main` / `s5_flash_write_program` 直接按裸块写 NAND**。
+  - `osdover.bin @ 0x880208`（`L=215`，14 B UTF-16LE + NUL）存放未压缩简体中文菜单项 `"在线使用手册"`；`我/要/玩/原/神/启/动` 均在原厂 FDL Font 字库内，全角 `！`（U+FF01）缺字。
+- **热待机 vs 冷重启实证**：S5 机身电源开关 OFF 实为**保留 DRAM 的热待机**（缓存的 `osdover` 资源与 `0x8F300000` 标记区均保留）；刷写 NAND 后必须**拔电池 ≥3 秒**才触发真正冷启动重载 NAND 分区。
+- **恢复边界与早启动紧急 SD 恢复门**：
+  - `loader1` / `loader2` / `image3` / `loader3` 均**不含**任何 SDHCI（`0x7C30xxxx`）或 USB（`0x7C10`/`0x7C20`）寄存器引用；因此所有软件恢复通道均位于 **`program.bin`**，**绝对禁止**刷写 `loader1/2/3`、`eep_*`、`dram_sleep`、`usbcharge`。
+  - 在 `program.bin` 中定位了独立于 `postboot`/`osdover`/UI 的**早启动紧急 SD 盲刷通道**（`0x063C8BF0 -> 0x063CA7A6`）：开机瞬间若 SD 已插入（`0x7F080410`/`0x7F080094`）+ 按住 `AF-ON`（`0x7F080420`）+ `DISP`（`0x7F080050`）+ `ADC Block 0 ch 1` 档位解码值 `== 3`（`0x065439EA`），将直接盲刷 `a:\MC801e.upd` 或 `a:\MC801.upd`（物理档位对应关系待后续可选 30 秒只读校准确认）。
+- **当前真机基线（2026-11-27）**：机身永久运行自打包 **`Ver.2.8` + 方案 B + `原神启动`**（经官方菜单无 USB 刷入），对焦 hook 干净（`f0b591b00d460446`），启动链与机身校准区 100% 未触碰，可随时用原厂 `S5___V29.bin` 一键恢复官方 V2.90。

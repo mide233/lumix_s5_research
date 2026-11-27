@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Reusable LUMIX DC-S5 custom firmware UPD packer (Plan B: unsigned + mandatory CRC32/SHA-256).
+
+Strictly read-only on official_firmware/ and output/decrypted/.
+Builds safe minimal UPD packages (zero boot-chain entries, zero EEPROM/template entries).
+
+Plan B 4-byte patch inside program.bin @ file offset 0x6470A4 (VA 0x068C70A4):
+  Original: 99 f8 68 00   (ldrb.w r0, [sb, #0x68]) -> rejects unsigned when strict==1
+  Patched : f8 e7 00 bf   (b #0x068c7098; nop)     -> accepts payload[0]==0 while keeping
+                          verify_enabled=1 (mandatory full CRC32 + per-partition SHA-256)
+                          and leaving official signed ("panasonic") ECDSA-P256 path 100% intact.
+
+Examples:
+  # 1) Build V2.7 Plan B unlock package (1-entry program only, for Stage A/B USB flash):
+  ./tools/mk_custom_upd.py --body-ver 0x0270 --pkg-ver 0x0299 --plan-b --prog-only \\
+      -o output/custom_v27/MC801_v27_planb.upd --save-prog output/custom_v27/program_v27_planb.bin
+
+  # 2) Build V2.8 official-menu package with custom menu text (2-entry program + osdover):
+  ./tools/mk_custom_upd.py --body-ver 0x0280 --pkg-ver 0x0280 --plan-b --menu-text 原神启动 \\
+      -o output/custom_v28/S5___V28.bin
+"""
+import argparse
+import hashlib
+import os
+import struct
+import zlib
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DECRYPTED_SRC = os.path.join(ROOT, "output", "decrypted")
+
+OLD_VER = b"\x90\x02\x90\x02"
+PLANB_OFF = 0x6470A4  # VA 0x068C70A4
+PLANB_ORIG = bytes.fromhex("99f86800")
+PLANB_NEW = bytes.fromhex("f8e700bf")  # b #0x068c7098; nop
+
+OSD_STR_OFF = 0x880208
+OSD_STR_ORIG = "在线使用手册\x00".encode("utf-16le")  # 14 bytes (6 chars + NUL)
+
+
+def patch_exact(buf: bytearray, off: int, expected: bytes, replacement: bytes, label: str):
+    actual = bytes(buf[off:off + len(expected)])
+    if actual != expected:
+        raise SystemExit(
+            f"ABORT {label} @ {off:#x}: expected {expected.hex()}, got {actual.hex()}"
+        )
+    buf[off:off + len(replacement)] = replacement
+    print(f"  patched {label} @ {off:#x}: {expected.hex()} -> {replacement.hex()}")
+
+
+def verify_zh_glyphs(osd: bytes, text: str):
+    for ch in text:
+        pat = ch.encode("utf-16le")
+        idx = osd.find(pat, 0x870000, 0x895000)
+        if idx < 0 or (idx % 2) != 0:
+            raise SystemExit(
+                f"ABORT: character '{ch}' (U+{ord(ch):04X}) not found in Simplified Chinese string table; "
+                f"refusing to emit missing glyph!"
+            )
+
+
+def build_upd(entries: list, out_path: str, pkg_ver: int, hdr_type: int = 0x00010004) -> int:
+    data_start_rel = 0x1400  # payload-relative -> file offset 0x1600
+    total_data = sum(len(b) for _, _, b in entries)
+    payload_len = data_start_rel + total_data
+
+    hdr = bytearray(0x200)
+    hdr[0x00:0x04] = b"UPD\x00"
+    struct.pack_into("<II", hdr, 0x04, 0x200, 0x200)
+    hdr[0x0C:0x11] = b"MC801"
+    struct.pack_into("<HH", hdr, 0x1C, pkg_ver, pkg_ver)
+    struct.pack_into("<II", hdr, 0x20, hdr_type, 0x07101450)
+    struct.pack_into("<IIIIII", hdr, 0x28, 0, 3, 0, 3, 0x200, payload_len)
+
+    tbl = bytearray(data_start_rel)
+    # payload[0x00..0x20] = 0x00 -> unsigned container marker
+    tbl[0xA0:0xE0] = hdr[0x00:0x40]
+    struct.pack_into("<III", tbl, 0xE0, data_start_rel, total_data, len(entries))
+
+    cur_tag = data_start_rel
+    for idx, (name, flash_off, blob) in enumerate(entries):
+        eoff = 0xEC + idx * 0x5C
+        nb = name.encode("ascii")
+        tbl[eoff:eoff + len(nb)] = nb
+        struct.pack_into("<IIII", tbl, eoff + 0x0C, cur_tag, len(blob), flash_off, 2)
+        tbl[eoff + 0x1C:eoff + 0x3C] = hashlib.sha256(blob).digest()
+        cur_tag += len(blob)
+
+    crc = zlib.crc32(tbl)
+    for _, _, blob in entries:
+        crc = zlib.crc32(blob, crc)
+    crc &= 0xFFFFFFFF
+    struct.pack_into("<I", hdr, 0x40, crc)
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    with open(out_path, "wb") as f:
+        f.write(hdr)
+        f.write(tbl)
+        for _, _, blob in entries:
+            f.write(blob)
+
+    print(
+        f"  wrote {out_path} ({0x200 + payload_len} B, N={len(entries)}, "
+        f"pkg_ver={pkg_ver:#06x}, crc32={crc:#010x})"
+    )
+    return crc
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--body-ver", type=lambda x: int(x, 0), required=True,
+                    help="Body firmware version BCD (e.g. 0x0270 or 0x0280)")
+    ap.add_argument("--pkg-ver", type=lambda x: int(x, 0), required=True,
+                    help="UPD header version BCD (e.g. 0x0280 or 0x0299)")
+    ap.add_argument("--plan-b", action="store_true",
+                    help="Apply 4-byte Plan B unsigned+SHA256 verifier patch at 0x068C70A4")
+    ap.add_argument("--menu-text", default=None,
+                    help="Replacement Chinese text (1..6 chars) for '在线使用手册' in osdover")
+    ap.add_argument("--prog-only", action="store_true",
+                    help="Include ONLY program partition (omit osdover)")
+    ap.add_argument("--save-prog", default=None,
+                    help="Optional path to save patched program.bin for QEMU testing")
+    ap.add_argument("-o", "--output", required=True, help="Output UPD path")
+    args = ap.parse_args()
+
+    new_ver_bytes = struct.pack("<HH", args.body_ver, args.body_ver)
+
+    print("[1] Preparing program.bin ...")
+    prog = bytearray(open(os.path.join(DECRYPTED_SRC, "program.bin"), "rb").read())
+    patch_exact(prog, 0x130000, OLD_VER, new_ver_bytes, "program VA 0x063B0000..03")
+    patch_exact(prog, 0x0981E2, OLD_VER, new_ver_bytes, "program VA 0x063181E2..E5")
+    if args.plan_b:
+        patch_exact(prog, PLANB_OFF, PLANB_ORIG, PLANB_NEW, "Plan B VA 0x068C70A4 (b 0x068c7098; nop)")
+    if args.save_prog:
+        os.makedirs(os.path.dirname(os.path.abspath(args.save_prog)), exist_ok=True)
+        open(args.save_prog, "wb").write(prog)
+        print(f"  saved patched program.bin -> {args.save_prog}")
+
+    entries = [("program", 0x00080000, bytes(prog))]
+
+    if not args.prog_only:
+        print("[2] Preparing osdover.bin ...")
+        osd = bytearray(open(os.path.join(DECRYPTED_SRC, "osdover.bin"), "rb").read())
+        if args.menu_text is not None:
+            if not (1 <= len(args.menu_text) <= 6):
+                raise SystemExit("ABORT: --menu-text must be 1..6 characters")
+            verify_zh_glyphs(osd, args.menu_text)
+            rep = (args.menu_text + "\x00" * (7 - len(args.menu_text))).encode("utf-16le")
+            assert len(rep) == 14
+            patch_exact(osd, OSD_STR_OFF, OSD_STR_ORIG, rep, f"osdover '在线使用手册' -> '{args.menu_text}'")
+        entries.append(("osdover", 0x024A0000, bytes(osd)))
+
+    print("[3] Building UPD container ...")
+    build_upd(entries, args.output, args.pkg_ver)
+
+
+if __name__ == "__main__":
+    main()

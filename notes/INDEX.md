@@ -8,18 +8,19 @@
 ## 1. 推荐阅读顺序
 
 1. **[`HANDOFF.md`](../HANDOFF.md)** — 当前状态、关键硬件地址、构建/测试命令与约束（新会话/交接首选）。
-2. **[`notes/QEMU.md`](QEMU.md)** — QEMU `pvc03v` 机器模型、DMP SMAPH-H GPU、硬件 ADC/GPIO 按键与回归套件技术参考。
-3. **[`notes/VERIFIED_FACTS.md`](VERIFIED_FACTS.md)** — 真机实证事实总账（MMU/地址镜像/NAND/SD ABI/密钥；文档冲突时以此为准）。
-4. **[`src/README.md`](../src/README.md)** — 14 模块固件重建源码树导航。
-5. **[`tools/README.md`](../tools/README.md)** — 工具目录与风险分级清单。
+2. **[`notes/RECOVERY_AND_SAFETY.md`](RECOVERY_AND_SAFETY.md)** — **自定义固件防砖铁律、四级故障边界与四条恢复/回滚通道**（刷机/改固件前必读）。
+3. **[`notes/QEMU.md`](QEMU.md)** — QEMU `pvc03v` 机器模型、DMP SMAPH-H GPU、硬件 ADC/GPIO 按键与回归套件技术参考。
+4. **[`notes/VERIFIED_FACTS.md`](VERIFIED_FACTS.md)** — 真机实证事实总账（MMU/地址镜像/NAND/SD ABI/密钥/方案 B 实证；文档冲突时以此为准）。
+5. **[`src/README.md`](../src/README.md)** — 14 模块固件重建源码树导航。
+6. **[`tools/README.md`](../tools/README.md)** — 工具目录与风险分级清单。
 
 ---
 
 ## 2. 当前状态（一句话）
 
-- **QEMU `pvc03v` 全链交互达标（2026-11-27）**：官方 `loader1 → loader2 → image3 → program` 与 567 个真实资源块零异常运行；DMP SMAPH-H OpenVG GPU（含 `0x31` 三次贝塞尔、硬件裁剪/混合、`irq surf` 清屏）+ 主电池 ADC ch 11 (`0x380`) + 完整硬件按键矩阵全部打通，实测通过首次开机向导、世界地图时区、时钟设置、实时取景 HUD、全分类主菜单、版本显示（`Ver.2.9`）与回放模式；正常开机与工厂 OSD 自检回归全部通过。
-- **固件解密与逆向主干收官**：V2.90 5 轮 AES-128-CBC 密钥已恢复（槽 `0x88AB4E88`），全 48 分区明文已落地 `output/decrypted/`（47/47 SHA 复验），14 模块重建源码树已入库 `src/`。
-- **真机侧载（相机健康、2.90、零 flash 写入）**：SD 侧载改为 **exFAT-only**（`notes/RE_EXFAT.md`，`output/exfat_load.bin` 已离线通过 Unicorn 7 用例），待真机 exFAT 卡实测闭环；`psm` 已重定性为 238 类型遥控 API（待联网实测）。
+- **🎉 真机官方菜单自刷定制固件全链路打通（2026-11-27）**：已在真实 LUMIX DC-S5 上完成 4 字节方案 B 验签补丁（`program.bin @ 0x6470A4` / `VA 0x068C70A4`）实装，并**零 USB 直接通过相机原厂菜单（`版本显示 → 固件更新`）成功刷入自打包 `output/custom_v28/S5___V28.bin`（`Ver.2.8` + `原神启动`）**；全包 CRC32 + 逐分区 SHA-256 强制生效，启动链与机身校准区 100% 未触碰，官方原版 `S5___V29.bin` 一键回滚通道完好；完整防砖与四通道恢复手册见 [`notes/RECOVERY_AND_SAFETY.md`](RECOVERY_AND_SAFETY.md)。
+- **QEMU `pvc03v` 全链交互达标（2026-11-27）**：官方 `loader1 → loader2 → image3 → program` 与 567 个真实资源块零异常运行；DMP SMAPH-H OpenVG GPU（含 `0x31` 三次贝塞尔、硬件裁剪/混合、`irq surf` 清屏）+ 主电池 ADC ch 11 (`0x380`) + 完整硬件按键矩阵全部打通，并已用于定制固件开机 UI 与密码学三用例刷前离线验收。
+- **固件解密与逆向主干收官**：V2.90 5 轮 AES-128-CBC 密钥已恢复（槽 `0x88AB4E88`），全 48 分区明文已落地 `output/decrypted/`（47/47 SHA 复验），14 模块重建源码树已入库 `src/`；同时证实原厂 V2.90 无零改机原生 SD 二进制加载器，后续自定义功能开发可直接基于**方案 B 最小安全 UPD + QEMU 离线验收**闭环推进。
 
 ---
 
@@ -34,7 +35,8 @@
 | `tools/README.md` | `tools/` 脚本用途与风险分级（QEMU / 离线 / 只读 USB / 易失 RAM） |
 | `src/README.md` | 14 模块固件重建源码树导航（`boot`/`updater`/`sound`/`storage`/`koutei`/`input`/`psm`/`upnp`/`transfer`/`sysutil`/`platform`/`coproc`/`system`/`map`） |
 | `notes/QEMU.md` | QEMU `pvc03v` 完整技术参考（2 GiB 内存图、26 SP804、VD IRQ、DMP GPU、按键矩阵、回归与调试） |
-| `notes/CUSTOM_FW_AND_SD_EXPLORATION.md` | **V2.9→2.7 定制固件（“我要玩原神”）与零注入 SD 侧载双主题探索记录**（含 QEMU 实拍验收、48 分区 SD 审计终判、单机安全分阶段刷写与回滚方案） |
+| `notes/CUSTOM_FW_AND_SD_EXPLORATION.md` | **定制固件（`Ver.2.7`→方案 B→官方菜单直刷 `Ver.2.8`）与零注入 SD 侧载完整实录**（含 QEMU 实拍、48 分区审计、真机全流程验收） |
+| `notes/RECOVERY_AND_SAFETY.md` | **刷机失败/坏固件回滚与防砖安全手册**（boot 链零恢复实证、四级故障边界、四条恢复通道、五条防砖铁律） |
 | `notes/VERIFIED_FACTS.md` | **真机已验证事实总账**（冲突时以此为准） |
 | `notes/PROJECT_GOAL_AND_PLAN.md` | 相机 SD 侧载顶层目标、路线对比与阶段状态 |
 | `notes/CANDIDATE_PATHS_CHECKLIST.md` | SD 侧载 / 最小改机候选取证清单（含各路线当前判定） |
@@ -69,6 +71,8 @@
 | `output/s5_*_ram.bin` / `output/s5_flash_*.bin` | 相机只读转储 | 真机安装版 RAM 与 NAND boot/flash 转储（唯一数据，保留） |
 | `output/mmu_l1_table.bin` / `output/s5_aes_key_region.bin` | 16 KiB / 256 B | 真机 L1 页表与密钥槽区取证 |
 | `output/exfat_load.bin` / `output/exfat_load_sfx.bin` / `output/LUMIX*.BIN` | 侧载产物 | exFAT SD 侧载加载器与 demo/自定义音效二进制 |
+| `output/custom_v27/` | 定制与刷机产物 | `flash_v27.bin`、QEMU 验收截图、`MC801_v27_planb.upd`（CRC `0x01b360a1`）、`s5_upd_{dryrun,flash}.bin` |
+| `output/custom_v28/S5___V28.bin` | 26 MiB | 真机官方菜单实测通过的自打包 `Ver.2.8` + 方案 B + `原神启动` 固件包（CRC `0xbdb81874`） |
 
 > 可按需重建的中间展开目录（迁移时未保留）：`output/decrypted_extracted/`（解包 rootfs/vmlinux/音频）、`output/decompiled/`（Ghidra 导出 `.c`）、`output/rea/`（符号化 `vmlinux`）。
 

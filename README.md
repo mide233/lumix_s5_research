@@ -4,7 +4,7 @@ End-to-end research workspace for the Panasonic LUMIX DC-S5 (SoC `panasonic,pvc0
 
 - **Full-system QEMU `pvc03v` emulator** running the unmodified official boot chain (`loader1 -> loader2 -> image3 -> program`) + 567 NAND resource blocks, DMP SMAPH-H OpenVG UI rendering, and hardware ADC/GPIO camera button input (first-boot Time Zone/Clock Set wizard, Live View HUD, full Main Menu, Version Display, Playback, and factory OSD self-test).
 - **Complete V2.90 firmware decryption & static analysis** (5-round AES-128-CBC key recovered, 48 partitions decrypted and SHA-verified, 14-module reconstructed reference source tree in `src/`).
-- **Read-only service-mode USB diagnostics & exFAT SD sideload research** (zero flash writes on camera).
+- **Safe custom firmware workflow & recovery framework** (real-hardware verified 4-byte Plan B official-menu update unlock flashing self-repacked `S5___V28.bin` directly via the camera menu with CRC32 + SHA-256 intact and 100% stock `S5___V29.bin` rollback; see [`notes/RECOVERY_AND_SAFETY.md`](notes/RECOVERY_AND_SAFETY.md)).
 
 ---
 
@@ -47,11 +47,12 @@ In another shell (after ~20 s boot):
 Read in this order to get full context with zero guesswork:
 
 1. [`HANDOFF.md`](HANDOFF.md) — Current verified state, key hardware addresses, build/test commands, and constraints.
-2. [`notes/INDEX.md`](notes/INDEX.md) — Master index of all technical notes, dumps, and tools.
-3. [`notes/QEMU.md`](notes/QEMU.md) — Authoritative technical reference for the `pvc03v` QEMU machine, DMP GPU, and input model.
-4. [`notes/VERIFIED_FACTS.md`](notes/VERIFIED_FACTS.md) — Hardware-verified facts ledger (takes precedence over older exploratory notes).
-5. [`src/README.md`](src/README.md) — Navigation for the 14-module reconstructed firmware source tree.
-6. [`MIGRATION.md`](MIGRATION.md) — Workspace migration & tool-rehydration checklist.
+2. [`notes/RECOVERY_AND_SAFETY.md`](notes/RECOVERY_AND_SAFETY.md) — **Mandatory safety & recovery guide** (4-tier failure boundary, 4 recovery channels, and 5 anti-brick rules before flashing any custom firmware).
+3. [`notes/INDEX.md`](notes/INDEX.md) — Master index of all technical notes, dumps, and tools.
+4. [`notes/QEMU.md`](notes/QEMU.md) — Authoritative technical reference for the `pvc03v` QEMU machine, DMP GPU, and input model.
+5. [`notes/VERIFIED_FACTS.md`](notes/VERIFIED_FACTS.md) — Hardware-verified facts ledger (takes precedence over older exploratory notes).
+6. [`src/README.md`](src/README.md) — Navigation for the 14-module reconstructed firmware source tree.
+7. [`MIGRATION.md`](MIGRATION.md) — Workspace migration & tool-rehydration checklist.
 
 ---
 
@@ -64,10 +65,10 @@ Read in this order to get full context with zero guesswork:
 | `notes/` | Yes | Structured technical documentation & RE records (see [`notes/INDEX.md`](notes/INDEX.md)) |
 | `src/` | Yes | Reconstructed C reference source across 14 firmware subsystems (see [`src/README.md`](src/README.md)) |
 | `analysis/` | Yes | Structured JSON datasets (`partitions.json`, `psm_type_table.json`) & UPD parser (`upd_parse.py`) |
-| `payloads/` | Yes | Read-only camera RAM diagnostic payload source (`s5_res_dump.c`) |
+| `payloads/` | Yes | Camera RAM diagnostic & staged-updater ARM Thumb payloads (`s5_res_dump.c`, `s5_upd_dryrun.c`, `s5_upd_flash.c`) |
 | `.devcontainer/` | Yes | Reproducible Ubuntu 24.04 dev container + tool provisioning scripts |
 | `official_firmware/` | Ignored | Official Panasonic firmware packages (**strictly read-only**) |
-| `output/` | Ignored | Decrypted partitions (`output/decrypted/`), camera RAM/flash dumps, `output/qemu/` flash image & verified screenshots |
+| `output/` | Ignored | Decrypted partitions (`output/decrypted/`), camera RAM/flash dumps, `output/qemu/` & `output/custom_v27/`/`output/custom_v28/` artifacts |
 | `tools_re/` | Ignored | Local QEMU 8.2.2 source/build tree and Ghidra 12.2 headless installation |
 
 ---
@@ -76,5 +77,5 @@ Read in this order to get full context with zero guesswork:
 
 - **Never modify** `official_firmware/` or `output/decrypted/`.
 - Keep `qemu/pvc03v.c` and `tools_re/qemu-8.2.2/hw/arm/pvc03v.c` **byte-for-byte identical** (`cmp` returns 0).
-- All camera-side operations are volatile RAM-resident or read-only; **never write camera flash**.
+- **Never flash** `loader1/2/3`, `eep_*`, `dram_sleep`, or `usbcharge`; keep custom versions `< 2.90` and follow [`notes/RECOVERY_AND_SAFETY.md`](notes/RECOVERY_AND_SAFETY.md).
 - Commit locally only; do not push large binary artifacts (`output/`, `official_firmware/`, `tools_re/` are gitignored).

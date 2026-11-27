@@ -18,6 +18,7 @@ All scripts are executable directly (`./tools/<script>`) or via `/opt/venv/bin/p
 | `s5_5round_scan.py` | Verifies 5-round / 10-round AES-128-CBC keys against `official_firmware/S5___V29.bin` partitions (reproduces the slot-88 41/41 PASS proof). |
 | `mk_sfx_bin.py` | Builds a standalone ARM Thumb `LUMIX_SFX.BIN` user binary for custom focus-beep PCM replacement via SD sideload. |
 | `mk_custom_v27.py` | Builds customized V2.90 -> V2.70 (`我要玩原神`) derived partitions, staged minimal UPD containers (`MC801*.upd`), and QEMU image `output/custom_v27/flash_v27.bin` (strictly read-only on official assets). |
+| `mk_custom_upd.py` | General Plan-B custom firmware UPD repacker (`--body-ver`, `--pkg-ver`, `--plan-b`, `--menu-text`) producing safe minimal unsigned+SHA-256 packages (e.g. `MC801_v27_planb.upd`, `S5___V28.bin`). |
 
 ## 3. Camera Service-USB — Read-Only (`04da:2370`, USB 2.0 High Speed)
 
@@ -27,12 +28,13 @@ All scripts are executable directly (`./tools/<script>`) or via `/opt/venv/bin/p
 | `s5_usb_diag.py` | Step-by-step USB enumeration and service-protocol handshake diagnostics. | Read-only |
 | `s5_read_markers.py` | Reads `0x8F300000` diagnostic marker slots written by `probe_combo` / `exfat_load` / `LUMIX.BIN`. | Read-only |
 
-## 4. Camera Service-USB — Volatile RAM Write (`--yes` Gated, Zero Flash Writes)
+## 4. Camera Service-USB — Volatile RAM Write & Staged Updater (`--yes` Gated)
 
-> These tools only touch volatile camera RAM (cleared on battery pull); none of them support or perform flash writes. Always connect via USB 2.0 (SuperSpeed resets the S5 service USB stack).
+> Always connect via USB 2.0 (SuperSpeed resets the S5 service USB stack). Read [`notes/RECOVERY_AND_SAFETY.md`](../notes/RECOVERY_AND_SAFETY.md) before using `s5_stage_ctrl.py push-flash`.
 
 | Tool | Purpose | Risk |
 |---|---|---|
 | `s5_service_usb.py` | Service-mode USB client (`read`, `write`, `dump`, `flag`). Write subcommands require `--yes`. | Volatile RAM write |
 | `s5svc_linux.py` | Linux `pyusb` transport library backing `s5_service_usb.py` and `s5_status.py`. | Library |
 | `s5_load_program.py` | Pushes a Thumb payload to `0x86370000` and installs/restores the focus hook at `0x8647994C`. | Volatile RAM write |
+| `s5_stage_ctrl.py` | Staged Service-USB updater controller (`status`, `push-dryrun` read-only pre-check, `push-flash --crc HEX --yes` CRC32-interlocked NAND write via official `s5_upd_main`, `restore`). | RAM write / **NAND flash write (`push-flash`)** |
