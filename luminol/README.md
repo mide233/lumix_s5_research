@@ -19,8 +19,8 @@ luminol/
 └── mod/                     # SD 卡可热插拔模块开发（输出 output/luminol/LUMINOL.BIN）
     ├── Makefile             #   默认 MOD=mod_luminol_menu（可指定 MOD=mod_hello）
     ├── luminol_mod.ld       #   模块链接脚本（0x06371000，16 KiB 绿区窗口）
-    ├── luminol_font8x8.h    #   内置 8x8 ASCII 位图字体
-    ├── mod_luminol_menu.c   #   Phase 4 控制中心菜单 + 官方 eep_ow 持久化（真机已验收）
+    ├── luminol_font8x8.h    #   可选 8x8 ASCII 位图字体（遗留备用，控制中心已改用原厂 FDL 矢量字体）
+    ├── mod_luminol_menu.c   #   Phase 4 控制中心菜单（原厂 FDL 矢量字体 + 官方 eep_ow 持久化）
     └── mod_hello.c          #   最小参考验证模块
 ```
 
@@ -48,20 +48,19 @@ python3 tools/luminol_qemu_test.py        # Phase 2：红区审计 + Cortex-A7 7
 
 ## Phase 4：Luminol Control Center 菜单与官方 `eep_ow` 持久化
 
-`mod_luminol_menu.c`（3,496 B `LUMINOL.BIN`，固定 Luminol Cyan 6 项菜单，保留 v1 `LMCF` 布局兼容）实现了：
+`mod_luminol_menu.c`（**3,072 B** `LUMINOL.BIN`，固定 Luminol Cyan 6 项菜单，运行时调用原厂 FDL 矢量字体，保留 v1 `LMCF` 布局兼容）实现了：
 
 1. **官方菜单入口 Hook（`0x068A35A6` `OnlineManual_Enter`）**：
    - 通过 `ctx->hook_thumb_ldr` 10 字节 Thumb-2 补丁接管官方菜单 **`MENU → 扳手（设置）→ 其他 → 原神，启动!`**（原「在线使用手册」条目）。
-   - 点击后进入原生 **960×640 `0xRRGGBBAA` 顶向下**鲁米诺控制中心（直接双缓冲渲染至 DMP 活跃帧缓冲 `0x8DA0A800` / `0x8DD0A800`），支持真机方向键、左/右/`MENU/SET`、`Block 1 ch 6` `BACK` 键与 `0x7F081000` 电源开关即时响应、`Focus Beep Mute` 实时静音（修改 `0x06E35100` 音频表），退出后自动持久化并无损返回原厂菜单。
+   - 点击后进入原生 **960×640 `0xRRGGBBAA` 顶向下**鲁米诺控制中心：CPU 直接绘制双缓冲界面布局并调用原厂 **FDL 矢量字体 + DMP OpenVG**（`*(void **)0x0B14BF4C` / `0x072A09B7` / `0x072A09F1` / `0x072A09BF` + `vgFinish` `0x065D92CB`）渲染抗锯齿中英文文本并自动同步 `FB0`/`FB1`；支持真机方向键、左/右/`MENU/SET`、`Block 1 ch 6` `BACK` 键与 `0x7F081000` 电源开关即时响应、`Focus Beep Mute` 实时静音（修改 `0x06E35100` 音频表），退出后完整恢复 OpenVG 状态并无损返回原厂菜单。
 2. **与原厂设置完全一致的持久化机制（官方 `eep_ow` A/B 双槽 NAND）**：
    - 复用官方 `eep_ow_a` / `eep_ow_b` 128 KiB A/B 乒乓用户设置区中完全未使用的空闲扇区 **`+0x1A000`**（RAM 镜像 `0x062BA000..0x062BA1FD`，510 字节），**严格保留扇区尾 `+0x1FE` 官方哨兵魔数 `0xDF19`**。
    - 保存时写入带 `"LMCF"` 魔数与 IEEE CRC32 的 `luminol_cfg_t`，随后直接调用官方提交函数 **`s5_eep_ow_commit_save()`（`0x068324CB`）**，通过官方互斥锁、198 扇区哨兵校验与 A/B 乒乓写入机制安全落盘至 NAND，重启与拔电池后自动恢复。
 
-## UI 优化路线（2026-11-27）
+## UI 优化进展（2026-11-27）
 
 - **Phase 1（已完成并回归通过）**：移除 `Menu Accent Theme` 行，固定 Luminol Cyan；`MENU_ITEM_COUNT` 7→6，保存行索引 6→5；`luminol_cfg_t.menu_theme` 保留为 deprecated 兼容字段，不改 v1 `LMCF` 布局/CRC、不触碰 `0x062BA1FE == 0xDF19` 哨兵。
-- **Phase 2（固件字体调研与 spike）**：已定位原厂 FDL 矢量字体 → OpenVG/DMP 渲染链（文本对象渲染 `0x072A81B4`、字形解码 `0x072A7E6A`、布局复制 `0x072A4002`、高层 UTF-16 绘制入口 `0x072A889A`），进行限时 A 方案 spike；若失败则回退构建期从固件字体生成字形图集（C 方案），不做 B 方案。
-- 完整证据、地址、风险与交接提示词见 [`notes/LUMINOL_UI_FONT.md`](../notes/LUMINOL_UI_FONT.md)。
+- **Phase 2（已完成并回归通过 — 方案 A）**：成功打通原厂全局 FDL 矢量字体与 OpenVG/DMP 渲染链（`0x0B14BF4C` / `0x065DAAB5` / `0x072A09B7` / `0x072A09F1` / `0x072A09BF`），去除编译期 8×8 字体表，`LUMINOL.BIN` 缩减至 3,072 B 且天然支持抗锯齿 ASCII/UTF-8 中文。详见 [`notes/LUMINOL_UI_FONT.md`](../notes/LUMINOL_UI_FONT.md)。
 
 ## 真机使用说明
 

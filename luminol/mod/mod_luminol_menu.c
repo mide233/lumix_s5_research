@@ -13,7 +13,6 @@
 #include <stddef.h>
 #include "luminol_api.h"
 #include "luminol_cfg.h"
-#include "luminol_font8x8.h"
 
 /* Verified official firmware addresses (100% prog == ram) */
 #define FN_ONLINE_MANUAL_ENTER  0x068A35A6u /* Hook target (Setup->Other->"原神，启动!") */
@@ -21,11 +20,35 @@
 #define FN_SLEEP_MS             0x066C23E9u /* Thumb: RTOS task sleep (ticks/ms) */
 #define FN_UI_REPAINT           0x0683291Du /* Thumb: trigger DMP UI redraw */
 
+/* Verified official OpenVG 1.1 & FDL vector font APIs (program + postboot1 V2.90) */
+#define FN_EGL_GET_CURR         0x065DAAB5u /* Thumb: active global EGL ctx+surface */
+#define FN_VG_FINISH            0x065D92CBu /* Thumb: vgFinish() */
+#define FN_VG_LOAD_IDENTITY     0x065D92F3u /* Thumb: vgLoadIdentity() */
+#define FN_VG_LOAD_MATRIX       0x065D9307u /* Thumb: vgLoadMatrix(const float *m) */
+#define FN_VG_GET_MATRIX        0x065D931Fu /* Thumb: vgGetMatrix(float *m) */
+#define FN_VG_TRANSLATE         0x065D934Fu /* Thumb: vgTranslate(f32 tx, f32 ty) */
+#define FN_VG_SCALE             0x065D936Bu /* Thumb: vgScale(f32 sx, f32 sy) */
+#define FN_VG_SETI              0x065D93D7u /* Thumb: vgSeti(param, val) */
+#define FN_VG_GETI              0x065D9451u /* Thumb: vgGeti(param) */
+#define FN_TEXT_CREATE_PATH     0x072A09B7u /* Thumb: VGPath (const u8 *desc, const char *utf8) */
+#define FN_TEXT_RELEASE_PATH    0x072A09BFu /* Thumb: void (VGPath) */
+#define FN_TEXT_DRAW_PATH       0x072A09F1u /* Thumb: int (const u8 *desc, VGPath, u32 rgba) */
+
+#define VG_MATRIX_MODE          0x1100u
+#define VG_BLEND_MODE           0x1101u
+#define VG_FILL_RULE            0x1104u
+#define VG_RENDERING_QUALITY    0x1112u
+#define VG_SCISSORING           0x1131u
+#define VG_MATRIX_PATH_USER     0x1400u
+
+#define FDL_CTX_PTR_VA          0x0B14BF4Cu /* Global FDL vector font engine context pointer */
+
 /* Active DMP SMAPH-H double color buffers (uncached alias, 1024x768, top-down 960x640 viewport).
  * Real-S5-hardware-verified pixel format: 0xRRGGBBAA (LE bytes: [A, B, G, R]), A=0xFF opaque. */
 #define DMP_FB0_BASE            0x8DA0A800u
 #define DMP_FB1_BASE            0x8DD0A800u
 #define DMP_FB_W                1024u
+#define DMP_FB_H                768u
 #define LCD_W                   960u
 #define LCD_H                   640u
 
@@ -56,6 +79,14 @@
 
 typedef void (*void_fn)(void);
 typedef void (*sleep_fn)(uint32_t ticks);
+typedef void *(*egl_curr_fn)(void);
+typedef uint32_t (*vg_get_fn)(uint32_t);
+typedef void (*vg_seti_fn)(uint32_t, uint32_t);
+typedef void (*vg_mat_fn)(float *);
+typedef void (*vg_f2_fn)(uint32_t, uint32_t);
+typedef uint32_t (*text_create_fn)(const uint8_t *desc, const char *utf8);
+typedef void (*text_release_fn)(uint32_t path);
+typedef int (*text_draw_fn)(const uint8_t *desc, uint32_t path, uint32_t rgba);
 
 static const luminol_ctx_t *g_ctx;
 static luminol_cfg_t        g_cfg;
@@ -169,14 +200,17 @@ static void apply_settings(void)
     }
 }
 
-/* ---- Direct 960x640 RGBA8888 (0xRRGGBBAA) top-down renderer (DMP FB0/FB1) */
-static inline void put_px(uint32_t x, uint32_t y, uint32_t rgba)
+/* ---- Direct 960x640 RGBA8888 (0xRRGGBBAA) top-down renderer + FDL font -- */
+static uint32_t i32_to_f32_bits(int32_t v)
 {
-    if (x >= LCD_W || y >= LCD_H)
-        return;
-    uint32_t off = y * DMP_FB_W + x;
-    ((volatile uint32_t *)DMP_FB0_BASE)[off] = rgba;
-    ((volatile uint32_t *)DMP_FB1_BASE)[off] = rgba;
+    if (v == 0)
+        return 0u;
+    uint32_t sign = (v < 0) ? 0x80000000u : 0u;
+    uint32_t mag = (v < 0) ? (uint32_t)(-v) : (uint32_t)v;
+    int msb = 31 - __builtin_clz(mag);
+    uint32_t exp = (uint32_t)(127 + msb);
+    uint32_t mant = (msb <= 23) ? (mag << (23 - msb)) : (mag >> (msb - 23));
+    return sign | (exp << 23) | (mant & 0x7FFFFFu);
 }
 
 static void fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgba)
@@ -196,33 +230,37 @@ static void fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t r
     }
 }
 
-static void draw_char(uint32_t x, uint32_t y, char ch, uint32_t fg, uint32_t scale)
+static void copy_fb(uint32_t dst_base, uint32_t src_base)
 {
-    if (ch < 0x20 || ch > 0x7E)
-        ch = '?';
-    const uint8_t *glyph = LUMINOL_FONT8X8[(uint8_t)ch - 0x20u];
-    for (uint32_t row = 0; row < 8u; row++) {
-        uint8_t bits = glyph[row];
-        if (!bits)
-            continue;
-        for (uint32_t col = 0; col < 8u; col++) {
-            if (bits & (0x80u >> col)) {
-                for (uint32_t sy = 0; sy < scale; sy++) {
-                    for (uint32_t sx = 0; sx < scale; sx++) {
-                        put_px(x + col * scale + sx, y + row * scale + sy, fg);
-                    }
-                }
-            }
-        }
+    for (uint32_t y = 0; y < LCD_H; y++) {
+        uint32_t row = y * DMP_FB_W;
+        volatile uint32_t *dst = (volatile uint32_t *)dst_base + row;
+        const volatile uint32_t *src = (const volatile uint32_t *)src_base + row;
+        for (uint32_t x = 0; x < LCD_W; x++)
+            dst[x] = src[x];
     }
 }
 
-static void draw_str(uint32_t x, uint32_t y, const char *s, uint32_t fg, uint32_t scale)
+static void draw_fdl_str(int32_t x, int32_t screen_y, uint8_t size_px, uint32_t rgba, const char *utf8)
 {
-    while (*s) {
-        draw_char(x, y, *s++, fg, scale);
-        x += 8u * scale;
-    }
+    if (!utf8 || !utf8[0])
+        return;
+    void_fn vgLoadIdentity = (void_fn)FN_VG_LOAD_IDENTITY;
+    vg_f2_fn vgTranslate = (vg_f2_fn)FN_VG_TRANSLATE;
+    vg_f2_fn vgScale = (vg_f2_fn)FN_VG_SCALE;
+    text_create_fn text_create = (text_create_fn)FN_TEXT_CREATE_PATH;
+    text_release_fn text_release = (text_release_fn)FN_TEXT_RELEASE_PATH;
+    text_draw_fn text_draw = (text_draw_fn)FN_TEXT_DRAW_PATH;
+
+    uint8_t desc[12] = { size_px, size_px, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    uint32_t path = text_create(desc, utf8);
+    if (!path)
+        return;
+    vgLoadIdentity();
+    vgTranslate(i32_to_f32_bits(x), i32_to_f32_bits((int32_t)DMP_FB_H - screen_y));
+    vgScale(0x3F800000u, 0xBF800000u); /* (1.0f, -1.0f) for top-down screen glyphs */
+    text_draw(desc, path, rgba);
+    text_release(path);
 }
 
 static void u32_to_dec(uint32_t v, char *buf)
@@ -303,28 +341,15 @@ static void render_menu(int sel, int dirty, const char *status_msg)
     const uint32_t badge_on  = S5_RGB(0x10, 0xB9, 0x81);
     const uint32_t badge_off = S5_RGB(0x47, 0x55, 0x69);
 
-    /* Background & top header */
+    /* Background & top header (CPU fills both FB0/FB1 before DMP draws vector text) */
     fill_rect(0, 0, LCD_W, LCD_H, bg);
     fill_rect(0, 0, LCD_W, 74, panel);
     fill_rect(0, 74, LCD_W, 4, accent);
-
-    draw_str(32, 18, "LUMINOL CONTROL CENTER", accent, 3);
-    draw_str(690, 28, "S5 v2.0", txt_hi, 2);
 
     /* Left sidebar tab indicator (highlights Luminol tab) */
     fill_rect(0, 78, 96, LCD_H - 134, S5_RGB(0x14, 0x1E, 0x30));
     fill_rect(0, 108, 6, 72, accent);
     fill_rect(6, 108, 90, 72, row_sel);
-    draw_str(22, 128, "LMN", accent, 2);
-    draw_str(18, 152, "MENU", txt_hi, 2);
-
-    /* Right status bar (save count + dirty indicator) */
-    char num[12];
-    u32_to_dec(g_cfg.save_count, num);
-    draw_str(124, 92, "eep_ow SAVES:", txt_dim, 2);
-    draw_str(344, 92, num, accent, 2);
-    draw_str(440, 92, dirty ? "[UNSAVED]" : "[SYNCED]",
-             dirty ? S5_RGB(0xF5, 0x9E, 0x0B) : badge_on, 2);
 
     static const char *const labels[MENU_ITEM_COUNT] = {
         "Focus Beep Mute",
@@ -335,14 +360,13 @@ static void render_menu(int sel, int dirty, const char *status_msg)
         "Save to eep_ow & Exit",
     };
 
+    const char *vals[MENU_ITEM_COUNT];
     for (int i = 0; i < MENU_ITEM_COUNT; i++) {
         uint32_t y = 132u + (uint32_t)i * 62u;
         uint32_t row_bg = (i == sel) ? row_sel : panel;
         fill_rect(116, y, 816, 52, row_bg);
         if (i == sel)
             fill_rect(116, y, 6, 52, accent);
-
-        draw_str(136, y + 18, labels[i], (i == sel) ? txt_hi : txt_dim, 2);
 
         const char *val = NULL;
         uint32_t vcol = badge_off;
@@ -365,19 +389,86 @@ static void render_menu(int sel, int dirty, const char *status_msg)
             val = "[ENTER]";
             vcol = accent;
         }
-        if (val) {
-            fill_rect(736, y + 10, 180, 32, vcol);
-            draw_str(748, y + 18, val, S5_RGB(0x0F, 0x17, 0x2A), 2);
-        }
+        vals[i] = val;
+        if (val)
+            fill_rect(736, y + 8, 180, 36, vcol);
     }
 
     /* Footer bar */
     fill_rect(0, LCD_H - 56, LCD_W, 56, panel);
     fill_rect(0, LCD_H - 56, LCD_W, 2, S5_RGB(0x33, 0x41, 0x55));
-    if (status_msg && status_msg[0]) {
-        draw_str(32, LCD_H - 38, status_msg, accent, 2);
-    } else {
-        draw_str(32, LCD_H - 38, "UP/DN:Select  L/R/SET:Toggle  BACK/Q:Exit", txt_dim, 2);
+    __asm volatile("dsb sy" ::: "memory");
+
+    /* Render all text with Panasonic's official FDL vector font via OpenVG/DMP */
+    egl_curr_fn egl_curr = (egl_curr_fn)FN_EGL_GET_CURR;
+    if (*(void *volatile *)FDL_CTX_PTR_VA && egl_curr()) {
+        vg_get_fn vgGeti = (vg_get_fn)FN_VG_GETI;
+        vg_seti_fn vgSeti = (vg_seti_fn)FN_VG_SETI;
+        vg_mat_fn vgGetMatrix = (vg_mat_fn)FN_VG_GET_MATRIX;
+        vg_mat_fn vgLoadMatrix = (vg_mat_fn)FN_VG_LOAD_MATRIX;
+        void_fn vgFinish = (void_fn)FN_VG_FINISH;
+
+        uint32_t saved_mm = vgGeti(VG_MATRIX_MODE);
+        uint32_t saved_sciss = vgGeti(VG_SCISSORING);
+        uint32_t saved_blend = vgGeti(VG_BLEND_MODE);
+        uint32_t saved_fill = vgGeti(VG_FILL_RULE);
+        uint32_t saved_qual = vgGeti(VG_RENDERING_QUALITY);
+        float saved_mat[9];
+        vgSeti(VG_MATRIX_MODE, VG_MATRIX_PATH_USER);
+        vgGetMatrix(saved_mat);
+        vgSeti(VG_SCISSORING, 0u);
+
+        draw_fdl_str(32, 20, 34, accent, "LUMINOL CONTROL CENTER");
+        draw_fdl_str(816, 25, 24, txt_hi, "S5 v2.0");
+
+        draw_fdl_str(30, 118, 22, accent, "LMN");
+        draw_fdl_str(26, 148, 20, txt_hi, "MENU");
+
+        char num[12];
+        u32_to_dec(g_cfg.save_count, num);
+        draw_fdl_str(124, 92, 22, txt_dim, "eep_ow SAVES:");
+        draw_fdl_str(292, 92, 22, accent, num);
+        draw_fdl_str(356, 92, 22,
+                     dirty ? S5_RGB(0xF5, 0x9E, 0x0B) : badge_on,
+                     dirty ? "[UNSAVED]" : "[SYNCED]");
+
+        for (int i = 0; i < MENU_ITEM_COUNT; i++) {
+            int32_t y = 132 + i * 62;
+            draw_fdl_str(138, y + 11, 26, (i == sel) ? txt_hi : txt_dim, labels[i]);
+            if (vals[i])
+                draw_fdl_str(752, y + 15, 22, S5_RGB(0x0F, 0x17, 0x2A), vals[i]);
+        }
+
+        if (status_msg && status_msg[0]) {
+            draw_fdl_str(32, (int32_t)LCD_H - 38, 22, accent, status_msg);
+        } else {
+            draw_fdl_str(32, (int32_t)LCD_H - 38, 22, txt_dim,
+                         "UP/DN: Select   L/R/SET: Toggle   BACK/Q: Exit");
+        }
+
+        vgFinish();
+
+        vgLoadMatrix(saved_mat);
+        vgSeti(VG_SCISSORING, saved_sciss);
+        vgSeti(VG_BLEND_MODE, saved_blend);
+        vgSeti(VG_FILL_RULE, saved_fill);
+        vgSeti(VG_RENDERING_QUALITY, saved_qual);
+        vgSeti(VG_MATRIX_MODE, saved_mm);
+
+        /* Detect which double buffer DMP actually rasterized into and mirror it to the peer */
+        int fb0_drawn = 0, fb1_drawn = 0;
+        for (uint32_t y = 20u; y < 56u && !fb0_drawn && !fb1_drawn; y += 2u) {
+            const volatile uint32_t *p0 = (const volatile uint32_t *)DMP_FB0_BASE + y * DMP_FB_W;
+            const volatile uint32_t *p1 = (const volatile uint32_t *)DMP_FB1_BASE + y * DMP_FB_W;
+            for (uint32_t x = 32u; x < 260u; x += 2u) {
+                if (p0[x] != panel) { fb0_drawn = 1; break; }
+                if (p1[x] != panel) { fb1_drawn = 1; break; }
+            }
+        }
+        if (fb0_drawn)
+            copy_fb(DMP_FB1_BASE, DMP_FB0_BASE);
+        else if (fb1_drawn)
+            copy_fb(DMP_FB0_BASE, DMP_FB1_BASE);
     }
     __asm volatile("dsb sy" ::: "memory");
 }

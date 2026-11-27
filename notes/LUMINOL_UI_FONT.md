@@ -1,20 +1,33 @@
 # Luminol 菜单 UI 优化与固件字体调研（2026-11-27）
 
-> 状态：**Phase 1（移除自定义颜色）已完成并回归通过；Phase 2（固件字体限时 spike）推进中**。  
-> 相关代码：`luminol/mod/mod_luminol_menu.c`、`luminol/include/luminol_cfg.h`、`tools/luminol_menu_qemu_test.py`。
+> 状态：**Phase 1（移除自定义颜色）与 Phase 2（方案 A：运行时调用原厂 FDL 矢量字体）均已完成并在 QEMU 全量回归通过**。  
+> 相关代码：`luminol/mod/mod_luminol_menu.c`、`luminol/include/luminol_cfg.h`、`tools/luminol_menu_qemu_test.py`。  
+> 视觉证据：`output/qemu/luminol_fdl_menu.png`、`output/qemu/luminol_fdl_menu_toggled.png`。
 
 ---
 
 ## 0. 结论摘要
 
-| 需求 | 可行性 | 优雅度 | 建议 |
+| 需求 | 可行性 | 实际结果 | 状态 |
 |---|---|---|---|
-| 移除自定义颜色/主题选项 | 高 | 高 | 直接实施 |
-| 改用固件字体 | 技术可行，但不是可直接调用的公开 API | 中低 | 先做限时 A 方案 spike；固定英文标签优先 C 方案 |
+| 移除自定义颜色/主题选项 | 高 | 固定 Luminol Cyan，`MENU_ITEM_COUNT` 7→6，保存行索引 5，保留 `menu_theme` v1 兼容占位 | **已完成并回归通过** |
+| 改用固件字体（方案 A） | 高（已打通高层 UTF-8 矢量文本接口） | 直接复用原厂全局 FDL context `*(void **)0x0B14BF4C`、非 TLS 全局 EGL context `0x065DAAB5` 与 `postboot1` 两步 UTF-8 矢量文本接口 `0x072A09B7` / `0x072A09F1` / `0x072A09BF` + `vgFinish()` `0x065D92CB`，去除 `luminol_font8x8.h` 依赖，`LUMINOL.BIN` 由 3,640 B 缩减至 **3,072 B** | **已完成并回归通过** |
 
-- **移除颜色**是纯减法：删掉 `Menu Accent Theme` 行、主题数组和 `accent` 分支，固定 Luminol Cyan。保留 `luminol_cfg_t.menu_theme` 作为兼容占位，避免改变 v1 配置布局和 CRC。
-- **固件字体**已定位到原厂 FDL 矢量字体 → OpenVG/DMP 的完整渲染链，证明 A 方案在引擎层可行；但它依赖 UI context、已排版文本对象和当前 OpenVG/DMP surface，**不是 `draw_text(ctx, str, x, y)` 这种稳定接口**。直接替换文本对象字符串的快速实验未得到可见结果，说明还需要 context/排版/时序/表面的配套工作。
-- 若目标只是固定英文标签的视觉一致性，**C 方案（构建期从固件字体生成字形图集）**仍是更低风险的工程选择；若必须运行时使用固件字体并支持中文/动态文本，才值得继续 A 方案。
+### 0.1 Phase 2（方案 A）关键突破与实证地址（V2.90）
+
+继续向上回溯 `0x072A81B4` → `0x072A83D6` → `0x072A889A` → `0x072A8F24` → `0x072A061C`，完整打通了原厂文本渲染的三个阻塞点：
+
+1. **稳定获取全局 FDL & EGL Context（非 TLS）**：
+   - 全局 FDL 字体引擎上下文指针位于 `postboot1` BSS 静态槽 **`*(void **)0x0B14BF4C`**（运行期稳定等于 `0x0AC0ECAC`，内部自带互斥锁 `*0x06F4968C`）。
+   - OpenVG 入口统一经 `0x065DAAB5` → `0x064C0D32` 获取当前 EGL 上下文，反汇编证实其为**单一静态全局结构**（非线程局部 TLS），在 `OnlineManual_Enter`（`0x068A35A6`）中直接返回有效上下文（如 `0x08AB5068`）。
+2. **高层 UTF-8 矢量文本接口（无需手工构造 56 B metrics）**：
+   - `0x072A09B7`（Thumb，`VGPath s5_text_create_path(const uint8_t desc[12], const char *utf8)`）：接收标准 **UTF-8** 字符串（支持 ASCII 与中文，内部经 `0x06750E40` `strlen` 解码并走缓存表 `0x0B343CB0`），`desc = { size_px, size_px, 0,0,0,0,0,0, outline, 0,0,0 }`。
+   - `0x072A09F1`（Thumb，`int s5_text_draw_path(const uint8_t desc[12], VGPath path, uint32_t rgba)`）：在当前 `VG_MATRIX_PATH_USER_TO_SURFACE` 变换下用 `0xRRGGBBAA` 颜色创建 paint、调用 `vgDrawPath` 并自动销毁 paint。
+   - `0x072A09BF`（Thumb，`void s5_text_release_path(VGPath path)`）：递减路径缓存引用计数，避免泄漏。
+   - 坐标变换：`vgLoadIdentity()`（`0x065D92F3`）→ `vgTranslate(x, 768 - screen_y)`（`0x065D934F`）→ `vgScale(1.0f, -1.0f)`（`0x065D936B`，匹配原厂顶向下屏幕字形方向），绘制期间临时关闭 `VG_SCISSORING`（`0x1131`）并在 `vgFinish()`（`0x065D92CB`）后完整恢复全部 OpenVG 寄存器与矩阵。
+3. **双缓冲安全同步**：
+   - CPU 先向 `FB0`（`0x8DA0A800`）与 `FB1`（`0x8DD0A800`）绘制背景/控件矩形并 `dsb sy`，再调用 DMP OpenVG 渲染所有 FDL 文本并 `vgFinish()`；
+   - 随后比对标题栏像素检测 DMP 实际写入的活跃缓冲，将其镜像复制到另一缓冲，保证无论硬件扫描哪一帧缓冲都零闪烁、零擦除；退出后 `FN_UI_REPAINT`（`0x0683291D`）无损恢复原厂菜单。
 
 ---
 

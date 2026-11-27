@@ -154,7 +154,7 @@ def main() -> int:
         # Move down 1 item: 版本显示 -> 在线使用手册 ("原神，启动!" on Luminol flash)
         # Verify LUMIX yellow highlight bar at (650, 520) (R > 200, G > 140, B < 60)
         for attempt in range(4):
-            send_key(qmp_cmd, "down", hold_ms=350, wait_s=1.4)
+            send_key(qmp_cmd, "down", hold_ms=550, wait_s=1.4)
             screendump_png(qmp_cmd, "/tmp/s5_lmn_3_highlight.png")
             r, g, b = Image.open("/tmp/s5_lmn_3_highlight.png").convert("RGB").getpixel((650, 520))
             print(f"  [highlight {attempt}] row7 px=(650,520) rgb=({r},{g},{b})")
@@ -169,6 +169,15 @@ def main() -> int:
             print(f"  [enter {attempt}] reserved[4] still 0, retrying ret...")
         print(f"  diag after enter attempt: reserved={read_diag(svc)['reserved']}")
         screendump_png(qmp_cmd, "/tmp/s5_lmn_4_control_center.png")
+
+        # Verify official FDL vector font actually rendered header text ("LUMINOL CONTROL CENTER" in Cyan)
+        cc_im = Image.open("/tmp/s5_lmn_4_control_center.png").convert("RGB")
+        cyan_px = sum(
+            1 for y in range(20, 56) for x in range(32, 460)
+            if cc_im.getpixel((x, y))[2] > 180 and cc_im.getpixel((x, y))[1] > 130
+        )
+        print(f"  FDL header cyan text pixels (32..460, 20..56): {cyan_px}")
+        assert cyan_px > 400, f"FDL vector font header text missing (cyan_px={cyan_px})"
 
         # 3. Interact inside Luminol Control Center:
         # Row 0 (Focus Beep Mute): press SET to toggle ON
