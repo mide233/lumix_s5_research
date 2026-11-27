@@ -13,7 +13,7 @@
 
 ## Current state (verified 2026-11-27)
 
-### Real-hardware Custom Firmware & Recovery Milestone (NEW — 2026-11-27)
+### Real-hardware Baseline (`main @ 104d994` — 100% ACCEPTED ON REAL S5, 2026-11-27)
 - **Official-Menu Custom Firmware Flashing Unlocked (Plan B)**:
   - Audited all 48 decrypted partitions and boot chain: both ECDSA-P256 public keys (`0x06F53722`,
     `0x06F537C0`) and `s5_upd_verify_full` (`0x068C6DFA`) exist **exclusively in `program.bin`**.
@@ -24,7 +24,7 @@
   - Verified all 3 crypto cases in QEMU (`strict=1, skip_sw=0`), installed Plan B via staged Service-USB
     payloads (`payloads/s5_upd_{dryrun,flash}.c`, `tools/s5_stage_ctrl.py`, high-DDR window `0x28000000`),
     and verified official-menu zero-USB flashing (`S5___V28.bin` → `S5___V20_luminol.bin`).
-  - Current real S5 state: permanently running **Luminol `Ver.2.0` (`0x0200`) + Plan B + menu marker `原神，启动!` + 1,314 B resident SD Modloader**,
+  - Current real S5 state: permanently running **Luminol `Ver.2.0` (`0x0200`) + Plan B + menu marker `原神，启动!` + 1,382 B resident SD Modloader (`CRC32=0x3d402b2f`, `once_flag` latch at NAND-reloaded `0x06351FF0` surviving `dram_sleep`/full power-off)** + **Phase 4 Control Center (`mod_luminol_menu.c`, 3,640 B `LUMINOL.BIN`)**,
     focus hook clean (`f0b591b00d460446`), boot chain (`loader1/2/3`, `image3`) and EEPROM (`eep_*`) 100% untouched,
     instant rollback via stock `official_firmware/S5___V29.bin` intact.
 - **Recovery, Unbrick & Official Hidden Boot Matrix (`notes/RECOVERY_AND_SAFETY.md`) — ALL 4 CHANNELS REAL-HARDWARE VERIFIED**:
@@ -35,16 +35,11 @@
     3. **Drive Dial `Burst II` (`319 -> 7`) + `AF-ON + PLAY` + SD card**: **L-Mount Lens Emergency Recovery Mode** (`0x08AA96F4 = 1` → `0x068C5646` bypasses `.lin` lens vendor/model check returning `0x33` and masks dead-lens AF/OIS errors).
   - Read `notes/RECOVERY_AND_SAFETY.md` before packing or flashing any future custom firmware (never include `loader1/2/3`, `eep_*`, `dram_sleep`, `usbcharge`; keep version `< 2.90`; pass QEMU boot + updater verification first).
   - Full log: `notes/CUSTOM_FW_AND_SD_EXPLORATION.md`; reusable repacker: `tools/mk_custom_upd.py`.
-  - **🎉 Luminol Resident SD Modloader — LIVE & VERIFIED ON REAL HARDWARE (Phase 0–3 COMPLETE, 2026-11-27)**:
-    - Implemented the green-zone resident SD Modloader (`luminol/luminol_stub.c`, **1,314 B**, `data=0, bss=0` at immutable 56 KiB ROM cave `0x06351000`, hooking normal-mode `vfs_mount` at `0x0646F8DC` / `0x0646FE98`), `LMNL` 64-byte container packer (`tools/mk_luminol.py`), reference module (`luminol/mod_hello.c` -> `output/luminol/LUMINOL.BIN`, `0x0200..0x0290`), and `tools/mk_custom_upd.py --luminol` (`output/luminol/S5___V20_luminol.bin`, `N=2` `program`+`osdover`, body `Ver.2.0` / `0x0200`, pkg `0x0281`, Plan B + Luminol + menu `"原神，启动!"`, CRC `0x1d63cf85`).
-    - **Phase 2 QEMU 3-gate acceptance (`tools/luminol_qemu_test.py`) 100% PASS** + **Phase 3A zero-flash RAM dry-run 100% PASS** + **Phase 3B one-time official-menu install & automatic boot-load 100% PASS**:
-      - Real S5 is now permanently running **Luminol `Ver.2.0` (`0x0200`)** + menu marker **`原神，启动!`** + Plan B + stock focus hook (`f0b591b00d460446`).
-      - With **zero USB injection and zero button presses**, normal boot automatically loaded & executed `a:\LUMINOL.BIN` on the very first SD mount (`mounts=1`, `mount_calls=6` deduplicated by `once_flag`): `Status=0x4c4d4f4b (LMOK)`, `Module RC=0x20261127`, `Load=0x06371000 (100 B)`, `body_ver=0x0200`, `name='luminol_hello'`, `Mod Diag=['0x314f4c48' ("HLO1"), '0x10200', '0x1' (bss_ok=1), '0xcafebabe']`.
-      - All future firmware mods & feature extensions (**Phase 4**) now iterate purely by copying `LUMINOL.BIN` onto the SD card + cold boot (battery pull); holding `Q.MENU` skips loading, removing the SD card restores stock behavior, and official `S5___V29.bin` rollback remains 100% intact.
-  - **🎉 Phase 4 Luminol Control Center Menu + Official `eep_ow` Persistence (QEMU END-TO-END VERIFIED, 2026-11-27)**:
+  - **🎉 Luminol Resident SD Modloader & Phase 4 Control Center — FULL REAL-HARDWARE ACCEPTANCE (`main @ 104d994`, 2026-11-27)**:
     - Separated `luminol/` cleanly into `luminol/firmware/` (stub, dryrun, `.upd` packager), `luminol/include/` (`luminol_api.h`, `luminol_cfg.h`), and `luminol/mod/` (`mod_luminol_menu.c`, `mod_hello.c`, `luminol_font8x8.h`).
-    - Implemented `luminol/mod/mod_luminol_menu.c` (`output/luminol/LUMINOL.BIN`, 3,544 B): hooks `OnlineManual_Enter` (`0x068A35A6`, `Setup -> Other -> 原神，启动!`), renders a native 960×640 ARGB8888 **Luminol Control Center** to DMP double buffers (`0x8DA0A800`/`0x8DD0A800`), polls hardware D-pad/SET/BACK at ~50 Hz (`sleep_ms(2)`), applies live `Focus Beep Mute` (`0x06E35100`), and persists `luminol_cfg_t` (`"LMCF"` + IEEE CRC32) into unused official `eep_ow` sector `+0x1A000` (`0x062BA000..0x062BA1FD`, strictly preserving sentinel `0xDF19` at `0x062BA1FE`) via official `s5_eep_ow_commit_save()` (`0x068324CB` A/B NAND ping-pong).
-    - Verified end-to-end in QEMU `pvc03v` (`tools/luminol_menu_qemu_test.py`): real Main Menu navigation → hook fires → crisp 960×640 UI render → live CYAN→AMBER theme + mute toggle → `s5_eep_ow_commit_save()` commits cleanly with valid CRC32 & untouched `0xDF19` sentinel → clean return to stock `Setup -> Other` menu.
+    - **Stub (`luminol/firmware/luminol_stub.c`, 1,382 B, `data=0, bss=0` at immutable ROM cave `0x06351000`)**: Hooks normal-mode `vfs_mount` at `0x0646F8DC` / `0x0646FE98`. Moved `once_flag`/`mount_calls` latch to **NAND-reloaded `0x06351FF0`** (fixing the real-hardware discovery that `0x06370000` survives `dram_sleep`/full battery pull while `program.bin` code reloads from NAND). Packed in `output/luminol/S5___V20_luminol.bin` (`CRC32=0x3d402b2f`).
+    - **Phase 4 Control Center (`luminol/mod/mod_luminol_menu.c`, 3,640 B `LUMINOL.BIN`)**: Hooks `OnlineManual_Enter` (`0x068A35A6`), renders crisp **960×640 `0xRRGGBBAA` top-down** UI directly to DMP double buffers (`0x8DA0A800`/`0x8DD0A800`), supports real S5 D-pad, `MENU/SET`, `Block 1 ch 6` `BACK`, and `0x7F081000` Power Switch immediate exit, applies live `Focus Beep Mute` (`0x06E35100`), and persists `luminol_cfg_t` (`"LMCF"` + IEEE CRC32) into unused official `eep_ow` sector `+0x1A000` (`0x062BA000..0x062BA1FD`, strictly preserving sentinel `0xDF19` at `0x062BA1FE`) via official `s5_eep_ow_commit_save()` (`0x068324CB` A/B NAND ping-pong).
+    - **Verified end-to-end both in QEMU (`tools/luminol_menu_qemu_test.py` + `tools/luminol_qemu_test.py`) AND on real S5 hardware** (including full power-off / battery-pull cold boot reloading `LUMINOL.BIN` and retaining `eep_ow` settings). Hold `Q.MENU` or remove SD card for instant stock behavior.
 
 - **QEMU `pvc03v` Selective Fidelity Upgrade (merged from `qemu-fidelity` — 2026-11-27)**:
   - Audited all 12 commits of `qemu-fidelity` and selectively integrated only the clean, hardware-accurate, opt-in capabilities into `qemu/pvc03v.c` (synced to `tools_re/qemu-8.2.2/hw/arm/pvc03v.c`, 0-warning build):
@@ -53,6 +48,8 @@
     - **AVIO Audio DMA capture** (`PVC03V_AUDIO_CAPTURE` at `0x7C140600`), **Live View SMPTE test pattern** (`PVC03V_LIVEVIEW_TEST_PATTERN=1`), expanded input matrix (`ISO`, `Fn1`, `Fn5`, 4-way AF joystick), and **hardware-corrected virtual control panel** (`0x7F03E000`: Left Drive Dial on `b0 ch1`, Right Mode Dial on `b1 ch4`, battery, aux, power lever).
   - **Explicitly rejected** generic `TYPE_SYSBUS_SDHCI` (wrong register set vs real Panasonic SDHI at `0x7C300000`), fake NAND MMIO debug backdoors (`+0x70/+0x74/+0x78`), `PVC03V_NAND_OOR_OK`, hardcoded `59 ff 00 00` spare synthesis, synthetic CRC32C ECC, dead `CARD_DOOR` flag, and duplicate V2.7 packers.
   - All regressions PASS: normal UI boot (0 pixel diffs >10 outside battery icon), factory OSD self-test (`Plane A` byte-identical 2,949,120 B), `s5_svc_selftest.py` PASS, and NAND cold-boot + Live View test pattern PASS.
+
+- **DMP offscreen texture V-flip (`fa9b5a9`)**: `dmp_sample_tex()` applies `ty = tex_h - 1 - ty` because offscreen icon surfaces are rasterized top-down in DDR, so QEMU-rendered icons/thumbnails are right-side-up.
 
 ### Working & verified
 1. **Full boot & 2 GiB DDR map (`qemu/pvc03v.c`, synced to `tools_re/qemu-8.2.2/hw/arm/pvc03v.c`, clean build)**:

@@ -2,7 +2,7 @@
 
 End-to-end firmware research, QEMU emulation, and custom firmware platform for the **Panasonic LUMIX DC-S5** (SoC `panasonic,pvc03v`, 4× Cortex-A7, stock V2.90):
 
-- **Luminol Resident SD Modloader (`Ver.2.0`, real-hardware verified)**: 1,314-byte green-zone resident stub (`0x06351000`, `data=0, bss=0`) hooked into normal-mode SD mount (`0x0646F8DC` / `0x0646FE98`). Automatically validates (`LMNL` header + version gate + IEEE CRC32), loads, flushes 4-core ARMv7 caches, and executes `a:\LUMINOL.BIN` (fallback `b:\LUMINOL.BIN`) on boot — **zero USB, zero re-flashing** for all future firmware mods. Hold **`Q.MENU`** or remove the SD card for instant stock behavior. See [`luminol/README.md`](luminol/README.md) & [`notes/SD_MODLOADER_PLAN.md`](notes/SD_MODLOADER_PLAN.md).
+- **Luminol Resident SD Modloader (`Ver.2.0`, real-hardware accepted @ `main 104d994`)**: 1,382-byte green-zone resident stub (`0x06351000`, `data=0, bss=0`, NAND-reloaded `once_flag` latch at `0x06351FF0` surviving `dram_sleep`/full power-off) hooked into normal-mode SD mount (`0x0646F8DC` / `0x0646FE98`). Automatically loads & executes `a:\LUMINOL.BIN` (fallback `b:\LUMINOL.BIN`) on boot — **zero USB, zero re-flashing**. Includes the real-hardware-accepted Phase 4 Control Center (`mod_luminol_menu.c`, 3,640 B, official `eep_ow` A/B NAND persistence). Hold **`Q.MENU`** or remove the SD card for instant stock behavior. See [`luminol/README.md`](luminol/README.md) and [`notes/SD_MODLOADER_PLAN.md`](notes/SD_MODLOADER_PLAN.md).
 - **4-Channel Anti-Brick & Official Rollback Framework**: 4-byte Plan B official-menu update unlock (`0x068C70A4`, mandatory CRC32 + SHA-256), 100% stock `S5___V29.bin` ECDSA-P256 rollback, Service Mode USB (`Single + AF-ON + PLAY`), and real-hardware verified **Channel 4 early-boot emergency SD blind-flash** (`Self-Timer + AF-ON + PLAY + MC801.upd`). See [`notes/RECOVERY_AND_SAFETY.md`](notes/RECOVERY_AND_SAFETY.md).
 - **Full-System QEMU `pvc03v` Emulator**: Boots the unmodified official chain (`loader1 -> loader2 -> image3 -> program`) + 567 NAND resource blocks, DMP SMAPH-H OpenVG GPU rendering, hardware ADC/GPIO button matrix, out-of-band service channel (`PVC03V_SVC=1`), audio DMA WAV capture, and NAND write/cold-boot support. See [`qemu/README.md`](qemu/README.md) & [`notes/QEMU.md`](notes/QEMU.md).
 - **Complete V2.90 Decryption & Reconstructed Reference Source**: 5-round AES-128-CBC key recovered, all 48 partitions decrypted and SHA-verified, and 14-module reference C source tree in [`src/`](src/README.md).
@@ -32,7 +32,7 @@ PVC03V_VNC=:1 ./qemu/run_full.sh /tmp/s5.uart      # interactive UI (QMP @ /tmp/
 Read in this order for full context with zero guesswork:
 
 1. [`HANDOFF.md`](HANDOFF.md) — Current verified camera & repo state, key addresses, build/test commands.
-2. [`luminol/README.md`](luminol/README.md) & [`notes/SD_MODLOADER_PLAN.md`](notes/SD_MODLOADER_PLAN.md) — **Luminol SD modloader SDK, ABI (`luminol_api.h`), and Phase 4 module workflow**.
+2. [`luminol/README.md`](luminol/README.md) & [`notes/SD_MODLOADER_PLAN.md`](notes/SD_MODLOADER_PLAN.md) — **Luminol SD modloader SDK, ABI (`luminol/include/luminol_api.h`), Phase 4 Control Center**.
 3. [`notes/RECOVERY_AND_SAFETY.md`](notes/RECOVERY_AND_SAFETY.md) — **Mandatory safety & recovery manual** (4-tier failure boundary, 4 recovery channels, 5 anti-brick rules).
 4. [`notes/INDEX.md`](notes/INDEX.md) — Complete document, dump, and address map.
 5. [`notes/VERIFIED_FACTS.md`](notes/VERIFIED_FACTS.md) — Hardware-verified facts ledger (authoritative on any conflict).
@@ -45,7 +45,7 @@ Read in this order for full context with zero guesswork:
 
 | Path | Tracked | Contents |
 |---|---|---|
-| `luminol/` | Yes | **Luminol resident SD modloader stub (`luminol_stub.c`), public SDK (`luminol_api.h`), `mod_hello.c`, RAM dry-run trigger, `Makefile`** |
+| `luminol/` | Yes | **Luminol firmware (`firmware/` 1,382 B stub + dryrun), public SDK (`include/` `luminol_api.h` + `luminol_cfg.h`), and SD modules (`mod/` `mod_luminol_menu.c`, `mod_hello.c`)** |
 | `qemu/` | Yes | `pvc03v.c` machine model, QEMU 8.2.2 patches, flash builders, runners, `screen.py`, `keys.py` |
 | `tools/` | Yes | `mk_luminol.py`, `mk_custom_upd.py`, `luminol_qemu_test.py`, `luminol_dryrun_ctrl.py`, QEMU runners, Service-USB/QEMU clients ([`tools/README.md`](tools/README.md)) |
 | `notes/` | Yes | Structured technical documentation & RE records ([`notes/INDEX.md`](notes/INDEX.md)) |

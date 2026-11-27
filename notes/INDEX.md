@@ -18,7 +18,7 @@
 
 ## 2. 当前状态（一句话）
 
-- **🎉 Luminol 常驻 SD 自定义二进制加载器（`Ver.2.0`）真机全自动冷启闭环（2026-11-27）**：已在真实 LUMIX DC-S5 上通过官方菜单装入 `output/luminol/S5___V20_luminol.bin`（`Ver.2.0` + 菜单项 `原神，启动!` + Plan B + 1,314 B 绿区常驻核），并在**零 USB、零按快门、原厂纯净 focus hook**下开机第 1 次 SD 挂载即自动加载执行 `a:\LUMINOL.BIN`（`LMOK`, `rc=0x20261127`, `HLO1`, `bss_ok=1`）；按住 `Q.MENU` 或拔卡即恢复原厂，四通道防砖与官方 `S5___V29.bin` 一键回滚 100% 完好。详见 [`notes/SD_MODLOADER_PLAN.md`](SD_MODLOADER_PLAN.md) 与 [`luminol/README.md`](../luminol/README.md)。
+- **🎉 Luminol 常驻 SD 加载器（`Ver.2.0`）+ Phase 4 控制中心 & 官方 `eep_ow` 持久化真机验收通过（`main @ 104d994`，2026-11-27）**：真实 LUMIX DC-S5 已运行 `output/luminol/S5___V20_luminol.bin`（1,382 B 绿区常驻核，`once_flag` 迁至随 NAND 同步复位的 `0x06351FF0` 彻底解决完全下电/`dram_sleep` 后不重载问题，`CRC32=0x3d402b2f`）+ `mod_luminol_menu.c`（3,640 B `LUMINOL.BIN`，`0xRRGGBBAA` 顶向下渲染 + 真机 BACK/电源开关 + 官方 `eep_ow` A/B 双槽持久化 `0x062BA000` / `0x068324CB`）；冷启自动加载与配置持久化真机全通过。详见 [`notes/SD_MODLOADER_PLAN.md`](SD_MODLOADER_PLAN.md) 与 [`luminol/README.md`](../luminol/README.md)。
 - **🎉 真机官方菜单自刷 + 四通道防砖救砖全闭环（2026-11-27）**：已在真实 LUMIX DC-S5 上完成 4 字节方案 B 验签补丁（`program.bin @ 0x6470A4` / `VA 0x068C70A4`）实装，并**零 USB 经原厂菜单（`版本显示 → 固件更新`）成功刷入自打包 `output/custom_v28/S5___V28.bin`（`Ver.2.8` + `原神启动`）**；同时在 QEMU 变砖场景与真实 S5 上双双实测跑通**通道 4 早启动应急 SD 盲刷救砖**（左肩「自拍计时」+ `AF-ON + PLAY` + SD `MC801.upd`，黑屏蓝灯慢闪约 30 秒自动重启，`min_ver=0` 无视版本号），并破案了左肩「连拍 II」对应的 **L 卡口镜头强制救砖模式**（`0x08AA96F4=1`）。完整防砖与救砖手册见 [`notes/RECOVERY_AND_SAFETY.md`](RECOVERY_AND_SAFETY.md)。
 - **QEMU `pvc03v` 全链交互达标（2026-11-27）**：官方 `loader1 → loader2 → image3 → program` 与 567 个真实资源块零异常运行；DMP SMAPH-H OpenVG GPU（含 `0x31` 三次贝塞尔、硬件裁剪/混合、`irq surf` 清屏）+ 主电池 ADC ch 11 (`0x380`) + 完整硬件按键矩阵全部打通，并已用于定制固件开机 UI 与密码学三用例刷前离线验收。
 - **固件解密与逆向主干收官**：V2.90 5 轮 AES-128-CBC 密钥已恢复（槽 `0x88AB4E88`），全 48 分区明文已落地 `output/decrypted/`（47/47 SHA 复验），14 模块重建源码树已入库 `src/`；同时证实原厂 V2.90 无零改机原生 SD 二进制加载器，后续自定义功能开发可直接基于**方案 B 最小安全 UPD + QEMU 离线验收**闭环推进。
@@ -35,7 +35,7 @@
 | `qemu/README.md` | QEMU `pvc03v` 构建、运行、显示/按键与开关速查 |
 | `tools/README.md` | `tools/` 脚本用途与风险分级（QEMU / 离线 / 只读 USB / 易失 RAM） |
 | `src/README.md` | 14 模块固件重建源码树导航（`boot`/`updater`/`sound`/`storage`/`koutei`/`input`/`psm`/`upnp`/`transfer`/`sysutil`/`platform`/`coproc`/`system`/`map`） |
-| `luminol/README.md` | **Luminol 常驻 SD 自定义二进制加载器与 SDK**（1,314 B 绿区 Stub、示例 `LUMINOL.BIN`、QEMU 三门禁与真机 RAM 预演指南） |
+| `luminol/README.md` | **Luminol 常驻 SD 自定义二进制加载器与 SDK**（1,382 B 绿区 Stub、Phase 4 控制中心与 QEMU 门禁指南） |
 | `notes/QEMU.md` | QEMU `pvc03v` 完整技术参考（2 GiB 内存图、26 SP804、VD IRQ、DMP GPU、按键矩阵、回归与调试） |
 | `notes/CUSTOM_FW_AND_SD_EXPLORATION.md` | **定制固件（`Ver.2.7`→方案 B→官方菜单直刷 `Ver.2.8`）与零注入 SD 侧载完整实录**（含 QEMU 实拍、48 分区审计、真机全流程验收） |
 | `notes/SD_MODLOADER_PLAN.md` | **Luminol 常驻 SD 自定义二进制加载器（`LUMINOL.BIN` / `LMNL`）架构设计与实施计划**（Phase 0 实证地址总账、绿区挂载 Hook、VFS API、4 核清缓存与 `Q.MENU` 安全跳过键） |
@@ -71,7 +71,7 @@
 | `output/s5_*_ram.bin` / `output/s5_flash_*.bin` | 相机只读转储 | 真机安装版 RAM 与 NAND boot/flash 转储（唯一数据，保留） |
 | `output/mmu_l1_table.bin` / `output/s5_aes_key_region.bin` | 16 KiB / 256 B | 真机 L1 页表与密钥槽区取证 |
 | `output/exfat_load.bin` / `output/exfat_load_sfx.bin` / `output/LUMIX*.BIN` | 侧载产物 | exFAT SD 侧载加载器与 demo/自定义音效二进制 |
-| `output/luminol/` | Luminol 产物 | `luminol_stub.bin` (1,314 B)、`LUMINOL.BIN` (`mod_hello`)、`S5___V20_luminol.bin`（真机已装机 `Ver.2.0` + `原神，启动!`） |
+| `output/luminol/` | Luminol 产物 | `luminol_stub.bin` (1,382 B)、`LUMINOL.BIN` (`mod_luminol_menu`, 3,640 B)、`S5___V20_luminol.bin`（真机已验收 `Ver.2.0`, `CRC32=0x3d402b2f`） |
 | `output/custom_v27/` / `custom_v28/` | 历史定制产物 | 早期 `Ver.2.7` / `Ver.2.8` 验证包与 QEMU 截图（留档对照） |
 
 > 可按需重建的中间展开目录（迁移时未保留）：`output/decrypted_extracted/`（解包 rootfs/vmlinux/音频）、`output/decompiled/`（Ghidra 导出 `.c`）、`output/rea/`（符号化 `vmlinux`）。
@@ -87,10 +87,11 @@ L1 页表 (TTBR0)         0x86270000    (4 GiB 平铺恒等映射，XN=0)
 签名开关                0x8631801A    (u16，==1 跳过 ECDSA)
 机身版本                0x863B0000 / 0x863181E2
 focus hook              0x8647994C    (原厂纯净；Luminol 不占用)
-Luminol Stub ROM 洞     0x06351000    (56 KiB 全 0xFF，常驻 1,314 B)
+Luminol Stub ROM 洞     0x06351000    (56 KiB 全 0xFF，常驻 1,382 B；once_flag 锁存槽 0x06351FF0)
 Luminol 挂载 Hook       0x0646F8DC / 0x0646FE98 (bl 0x06351000)
-Luminol 状态/加载窗     0x06370000 (4 KiB) / 0x06371000..0x063AFFFF (252 KiB)
+Luminol ctx/加载窗      0x06370000 (4 KiB) / 0x06371000..0x063AFFFF (252 KiB)
 Luminol 诊断槽          0x8F300000    (Uncached，LMOK=0x4C4D4F4B)
+Luminol eep_ow 持久化   0x062BA000..0x062BA1FD (哨兵 0x062BA1FE=0xDF19；提交 0x068324CB)
 官方 VFS 文件 API       0x0685C661(open) / C813(close) / C821(read) / C851(write) / C905(size)
 容器 AES key 槽         0x88AB4E88    (5 轮 AES-128-CBC)
 DMP SMAPH-H GPU         0x7C168000    (颜色缓冲 0x8DA0A800 / 0x8DD0A800)

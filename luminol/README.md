@@ -1,8 +1,8 @@
 # Luminol（鲁米诺）— LUMIX DC-S5 Resident SD Modloader & Modules
 
-极简绿区常驻 SD 自定义二进制加载器（Stub 仅 **1,314 字节**，`data=0, bss=0`）。一次性经官方菜单装入后，开机自动从 `a:\LUMINOL.BIN`（或槽 2 `b:\LUMINOL.BIN`）加载并校验 `LMNL` 模块执行，实现运行时热修改原厂固件、自定义控制中心菜单与官方级持久化设置；**拔卡重启**或**开机按住 `Q.MENU`** 即可 1 秒回到纯净原厂状态。
+极简绿区常驻 SD 自定义二进制加载器（Stub 仅 **1,382 字节**，`data=0, bss=0`，`once_flag` 锁存槽位于随 NAND 同步复位的 `0x06351FF0`）。一次性经官方菜单装入后，开机自动从 `a:\LUMINOL.BIN`（或槽 2 `b:\LUMINOL.BIN`）加载并校验 `LMNL` 模块执行，实现运行时热修改原厂固件、自定义控制中心菜单与官方级持久化设置；**拔卡重启**或**开机按住 `Q.MENU`** 即可 1 秒回到纯净原厂状态。
 
-完整架构设计与 Phase 0–4 逆向定址总账见 [`notes/SD_MODLOADER_PLAN.md`](../notes/SD_MODLOADER_PLAN.md)。
+完整架构设计与逆向定址总账见 [`notes/SD_MODLOADER_PLAN.md`](../notes/SD_MODLOADER_PLAN.md)。
 
 ## 目录结构（固件构建与模块开发分离）
 
@@ -14,13 +14,13 @@ luminol/
 │   └── luminol_cfg.h        #   Luminol 设置结构（LMCF + CRC32，映射官方 eep_ow +0x1A000）
 ├── firmware/                # 固件侧构建（刷机包 / 常驻 Stub / 零刷机预演）
 │   ├── Makefile             #   all (stub + dryrun) / upd (打包 S5___V20_luminol.bin)
-│   ├── luminol_stub.c/.ld   #   1,314 B 绿区常驻加载器（0x06351000）
+│   ├── luminol_stub.c/.ld   #   1,382 B 绿区常驻加载器（0x06351000，once_flag @ 0x06351FF0）
 │   └── luminol_ram_dryrun.c/.ld # Phase 3A 零刷机 RAM 预演触发器（0x06370800）
 └── mod/                     # SD 卡可热插拔模块开发（输出 output/luminol/LUMINOL.BIN）
     ├── Makefile             #   默认 MOD=mod_luminol_menu（可指定 MOD=mod_hello）
     ├── luminol_mod.ld       #   模块链接脚本（0x06371000，16 KiB 绿区窗口）
     ├── luminol_font8x8.h    #   内置 8x8 ASCII 位图字体
-    ├── mod_luminol_menu.c   #   Phase 4 鲁米诺控制中心菜单 + 官方 eep_ow 持久化
+    ├── mod_luminol_menu.c   #   Phase 4 控制中心菜单 + 官方 eep_ow 持久化（真机已验收）
     └── mod_hello.c          #   最小参考验证模块
 ```
 
@@ -48,11 +48,11 @@ python3 tools/luminol_qemu_test.py        # Phase 2：红区审计 + Cortex-A7 7
 
 ## Phase 4：Luminol Control Center 菜单与官方 `eep_ow` 持久化
 
-`mod_luminol_menu.c`（编译后约 3.5 KiB）实现了：
+`mod_luminol_menu.c`（3,640 B `LUMINOL.BIN`，**真机已验收通过**）实现了：
 
 1. **官方菜单入口 Hook（`0x068A35A6` `OnlineManual_Enter`）**：
    - 通过 `ctx->hook_thumb_ldr` 10 字节 Thumb-2 补丁接管官方菜单 **`MENU → 扳手（设置）→ 其他 → 原神，启动!`**（原「在线使用手册」条目）。
-   - 点击后进入原生 **960×640 ARGB8888** 鲁米诺控制中心（直接双缓冲渲染至 DMP 活跃帧缓冲 `0x8DA0A800` / `0x8DD0A800`），支持方向键选择、左/右/`MENU/SET` 切换开关与主题（`CYAN`/`AMBER`/`EMERALD`）、`Focus Beep Mute` 实时静音（修改 `0x06E35100` 音频表），按 `Save to eep_ow & Exit` 或 `BACK` 后自动持久化并无损返回原厂菜单。
+   - 点击后进入原生 **960×640 `0xRRGGBBAA` 顶向下**鲁米诺控制中心（直接双缓冲渲染至 DMP 活跃帧缓冲 `0x8DA0A800` / `0x8DD0A800`），支持真机方向键、左/右/`MENU/SET`、`Block 1 ch 6` `BACK` 键与 `0x7F081000` 电源开关即时响应、`Focus Beep Mute` 实时静音（修改 `0x06E35100` 音频表），退出后自动持久化并无损返回原厂菜单。
 2. **与原厂设置完全一致的持久化机制（官方 `eep_ow` A/B 双槽 NAND）**：
    - 复用官方 `eep_ow_a` / `eep_ow_b` 128 KiB A/B 乒乓用户设置区中完全未使用的空闲扇区 **`+0x1A000`**（RAM 镜像 `0x062BA000..0x062BA1FD`，510 字节），**严格保留扇区尾 `+0x1FE` 官方哨兵魔数 `0xDF19`**。
    - 保存时写入带 `"LMCF"` 魔数与 IEEE CRC32 的 `luminol_cfg_t`，随后直接调用官方提交函数 **`s5_eep_ow_commit_save()`（`0x068324CB`）**，通过官方互斥锁、198 扇区哨兵校验与 A/B 乒乓写入机制安全落盘至 NAND，重启与拔电池后自动恢复。
