@@ -118,6 +118,8 @@ SHA compress            0x068C32FA
 
 目标：把一个小型“SD loader”放进 `program` 分区，刷一次；之后相机启动时由 loader 从 SD 读取用户二进制并执行。
 
+> **2026-11-27 进展**：Track A 的前置条件（方案 B 官方菜单直刷 + 通道 4 真机应急救砖）已全部完成；完整的常驻 SD 自定义二进制加载器（`LMX1` 容器、绿区 Hook 点、VFS 读取、4 核清缓存与 Phase 0–4 实施路线）详见专项设计文档 **[`notes/SD_MODLOADER_PLAN.md`](SD_MODLOADER_PLAN.md)**。
+
 关键技术点：
 
 1. `program` 分区改为 `flags=2`（plaintext），payload 用我们自己的代码，更新表里的 SHA-256 改成新明文哈希；

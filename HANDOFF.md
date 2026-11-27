@@ -37,7 +37,7 @@
     3. **Drive Dial `Burst II` (`319 -> 7`) + `AF-ON + PLAY` + SD card**: **L-Mount Lens Emergency Recovery Mode** (`0x08AA96F4 = 1` → `0x068C5646` bypasses `.lin` lens vendor/model check returning `0x33` and masks dead-lens AF/OIS errors).
   - Read `notes/RECOVERY_AND_SAFETY.md` before packing or flashing any future custom firmware (never include `loader1/2/3`, `eep_*`, `dram_sleep`, `usbcharge`; keep version `< 2.90`; pass QEMU boot + updater verification first).
   - Full log: `notes/CUSTOM_FW_AND_SD_EXPLORATION.md`; reusable repacker: `tools/mk_custom_upd.py`.
-  - **Next recommended development step**: Green-zone minimal resident SD hot-loader (`a:\LUMIX.BIN` with magic+CRC32 + safe-skip button) so all future custom features iterate on SD card with zero NAND flashing risk.
+  - **Active next milestone**: Green-zone minimal resident SD Modloader (`a:\LUMIX.BIN`, `LMX1` header + CRC32 + 4-core cache flush + safe-skip key) — full architecture & Phase 0–4 roadmap documented in `notes/SD_MODLOADER_PLAN.md`.
 
 - **QEMU `pvc03v` Selective Fidelity Upgrade (merged from `qemu-fidelity` — 2026-11-27)**:
   - Audited all 12 commits of `qemu-fidelity` and selectively integrated only the clean, hardware-accurate, opt-in capabilities into `qemu/pvc03v.c` (synced to `tools_re/qemu-8.2.2/hw/arm/pvc03v.c`, 0-warning build):
