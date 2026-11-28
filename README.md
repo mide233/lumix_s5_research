@@ -13,10 +13,17 @@ End-to-end firmware research, QEMU emulation, and custom firmware platform for t
 
 ### 1. Build & Test Luminol (`LUMINOL.BIN` + Stub + QEMU 3-Gate Acceptance)
 ```sh
-make -C luminol
-python3 tools/luminol_qemu_test.py
+make module                 # clean rebuild, zero warnings, BSS red line
+make doctor                 # static preflight; must PASS before QEMU
+make repro                  # minimal P6 hypothesis probe (default iteration)
+make test-phase6            # canonical Phase 6 suite (after minimal repro)
+make test-qemu              # full canonical: phase2 -> menu -> phase5 -> phase6
 # Copy output/luminol/LUMINOL.BIN to SD card root -> cold boot S5 (pull/reinsert battery)
 ```
+`make test-qemu` is not an iteration loop; it stops on first failure and writes a
+failure bundle under `/tmp/luminol_failures/`. See
+[`notes/LUMINOL_DEV_INFRA_AUDIT.md`](notes/LUMINOL_DEV_INFRA_AUDIT.md) for the
+layered workflow, time budget, and real-hardware retest checklist.
 
 ### 2. Build & Run QEMU `pvc03v`
 ```sh

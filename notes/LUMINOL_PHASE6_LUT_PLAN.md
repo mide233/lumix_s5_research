@@ -39,15 +39,15 @@
 
 ### 2.2 彻底解决 `Lumix_Tool` 与 Luminol 的 3 处地址冲突
 
-`Lumix_Tool` 的独立汇编载荷原本硬编码占用 `0x06370000`、`0x06371000` 和 `0x8F300000`，三处全部与 Luminol 冲突；集成至 Luminol 后**全部重映射到零冲突安全区**：
+`Lumix_Tool` 的独立汇编载荷原本硬编码占用 `0x06370000`、`0x06371000` 和 `0x8F300000`，三处全部与 Luminol 冲突；集成至 Luminol 后**相对 `Lumix_Tool` 的硬编码冲突已解除**。注意：`0x0F0C0000/0x0F0D0000` 仍是官方 8 MiB 池的别名，不是独立安全区；靠 `ui_gfx.c:62-68` 注册表与 SFX 分配器避让来保证不冲突。
 
-| 区域 | `Lumix_Tool` 原占用（冲突） | **Luminol `feat_lut.c` 方案（零冲突）** |
+| 区域 | `Lumix_Tool` 原占用（冲突） | **Luminol `feat_lut.c` 方案（相对 Lumix_Tool 零冲突；池内别名已注册）** |
 |---|---|---|
 | Hook 与插值引擎代码 | `0x06370000`（撞 `LUMINOL_STATE_BASE`） | 直接编入 `LUMINOL.BIN`（`0x06374000+`），通过 4 B `B.W` 进入 |
-| 预烘焙 LUT 缓存表（10.4 KiB / 2.9 KiB） | `0x06371000`（撞 NAND Resource L=4） | `static uint32_t g_lut_work[2673]` 位于 `WIN0` 内 `.bss`（L1 缓存命中，零栈压） |
+| 预烘焙 LUT 缓存表（10.4 KiB / 2.9 KiB） | `0x06371000`（撞 NAND Resource L=4） | final：`g_lut_work` 固定于 PA `0x8F0C0000`（WIN1 别名，属官方 8 MiB 池；已在 `ui_gfx.c` 注册），`g_slot_snap` 在 `0x8F0D0000`；不占 `.bss` |
 | 运行日志 / 诊断计数 | `0x8F300000`（撞 `luminol_diag_t`） | 存于 `feat_lut.c` `.bss`（`g_lut_diag`），同步镜像至 `0x8F300100`（4 KiB 诊断页内高半区） |
 
-> 体积评估：`feat_lut.c` 编译后约 **4–6 KiB 代码 + 11 KiB BSS**；加上现有 Phase 5（23 KiB 代码 + 18 KiB BSS），总占用约 **58 KiB / 240 KiB**（仅占 `WIN0` 24%），空间极其充裕。
+> 体积评估（final `1d6a67e`）：Luminol 全模块 `.text+.data` **34,152 B** + BSS **7,307 B**；`__bss_end = 0x0637E1F3`，距 `0x06380000` 仅 **7,693 B**。早期“约 58 KiB / 240 KiB、空间极其充裕”是计划期估算，已废弃；不要把 LUT 大表放回 `.bss`。
 
 ---
 
@@ -81,7 +81,7 @@
   - **内存占用优化**：对于 33³ `.cube`（35,937 条 ≈ 1.1 MB 文本），流式逐条解析仅将 33³ 压缩为 `35,937 × 3 B = 107 KiB` 暂存于 `0x0F660000`（仅加载瞬间临时借用、绝不触碰栈/诊断/壁纸/音效），解析完毕立即三线性重采样至 2,920 B `0x0001BEEF`！
 - **槽位安全写入与内置预设**：
   - 默认允许写入 **`Set1`–`Set4`（Slot 1..4）**，保护原厂 `Slot 0 (Vlog_709)` 不被误覆写；写前校验指针范围 `0x062B6000..0x062B9C00` 并校验 `+0xBFE` 哨兵字节完好，严格只写 2,920 B（`+0x000..+0xB67`）+ `ctx->cache_flush`。
-  - 首次改写任意槽位前在 BSS 快照原内容，支持一键恢复。
+  - 首次改写任意槽位前快照到 PA `0x8F0D0000`（4×2,920 B，已注册），不占 `.bss`。
   - 内置 `CINEWARM`（暖调电影青橙）与 `BW_HC`（高反差黑白）两个预设（与 `Lumix_Tool` 同款算法），无需外置文件即可现场一键写入 `Set1`–`Set4` 体验。
 
 ---
@@ -169,10 +169,10 @@ Phase 5 最终 3 次 fresh-flash canonical：`p5_8d` mean 61.68 / 61.70 / 64.19�
 集成期额外修复（详见 `LUMINOL_PHASE6_HANDOFF.md` §3）：
 
 - 模块 BSS 越过 `0x06380000`；
-- JPEG 解码器低 `.bss` 与官方运行期内存重叠；
+- JPEG 解码器静态状态推高 `.bss`（改为栈上解码）；
 - 2.4 MiB cache clean 长循环饥饿；
 - MemDiag 读取 live SFX/DMA 缓冲；
-- 壁纸 CPU blend 与 DMP framebuffer 所有权冲突（改为 pre-DMP 合成）；
+- 壁纸 CPU blend 与 DMP framebuffer 所有权冲突（改为 page-compositor/present 合成：`orig()` + `vgFinish()` 后 blend，pre-composite 分支已禁用，eglSwap pass-through）；
 - QEMU media-timeout 假错误（`drive==0xFF` + staging magic 双门控 guard）。
 
 真机仍未实测；首次上机建议 `RAW+FINE` + 单张试拍，确认 JPEG 色彩、回放与 `.RW2` 无损。

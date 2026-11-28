@@ -61,12 +61,12 @@ make -C luminol/mod inspect         # 打包后立即 --inspect 自检
 
 | 文件 | 大小（当前） | 角色 |
 |---|---|---|
-| `mod_luminol_menu.elf` | 45,152 B | 链接产物，测试用它解析符号（§2.4） |
-| `mod_luminol_menu.bin` | 32,892 B | 纯 payload（`.text`+`.data`，不含头） |
-| `LUMINOL.BIN` | 32,956 B | 64 B `LMNL` 头 + payload，SD 卡上的最终文件 |
+| `mod_luminol_menu.elf` | 47,424 B | 链接产物，测试用它解析符号（§2.4） |
+| `mod_luminol_menu.bin` | 34,152 B | 纯 payload（`.text`+`.data`，不含头） |
+| `LUMINOL.BIN` | 34,216 B | 64 B `LMNL` 头 + 34,152 B payload，SD 卡上的最终文件（BSS 7,307 B） |
 | `mod_hello.bin` | — | Phase 2 Gate C 的"合法模块"样本 |
 
-> `LUMINOL.BIN = 32,956 = 64 + 32,892`【已实测】`ls -l`。
+> `LUMINOL.BIN = 34,216 = 64 + 34,152`；`__bss_end = 0x0637E1F3`（余量 7,693 B）【已实测】`ls -l` / `nm`。
 
 ### 1.3 Stub 与 UPD
 
@@ -394,11 +394,12 @@ def syms_from_elf(path):
 | `luminol_menu_qemu_test.py` | Phase 4 菜单 + eep_ow LMCF | 同上 | 12369 | ✅ `/tmp/s5_lmn_menu.svc` | 12369 | ✅ `/tmp/p5_menu_verify/flash_full.bin`（条件复制） |
 | `luminol_phase5_qemu_test.py` | Phase 5 四功能 + eep + 零壁纸渗透 | 同上 | **12379** | ✅ `/tmp/s5_p5.svc` | 12379 | ✅ `/tmp/p5_verify/flash_full.bin`（条件复制） |
 | `luminol_phase6_lut_qemu_test.py` | Phase 6 LUT + 跳过条件 + eep 槽哨兵 | 同上 | **12381** | ✅ `/tmp/p6_lut_verify/svc.sock` | 12381 | ✅ `/tmp/p6_lut_verify/flash_full.bin` |
+| `luminol_minimal_repro.py` | 最小复现（P6 hook/bake/restore；P5 Save & Exit 帧） | 同上 | **12397**（P6）/ **12398**（P5） | ✅ `<out>/svc.sock` | 12397/12398 | ✅ 每次无条件 `/tmp` 新副本（readiness 轮询） |
 | `s5_qemu_run.py` | 单次定时跑 + 截图 + `--pmem` | 同上（可 `--no-program-loader`） | ❌ | 可选 `--svc` | 无 | ❌ **直接用 `output/qemu/flash_full.bin`** |
 | `s5_svc_selftest.py` | `PVC03V_SVC=1` 端到端 + 基线 SHA | 同上 | ❌ | ✅ `/tmp/pvc03v-svc.sock` | 无 | 只读 |
 | `run_gdb.sh` | 停在上电处供人工调试 | 同上 | `tcp::1234` | ❌ | **1234** | ❌ |
 
-**端口分配规则（新增测试必须遵守）**：1234=人工调试、12345=Phase 2、12369=Phase 4、12379=Phase 5、12381=Phase 6、12391–12396=临时探针（本会话已用）。**不要复用已占端口**：QEMU 不会报"端口被占"，而是后启的那个静默失去 GDB，`gdb_invoke_run_mem` 会连上前一个实例、把调用打到一个**状态完全不对**的 guest 上，症状是随机断言失败【已实测：本会话 scratch 脚本撞 12379 后所有探针结果不可信，改用 12391+ 才恢复】。
+**端口分配规则（新增测试必须遵守）**：1234=人工调试、12345=Phase 2、12369=Phase 4、12379=Phase 5、12381=Phase 6、12391–12396=临时探针、12397/12398=最小复现（P6/P5）。**不要复用已占端口**：QEMU 不会报"端口被占"，而是后启的那个静默失去 GDB，`gdb_invoke_run_mem` 会连上前一个实例、把调用打到一个**状态完全不对**的 guest 上，症状是随机断言失败【已实测：本会话 scratch 脚本撞 12379 后所有探针结果不可信，改用 12391+ 才恢复】。
 
 QMP 套接字同理：`/tmp/s5_lum_c.qmp`、`/tmp/s5_lmn_menu.qmp`、`/tmp/s5_p5.qmp`、`/tmp/p6_lut_verify/qmp.sock`、`/tmp/s5_<tag>.qmp`。
 
@@ -434,7 +435,7 @@ cmd = [QEMU, "-M", "pvc03v", "-smp", "4",
 
 ### 6.1 启动等待靠 `sleep`，不是靠状态
 
-Phase 5：`time.sleep(22.0)`（`luminol_phase5_qemu_test.py:184`）；Phase 2：轮询 `body_ver == 0x0200`（`luminol_qemu_test.py:291-305`）。前者在慢机器上会假失败，后者才是正确做法。
+Phase 5：`time.sleep(22.0)`（`luminol_phase5_qemu_test.py:275`）；Phase 2：轮询 `body_ver == 0x0200`（`luminol_qemu_test.py:291-305`）。前者在慢机器上会假失败，后者才是正确做法。
 
 **推荐模板**（Phase 2 式）：
 
@@ -457,7 +458,7 @@ time.sleep(3.0)   # 让 RTOS 完成 0x06370000 的早期清零，否则模块加
 
 | 脚本 | 现状 | 后果 |
 |---|---|---|
-| `luminol_phase5_qemu_test.py:155-158` | `if not os.path.exists(p5_flash): copyfile(...)` | **第二次跑继承上一次的 eep 状态**，不可复现 |
+| `luminol_phase5_qemu_test.py:246-249` | `if not os.path.exists(p5_flash): copyfile(...)` | **第二次跑继承上一次的 eep 状态**，不可复现 |
 | `luminol_phase6_lut_qemu_test.py:613-616` | 同上（条件复制） | 同上 |
 | `luminol_menu_qemu_test.py:81-86` | 复制到 `/tmp/p5_menu_verify/flash_full.bin`，**同样是条件复制** | 同上 |
 | `s5_qemu_run.py:26` | `BASE_ENV["PVC03V_FLASH"] = output/qemu/flash_full.bin` | 任何加 `PVC03V_FLASH_ALLOW_WRITE=1` 的调用都会改基准镜像 |

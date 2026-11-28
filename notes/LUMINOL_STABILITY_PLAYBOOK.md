@@ -1,6 +1,6 @@
 # LUMINOL 稳定性工程手册（Stability Playbook）
 
-> 版本：v1.0　｜　建立日期：2026-11-28　｜　适用仓库：`/work`（分支 `main`，基线 `e2eb0d9` + 未提交 Phase 6）
+> 版本：v1.0　｜　建立日期：2026-11-28　｜　最终核对：2026-11-29（`main @ 1d6a67e`，Phase 6 已提交）　｜　适用仓库：`/work`（分支 `main`）
 > 定位：**这不是本次 bug 的复盘记录，而是"以后每个新功能都必须遵守"的工程契约。**
 > 所有实现代码片段都是可直接落地的模式，不是示意伪码。
 >
@@ -46,7 +46,7 @@
 
 ## 1. 权威内存地图
 
-### 1.1 WIN0：`0x06371000..0x063B0000`（模块加载窗，240 KiB）
+### 1.1 WIN0：`0x06371000..0x063B0000`（WIN0 252 KiB；模块链接窗 `0x06374000..0x063B0000` 为 240 KiB）
 
 | 区间 | 大小 | Owner | 用途 | 可分配 | 证据 |
 |---|---:|---|---|---|---|
@@ -55,18 +55,20 @@
 | `0x06351000..0x0635F000` | 56 KiB | Luminol Stub | 常驻载入器（1,382 B），其余 `0xFF` 空洞 | ❌ | 【已实测】`program.bin` 与真机 RAM dump 均为全 `0xFF`；`output/s5_program_ram.bin` 该段 `Counter{0xFF:57344}` |
 | `0x06351FF0..0x06352000` | 16 B | Luminol Stub | `once_flag`/`mount_calls` 锁存（随 NAND 重载复位） | ❌ | 【代码推导】`luminol_api.h:18`、`luminol_stub.c` 中 `LUMINOL_BOOT_LATCH_BASE` |
 | `0x0635F000..0x06360000` | 4 KiB | 官方 | 未使用空洞，镜像与 RAM 双侧全 `0xFF` | ❌ | 【已实测】`set(...)=={0xFF}`；上界 `0x06360000` 即官方 320 KiB 搬运目标（§下条） |
-| `0x06360000..0x063B0000` | 320 KiB | **官方（运行期清零）** | 镜像全 `0xFF`；真机 RAM 全 `0x00`。官方 `0x068321FE` 分发路从 `ap 0x40EA0000` 搬入 `0x50000` B | ❌ **绝对禁止** | 【已实测】RAM `set=={0}`；字面量 `0x0683255C/0x06832560` + `mov.w r2,#0x50000` |
+| `0x06360000..0x063B0000` | 320 KiB | **官方（运行期清零/搬入；其中 `0x06370000..0x06380000` 由 Luminol ctx/模块使用）** | 镜像全 `0xFF`；真机 RAM 全 `0x00`。官方 `0x068321FE` 分发路从 `ap 0x40EA0000` 搬入 `0x50000` B | ❌（除 Luminol 固定区） | 【已实测】RAM `set=={0}`；字面量 `0x0683255C/0x06832560` + `mov.w r2,#0x50000` |
 | `0x06360000..0x06370000` | 64 KiB | 官方 | 同上（是上一条的前 64 KiB，**不是**独立空洞） | ❌ | 【已实测】见上条 |
 | `0x06370000..0x06371000` | 4 KiB | Luminol 运行时 | `luminol_ctx_t`（`ctx` 实测在 `0x06370008`） | ❌ | 【已实测】Phase 6 日志 `ctx=0x6370008`；`luminol_api.h:19`。**禁止放跨 `dram_sleep` 锁存标志** |
 | `0x06371000..0x06374000` | 12 KiB | Luminol | WIN0 窗口头部（当前未使用，属预留） | ⚠️ 仅经预留表 | 【代码推导】`mk_luminol.py:31` `WIN0=(0x06371000, 0x063B0000)` |
-| `0x06374000..0x0637C07C` | 32,892 B | Luminol 模块 | `.text` + `.data`（`PROGBITS @0x06374000 size 0x807C`） | ❌ | 【已实测】`arm-none-eabi-readelf -S output/luminol/mod_luminol_menu.elf` |
-| `0x0637C07C..0x0637F7BF` | 14,147 B | Luminol 模块 | `.bss`（`NOBITS size 0x3743`） | ❌ | 【已实测】`nm`：`__bss_start=0x0637C07C`、`__bss_end=0x0637F7BF` |
-| `0x0637F7BF..0x06380000` | 2,113 B | **空闲余量** | **安全垫（唯一可增长的 BSS 余量）** | ⚠️ | 【代码推导】`0x06380000 - 0x0637F7BF` |
+| `0x06374000..0x0637C568` | 34,152 B | Luminol 模块 | `.text` + `.data`（`PROGBITS @0x06374000 size 0x8568`） | ❌ | 【已实测】`arm-none-eabi-size output/luminol/mod_luminol_menu.elf`（final 1d6a67e） |
+| `0x0637C568..0x0637E1F3` | 7,307 B | Luminol 模块 | `.bss`（`NOBITS size 0x1C8B`） | ❌ | 【已实测】`nm`：`__bss_start=0x0637C568`、`__bss_end=0x0637E1F3` |
+| `0x0637E1F3..0x06380000` | 7,693 B | **空闲余量** | **安全垫（唯一可增长的 BSS 余量）** | ⚠️ | 【代码推导】`0x06380000 - 0x0637E1F3` |
 | `0x06380000..0x063B0000` | 192 KiB | **官方（共享）** | 运行时被官方读写；`program.bin` 全 `0xFF`，真机 RAM 全 `0x00` | ❌ **绝对禁止** | 【已实测】见 §1.2 |
+
+> **读法**：`0x06360000..0x063B0000` 的官方搬运是 boot 期事实；Luminol 只在 `0x06370000..0x06380000` 内落脚。`0x06380000` 以上仍是官方运行期区，不能因为“已经搬完”就占用。
 
 ### 1.2 关于 `0x06380000` 的准确结论（纠正早期表述）
 
-**结论**：`0x06380000` 之后**不是**一块"由某个 loader 单独填充的 overlay"，而是 **`0x06370000..0x063B0000` 这 240 KiB 连续区域的同一部分**：镜像里是 `0xFF`，运行时被官方写成 `0x00`，并被官方在运行时复用。因此它既不是"空洞"，也不是"Luminol 可用扩展"。
+**结论**：`0x06380000` 之后**不是**一块"由某个 loader 单独填充的 overlay"，而是 **`0x06370000..0x063B0000` 这 252 KiB 连续区域的同一部分**：镜像里是 `0xFF`，运行时被官方写成 `0x00`，并被官方在运行时复用。因此它既不是"空洞"，也不是"Luminol 可用扩展"。
 
 **证据（已实测 + 代码推导）**：
 
@@ -78,7 +80,7 @@
    - `0x06351000..0x0635F000` = `0xFF`（57,344 B 全 `FF`，说明该段**从未被写过**）。
    - `0x06320000..0x06350400` = **结构化数据**（非零 35.8%，熵 3.61 bit/B）；`0x06350400..0x06360000` = 全 `0xFF`；`0x06360000..0x063B0000` = 全 `0x00`（196,608 B）。三段边界与官方 `0x068321B2` 的两条搬运路长度（`0x30000` / `0x50000`）**字节级吻合**，见 [`PROGRAM_RAM_IMAGE_DELTA.md`](PROGRAM_RAM_IMAGE_DELTA.md) §3.3。
    - `0x06370000..0x063B0000` = `0x00`（196,608 B 全 `00`）。
-   - 模块 `.bss` 仅到 `0x0637F7BF`，因此 `0x0637F7BF..0x063B0000` 的零**不是** Luminol 写的 → 只能是官方自己清零。
+   - 模块 `.bss` 仅到 `0x0637E1F3`，因此 `0x0637E1F3..0x063B0000` 的零**不是** Luminol 写的 → 只能是官方自己清零。
 3. 【已实测】QEMU 三次采样（boot / 打开官方菜单 / 进入子菜单后）`pmemsave 0x06371000 0x49000`：`0x06380000..0x063B0000` 恒为 `0x00`（`Counter{0:196608}`）。脚本：本会话 `scratch/ovl_probe.py`，产物 `/tmp/ovlprobe/{boot,menu,sub}_win0.bin`。
 4. 【代码推导，关键否定证据】对 `program.bin` 全量反汇编（`/tmp/prog.dis`，5,567,767 行）解析 **124,522** 条 `ldr rX,[pc,#imm]` 并**解引用其字面量**，命中 `0x06350000..0x063B0000` 的只有 **3 条**，且值全部**精确等于边界 `0x06360000`**：
 
@@ -102,13 +104,13 @@
 
 | 区间 | 大小 | Owner | 用途 | 允许 SFX 分配 | 证据 |
 |---|---:|---|---|---|---|
-| `0x8F000000..0x8F0C0000` | 768 KiB | 官方音频 + SFX 分配器 | SFX Slot 数据（first-fit 从此开始） | ✅ | 【已实测】Phase 5 日志 `Slot #1 pa=0x8f000010` |
-| `0x8F0C0000..0x8F0D0000` | 64 KiB | **Phase 6 LUT**（`g_lut_work`） | 9×9×33 预烘焙表（2,673 word = 10,692 B） | ❌（当前**未登记**） | 【代码推导】`feat_lut.c:96` `LUT_WORK_PA 0x0F0C0000` |
-| `0x8F0D0000..0x8F0E0000` | 64 KiB | **Phase 6 LUT**（`g_slot_snap`） | 4 槽 × 2,920 B 快照 | ❌（当前**未登记**） | 【代码推导】`feat_lut.c:107`；`775-781` |
-| `0x8F0E0000..0x8F0E2000` | 8 KiB | **MemDiag**（`g_blk_kind`） | 8,192 个 1 KiB 块分类图 | ❌（当前**未登记**） | 【代码推导】`feat_mem_diag.c:21-22` |
-| `0x8F0E2000..0x8F1F0000` | ~1.06 MiB | 官方音频 / 未探明 | — | ✅（需实测） | 【推测】MemDiag 截图显示该段多为 `Zero` |
+| `0x8F000000..0x8F0C0000` | 768 KiB | 官方音频 + SFX 分配器 | 池头/SFX 回绕（final first-fit 从 `0x8F200000` 起） | ✅ | 【已实测】Phase 5 日志 `Slot #1 pa=0x8f000010`（历史；final 见 `feat_sfx.c:204`） |
+| `0x8F0C0000..0x8F0D0000` | 64 KiB | **Phase 6 LUT**（`g_lut_work`） | 9×9×33 预烘焙表（2,673 word = 10,692 B） | ❌（**已登记**，SFX 避开） | 【代码推导】`feat_lut.c:96`；`ui_gfx.c:62-68` |
+| `0x8F0D0000..0x8F0E0000` | 64 KiB | **Phase 6 LUT**（`g_slot_snap`） | 4 槽 × 2,920 B 快照 | ❌（**已登记**，SFX 避开） | 【代码推导】`feat_lut.c:107`；`ui_gfx.c:62-68` |
+| `0x8F0E0000..0x8F0E2000` | 8 KiB | **旧 MemDiag 固定区（已移除）** | 现无固定 map；2 KiB 2-bit map 在 `feat_mem_diag_scan()` 栈上 | ❌（未登记，勿用） | 【代码推导】`feat_mem_diag.c:90`；历史 `feat_mem_diag.c:21-22` |
+| `0x8F0E2000..0x8F1F0000` | ~1.06 MiB | 官方音频 / 未探明 | — | ❌（未登记，勿主动分配） | 【推测】MemDiag 截图显示该段多为 `Zero`；Zero 不是空闲证据 |
 | `0x8F1F0000..0x8F200000` | 64 KiB | **Luminol 栈** | Stub `SP=0x0F200000` 的栈 | ❌ | 【代码推导】`ui_gfx.h:70-71`、`luminol_api.h:24` |
-| `0x8F200000..0x8F300000` | 1 MiB | 官方音频 / 未探明 | — | ✅（**需实测，见 §0.3 铁律 4 的反例**） | 【已实测】写 8 KiB 零后出现系统错误（见 §4.1 实验 E） |
+| `0x8F200000..0x8F300000` | 1 MiB | 官方音频 / 未探明；final SFX first-fit 起点 | — | ⚠️（仅经分配器；`0x8F200000` 单样本敏感，真机需复测） | 【已实测】写 8 KiB 零后出现系统错误（见 §4.1 实验 E）；`feat_sfx.c:204` |
 | `0x8F300000..0x8F300080` | 128 B | Luminol `luminol_diag_t` | 状态/错误码/模块名 | ❌ | 【代码推导】`luminol_api.h:27` |
 | `0x8F300080..0x8F3000A0` | 32 B | QEMU 测试 | `qemu_stage_ext_t`（magic `"QEMU"`） | ❌ | 【代码推导】`feat_lut.c:50`、`feat_menu_bg.c:27` |
 | `0x8F300100..0x8F300130` | 48 B | Phase 6 LUT | `lut_telem_t` 12×u32 | ❌ | 【代码推导】`feat_lut.c:47` |
@@ -154,8 +156,8 @@ I-1  __bss_end <= 0x06380000        （硬性，经验阈值；越界即 §4.1 �
 I-1' __bss_end <= 0x063B0000        （硬性，格式阈值；0x063B0000 存 body_ver）
 ```
 
-**现状（已实测）**：`__bss_start=0x0637C07C`，`__bss_end=0x0637F7BF`，余量 **2,113 B**。
-**危险**：余量只有 2 KB。任何新增 `static` 数组（哪怕 `uint8_t buf[4096]`）都会越界，且**编译不会报错**。
+**现状（final 1d6a67e，已实测）**：`__bss_start=0x0637C568`，`__bss_end=0x0637E1F3`，余量 **7,693 B**。
+**危险**：余量只有约 7.5 KiB。任何新增 `static` 数组（例如 `uint8_t buf[8192]`）都会越界，且**编译不会报错**。
 
 #### 门禁 1：linker `ASSERT`（第一道，构建即失败）
 
@@ -278,15 +280,15 @@ static int lmn_self_check(void)
 I-2  任何固定地址缓冲 ∈ 预留表，且任意两段不重叠
 ```
 
-**当前违反情况（已实测/代码推导）**：
+**最终状态（1d6a67e，已实测/代码推导）**：
 
 | 缓冲 | 地址 | 是否登记 | 冲突对象 |
 |---|---|---|---|
-| `g_lut_work` | `0x0F0C0000` | ❌ | SFX 池（first-fit 从 `0x8F000000` 起） |
-| `g_slot_snap` | `0x0F0D0000` | ❌ | 同上 |
-| `g_blk_kind` | `0x0F0E0000` | ❌ | 同上 |
-| wallpaper `tmp` | `0x0F660000` | ❌ | SFX 池 |
-| LUT `tmp_rgb8` | `0x0F660000` | ❌ | 同 wallpaper（互斥但未声明） |
+| `g_lut_work` | `0x0F0C0000` | ✅ 已登记 | SFX first-fit 已从 `0x8F200000` 起，且注册表避让 |
+| `g_slot_snap` | `0x0F0D0000` | ✅ 已登记 | 同上 |
+| `g_blk_kind` | 栈上 2 KiB | n/a（不再固定） | 不再使用 `0x0F0E0000` |
+| wallpaper `tmp` | `0x0F660000` | ❌ 未登记 | SFX 池；已知差距，待登记 |
+| LUT `tmp_rgb8` | `0x0F660000` | ❌ 未登记 | 同 wallpaper（互斥但未声明）；已知差距 |
 
 **替代方案对比**（回答"固定区 vs 分池 vs 压缩"）：
 
@@ -382,7 +384,7 @@ uint32_t lmn_scratch_alloc(uint32_t bytes, uint32_t align, uint32_t owner_hint);
 #endif
 ```
 
-表本体（`lmn_scratch.c`，**唯一权威**）：
+表本体（**早期目标设计，未采用；最终实现见 `ui_gfx.c:62-68`**）：
 
 ```c
 static const lmn_region_t k_regions[] = {
@@ -399,7 +401,7 @@ static const lmn_region_t k_regions[] = {
 };
 ```
 
-> **迁移说明**：上面表里的 `lut-*` / `memdiag-kind` 用的是**目标地址 `0x8F3F0000..0x8F3F7800`**（紧贴 Wallpaper 下沿），不是当前代码里的 `0x8F0C0000/0D0000/0E0000`。当前地址必须废弃，原因见 §3.5 与 §4.1 实验 D/E。迁移时同步改三处常量：`feat_lut.c:96`、`feat_lut.c:107`、`feat_mem_diag.c:21`。
+> **最终实现说明（1d6a67e）**：上面 `0x8F3F0000` 迁移方案**未采用**。实际 shipped 代码在 `ui_gfx.c:62-68` 维护 5 段表：`0x8F0C0000..0x8F0D0000` LUT work、`0x8F0D0000..0x8F0E0000` LUT snap、`0x8F1F0000..0x8F200000` stack、`0x8F300000..0x8F301000` diag/telem/QEMU staging、`0x8F400000..0x8F660000` wallpaper。MemDiag 2 KiB map 在栈上；`0x8F660000..0x8F800000` 文件暂存与 QEMU-only 区**尚未登记**（已知差距）。SFX first-fit 从 `0x8F200000` 起（`feat_sfx.c:204`），并通过 `lmn_region_overlaps()` 避让注册区。
 
 ### 3.2 查询/校验实现
 
@@ -518,27 +520,18 @@ int feat_mem_is_reserved(uint32_t phys_start, uint32_t phys_end, int menu_bg_act
 
 ### 3.5 把 MemDiag 块图搬出池 + 压缩（同时解决 §4.1）
 
-现状：`g_blk_kind` = 8,192 B @ `0x8F0E0000`，每次 `feat_mem_diag_scan()` 全量重写（`feat_mem_diag.c:82-85`）。**这次实测证明：这块 8 KiB 正好落在官方还在用的音频池里（§4.1 实验 D/E）。**
+**【已修复 1d6a67e】** `g_blk_kind` 不再固定到 `0x8F0E0000`，也不放模块 `.bss`。`feat_mem_diag_scan()` 在栈上使用 `uint8_t blk_kind[2048]`（2 bits/块 × 8,192 块），扫描前解析 sound table、遇到 live SFX 范围不读取内容，每 256 块 `ui_sleep_ticks(1)`（`feat_mem_diag.c:87-155`）。
 
-两个都必须做：
+```c
+/* 2 bits per 1 KiB block x 8192 blocks = 2048 B, stack-local. */
+uint8_t blk_kind[2048];
+```
 
-1. **搬出池**：`g_blk_kind` 不再放 `0x8F..`。放到模块 `.bss`（8 KiB 会越 `0x06380000`，不行）→ 所以**压缩**：
-   ```c
-   /* 2 bits per 1 KiB block x 8192 blocks = 2048 B, lives in module .bss. */
-   #define MEM_KIND_BITS 2048u
-   static uint8_t g_blk_kind[MEM_KIND_BITS];
-   static inline void kind_set(uint32_t b, uint8_t k) {
-       g_blk_kind[b >> 2] = (uint8_t)((g_blk_kind[b >> 2] & ~(3u << ((b & 3u) * 2u)))
-                                      | ((k & 3u) << ((b & 3u) * 2u)));
-   }
-   static inline uint8_t kind_get(uint32_t b) {
-       return (uint8_t)((g_blk_kind[b >> 2] >> ((b & 3u) * 2u)) & 3u);
-   }
-   ```
-   `MEM_KIND_*` 需从 5 类压到 4 类（`FREE55/ZERO/DATA` 合并为 `WRITABLE`，`SFX`、`LMN_SYS` 保留，第 4 类留空）。若必须保留 5 类 → 用 3 bit × 8192 = 3 KiB，仍在 `.bss` 余量内。
-2. **彻底消除"元数据放进被扫描区"的设计**：MemDiag 的**扫描目标**与**扫描结果**必须在不同地址空间。这条要写进 §0.3 铁律 4。
+> 下面“8 KiB → 2 KiB、放 .bss”是当时的收敛方案；最终改为**栈上 map**，不要再把 map 放回 `0x8F..` 池或模块 `.bss`。
 
-> 收益：一次改动同时消除 (a) `g_blk_kind` 与 SFX 的地址别名，(b) MemDiag 写池导致的系统错误（§4.1 实验 D），(c) `.bss` 增长（8 KiB → 2 KiB）。
+- **彻底消除"元数据放进被扫描区"的设计**：MemDiag 的**扫描目标**与**扫描结果**必须在不同地址空间。这条要写进 §0.3 铁律 4。
+
+> 收益：一次改动同时消除 (a) `g_blk_kind` 与 SFX 的地址别名，(b) MemDiag 写池导致的系统错误（§4.1 实验 D），(c) 池内固定区 8 KiB → 0（栈上临时 2 KiB）。
 
 ### 3.6 失败时拒绝加载而不是静默覆盖
 
@@ -609,6 +602,8 @@ int feat_mem_is_reserved(uint32_t phys_start, uint32_t phys_end, int menu_bg_act
 
 对 `luminol_phase5_qemu_test.py` 做变体（均用 `/tmp` 私有 flash 副本），跑完"4 功能 + Save & Exit"，用 `p5_8d_after_save.png` 判定：
 
+> **【历史·Phase 5 诊断期】** 下表是修复前/无壁纸旧 build 的对照矩阵（mean 4.99 / 26.71）。final canonical 3/3 的 `p5_8d` mean 为 **61.68 / 61.70 / 64.19**，见 §7.1 与文末交付状态；不要把 26.71 当成当前带壁纸基线。
+
 | # | 变体 | MemDiag | 额外动作 | 结果 | `p5_8d` 均值 | 证据 |
 |---|---|---|---|---|---|---|
 | 1 | `p5_verify`（原版） | ✅ 进入 2 次 | — | ❌ 系统错误 | **4.99** | 【已实测】`/tmp/p5_verify/p5_8d_after_save.png` |
@@ -674,57 +669,42 @@ int feat_mem_is_reserved(uint32_t phys_start, uint32_t phys_end, int menu_bg_act
                 └───────────────┬──────────────────────────┘
                                 ▼
                 ┌──────────────────────────────────────────┐
-                │ S3  REPAINT                              │
-                │  8. repaint() = FN_UI_REPAINT 0x0683291D  │
-                │  9. ui_sleep_ticks(2~3) 让 DMP 出一帧     │
+                │ S3  RE-ARM / RELEASE                     │
+                │  8. g_bg_suspended = 0                   │
+                │     （page/present hook；不是先 repaint） │
+                │  9. ui_wait_release(BTN_BACK|BTN_SET)     │
+                │ 10. ui_sleep_ticks(30) 让官方菜单稳定     │
                 └───────────────┬──────────────────────────┘
                                 ▼
                 ┌──────────────────────────────────────────┐
-                │ S4  RELEASE                              │
-                │ 10. g_bg_suspended = 0 （仅当仍启用）     │
-                │ 11. ui_wait_release(BTN_BACK|BTN_SET)     │
-                │ 12. return → 官方菜单恢复自己的事件循环   │
+                │ S4  RETURN                               │
+                │ 11. return → 官方菜单恢复事件循环         │
                 └──────────────────────────────────────────┘
 
   任意步骤失败 → S9 ROLLBACK:
      - 不写 NAND（若 S2 步骤 6 尚未执行）
      - 若已写：报告 rc，**不回滚 NAND**（A/B 双槽天然可回退）
-     - 立即 g_bg_suspended = 0 + repaint()，回到官方菜单
+     - 立即 g_bg_suspended = 0，回到官方菜单（不要依赖 `repaint()`）
      - 写 diag->status/detail 供服务通道读取
 ```
 
-**与现状的差距（`mod_luminol_menu.c:342-346`）**：
+**最终实现（1d6a67e，page/present hook 架构）**：
 
 ```c
-    ui_wait_release(BTN_BACK | BTN_SET);   /* 342 */
-    feat_menu_bg_set_suspended(0);         /* 343 */
-    void_fn repaint = (void_fn)FN_UI_REPAINT; /* 345 */
-    repaint();                              /* 346 */
+/* mod_luminol_menu.c:379-385 */
+feat_menu_bg_set_suspended(0);   /* 返回官方菜单前 re-arm */
+ui_wait_release(BTN_BACK | BTN_SET);
+ui_sleep_ticks(30u);
+return;
 ```
 
-问题：**先恢复 hook（343），再 repaint（346）**。若 repaint 触发一次 swap，blend 会在"菜单已退出、即将返回官方 UI"的瞬间再跑一次，把 wallpaper 画到官方页面上（`g_bg_suspended` 已被清零）。正确顺序应反过来：先 `repaint()` 让官方重绘、再 `set_suspended(0)`，或保持 suspended 直到 `return` 之后由下一次进入时恢复。
+- 该顺序只适用于 page-compositor/present hook：blend 由 `feat_menu_bg.c:991-1091` 的 page hook（`orig()` + `vgFinish()` 后）和 `0x0728A3B8` present hook 在严格菜单判据下执行；三个 eglSwap 站点是 pass-through（`:920-924`）。
+- `set_suspended(0)` 会设置约 125 ms 的 settle 窗口（`feat_menu_bg.c:725-737`），第一帧可能跳过，后续 repaint 补上；`p5_8d` 用有界轮询等待稳定帧。
+- **eglSwap 时代的“repaint → 1 帧 → un-suspend”不再适用**；若未来把 blend 移回 eglSwap，才需要恢复该顺序。
 
 ### 4.4 `FN_UI_REPAINT = 0x0683291D` 是否安全
 
-**结论**：安全，但**不是同步的**，必须给它至少 1 帧的时间；且它不应该与 wallpaper blend 同时活跃。
-
-**理由（代码推导）**：
-- `FN_UI_REPAINT` 是官方"DMP 重绘"入口（`ui_gfx.h:11` 注释），它只**投递**一次重绘请求；真正的 `eglSwapBuffers` 由 UI 任务在下一次迭代里调用。
-- 因此 `repaint(); set_suspended(0);` 的顺序会留下一个窗口：repaint 还没执行 swap，suspended 已经放开 → blend 命中官方页。
-- 与 `eglSwapBuffers` / DMP 队列的关系：`repaint` → (UI task) → `0x0728A3AC` 包装 → `0x0729036A` → `0x07290378` `bl eglSwapBuffers` → 我方的 `luminol_egl_swap_hook`（`feat_menu_bg.c:760`）→ `orig_swap`。所以 hook 一定在 repaint 之**后**才被调用；只要 `g_bg_suspended` 在 repaint **之后**至少 1 帧仍为 1，就是安全的。
-
-**修正后的收尾**：
-
-```c
-    /* S3/S4: repaint FIRST, then re-arm blending one frame later. */
-    ui_wait_release(BTN_BACK | BTN_SET);
-    void_fn repaint = (void_fn)FN_UI_REPAINT;
-    repaint();
-    ui_sleep_ticks(2u);              /* ~20 ms: let the UI task reach eglSwap */
-    feat_menu_bg_set_suspended(0);
-```
-
-并且 `feat_menu_bg_set_suspended(0)` 只应在 `g_bg_enabled && g_bg_ready` 时把 `g_bg_suspended` 清零，否则保持 1（避免"没启用 wallpaper 却让 hook 空跑"）。
+**结论**：安全，但**不是同步的**；当前 Save & Exit 不依赖它，因为 page/present hook 在官方 compositor/present 调用内执行。它只**投递**一次重绘请求，真正的 `eglSwapBuffers` 由 UI 任务在下一次迭代里调用。若未来把 blend 移回 eglSwap，必须 `repaint()` → 至少 1 帧 → `set_suspended(0)`，否则会出现“官方页被糊 wallpaper”。
 
 ### 4.5 幂等性与可测试性
 
@@ -741,13 +721,13 @@ int feat_mem_is_reserved(uint32_t phys_start, uint32_t phys_end, int menu_bg_act
 1. 私有 flash：cp output/qemu/flash_full.bin /tmp/p6_xxx/flash_full.bin
    并 assert env["PVC03V_FLASH"].startswith("/tmp/")
 2. boot → 打开官方菜单 → 进入 Luminol Hub
-3. Save & Exit  #1 → 截图，断言 mean(p5_8d) > 20（干净）
+3. Save & Exit  #1 → 截图，断言 mean(p5_8d) > 20（无壁纸）/ >= 60（带壁纸，且两个壁纸点可见）
 4. Save & Exit 后再次进入 Hub → 再 Save & Exit  #2
 5. assert eep 64 B: magic/ver/size 不变；除 save_count/crc32 外逐字节等于 #1；
    crc32 == zlib.crc32(buf[16:64])；buf[0x1FE:0x200] == 19 DF
 6. assert 全局 hook 站点字节等于 prog==ram 原值（见 §2.4 表）
 7. assert swap/菜单 hook 仍安装（若功能仍启用）
-8. assert 两次截图 mean 均 > 20，且 (480,300) 接近 (220,220,220)
+8. assert 两次截图 mean 均 > 20（无壁纸）/ >= 60（带壁纸），且 (480,300) 接近 (220,220,220)
 ```
 
 **期望内存值**：`0x062BA000` 起 64 B = `4C 4D 43 46 | 01 00 40 00 | <cnt LE> | <crc LE> | ...`；`0x062BA1FE..0x1FF = 19 DF`。
@@ -777,17 +757,15 @@ static lmn_se_rc lmn_save_and_exit(luminol_cfg_t *c)
             return LMN_SE_ERR_COMMIT;
         }
     }
-    lmn_se_finish();                           /* repaint -> sleep -> un-suspend */
+    lmn_se_finish();                           /* re-arm -> release -> sleep 30 */
     return LMN_SE_OK;
 }
 
 static void lmn_se_finish(void)
 {
-    void_fn repaint = (void_fn)FN_UI_REPAINT;
-    repaint();
-    ui_sleep_ticks(2u);
-    feat_menu_bg_set_suspended(0);
+    feat_menu_bg_set_suspended(0);             /* page/present hook 架构 */
     ui_wait_release(BTN_BACK | BTN_SET);
+    ui_sleep_ticks(30u);
 }
 ```
 
@@ -795,7 +773,9 @@ static void lmn_se_finish(void)
 
 ## 5. Wallpaper 管线
 
-### 5.1 挂点选择：为什么是三个 `BL`，代价是什么
+### 5.1 挂点选择：为什么是三个 `BL`，代价是什么（【历史·Phase 5 eglSwap】）
+
+> **final 1d6a67e**：三处 eglSwap 仅保留 patch/pass-through；实际 blend 在 page-compositor/present hook（见 §3.5、§4.3）。以下为 Phase 5 历史分析。
 
 **已知事实**：
 
@@ -852,7 +832,9 @@ static void lmn_se_finish(void)
 
 **实现建议**：在 hook 里对**两块都**尝试 blend（当前实现就是如此，`feat_menu_bg.c:764-765`），而不是先判定 back 再写 —— 这样从根上消除"选错 buffer"的风险，代价是多扫一次 960×640。当前 2 帧/次的开销可接受。
 
-### 5.4 为什么 `g_swap_hits=1` 但截图仍是黑的
+### 5.4 为什么 `g_swap_hits=1` 但截图仍是黑的（【历史·Phase 5 eglSwap】）
+
+> **final 1d6a67e**：pre-composite 分支已禁用；实际路径是 `orig()` + `vgFinish()` 后 blend。以下为 Phase 5 历史分析。
 
 **结论（已实测）**：blend 确实执行了，但**写到了"当时不是显示源"的那块 buffer，且之后被官方重绘覆盖**；同时**判据在 QEMU 里只对 `(820,24)` 这类点生效，对 `(60,355)` 等点未生效**（因为判据是"任意一点满足即可"）。
 
@@ -928,7 +910,7 @@ void feat_menu_bg_restore_hook(const luminol_ctx_t *ctx)
 
 ### 6.1 符号必须从 ELF 解析（禁止硬编码 `.bss` 地址）
 
-**现状问题（已实测）**：
+**【已修复 1d6a67e】** Phase 5 现在用 `nm_symbols()`（`luminol_phase5_qemu_test.py:222-230`），读取在 `:497-499`；下面是历史问题与统一封装建议。
 
 - `tools/luminol_phase5_qemu_test.py:389-390`：
   ```python
@@ -1088,7 +1070,7 @@ def dump_forensics(svc, qmp_cmd, out_dir, tag="fail"):
 
 ### 6.4 flash 隔离必须"断言"而不是"约定"
 
-**现状**：`luminol_phase5_qemu_test.py:155-158` 会 copy 到 `/tmp/p5_verify/flash_full.bin`，但**只在文件不存在时** copy：
+**现状**：`luminol_phase5_qemu_test.py:246-249` 会 copy 到 `/tmp/p5_verify/flash_full.bin`，但**只在文件不存在时** copy：
 
 ```python
     if not os.path.exists(p5_flash):
@@ -1096,6 +1078,8 @@ def dump_forensics(svc, qmp_cmd, out_dir, tag="fail"):
 ```
 
 → 第二次跑会用**上一次跑完的 eep 状态**，测试不可重复。
+
+**【仍未修复 1d6a67e】** `luminol_phase5_qemu_test.py:246-249` 与 `luminol_phase6_lut_qemu_test.py:613-616` 仍是条件复制；Phase 5 canonical 3/3 是手动清理 `/tmp/p5_verify` 后的结果，不是脚本强制。修法见下。
 
 **修正**：
 
@@ -1139,7 +1123,7 @@ expect = bw_encoding(site, ls.syms()["feat_lut_trampoline"])
 assert read_bytes(svc, site, 4) == expect
 ```
 
-> 注意 `0x9000` 基值：`feat_menu_bg.c` 的 `patch_thumb2_bl()` 用的是 `0xD000`（`feat_menu_bg.c:794` 附近），`feat_lut.c` 用 `0x9000`。**两者都是合法 T4 形式**（`0xD000` 对应 `B.W` 的另一种 J 位组合），但**同一个编码器必须与测试的计算器一致**。落地时统一到一个共享实现，避免"代码对一个、测试对另一个"。
+> 注意 `0x9000` / `0xD000`：`feat_lut.c` 的 `0x068243C0` 是 `B.W` T4，第二半字基值 **`0x9000`**；`feat_menu_bg.c` 的 `patch_thumb2_bl()` 用于 `BL` T1 站点（`0x072895F8/0x0728962E/0x0728A3B8/0x07290378` 等），第二半字基值 **`0xD000`**。**两者不是同一指令类的两种写法**：`0x9000` 写 B.W，`0xD000` 写 BL。测试计算器必须按站点原指令类型选择；混用会 patch 到错误目标。
 
 ### 6.6 `qemu/pvc03v.c` 必须逐字节一致（提交前门禁）
 
@@ -1150,38 +1134,14 @@ $ cmp qemu/pvc03v.c tools_re/qemu-8.2.2/hw/arm/pvc03v.c && echo IDENTICAL
 IDENTICAL
 ```
 
-门禁脚本（`tools/precommit_luminol.sh`）：
+当前提交门禁（**现有实现**）：
 
 ```bash
-#!/usr/bin/env bash
-set -euo pipefail
-cd "$(dirname "$0")/.."
-
-echo "[1/5] pvc03v parity"
-cmp qemu/pvc03v.c tools_re/qemu-8.2.2/hw/arm/pvc03v.c
-
-echo "[2/5] build (zero warnings)"
 make -C luminol/mod clean all
-
-echo "[3/5] BSS gate"
-python3 - <<'PY'
-import subprocess, re
-out = subprocess.check_output(["arm-none-eabi-nm","-n",
-        "output/luminol/mod_luminol_menu.elf"], text=True)
-bss_end = max(int(l.split()[0],16) for l in out.splitlines()
-              if len(l.split())>=3 and l.split()[2]=="__bss_end")
-assert bss_end <= 0x06380000, f"__bss_end=0x{bss_end:08x}"
-print(f"  __bss_end=0x{bss_end:08x} OK")
-PY
-
-echo "[4/5] no hardcoded module symbols in tests"
-if grep -nE "0x86(37|38|39|3[AB])[0-9A-Fa-f]{4}" tools/luminol_*_test.py; then
-  echo "  FAIL: hardcoded module symbol address in test"; exit 1
-fi
-
-echo "[5/5] LUMINOL.BIN size / load addr"
-python3 tools/mk_luminol.py --inspect output/luminol/LUMINOL.BIN
+make doctor        # = python3 tools/luminol_test_doctor.py
 ```
+
+`make doctor` 是静态预检，不启动 QEMU；它检查：构建产物、LMNL 容器/CRC、`__bss_end < 0x06380000`、64 B `g_cfg`、scratch 注册表、hook 原指令锚点、`qemu/pvc03v.c` 双份一致、测试 flash 是否指向 `/tmp`、素材 SHA-256、临时文件/git 卫生。任何 FAIL 都必须在跑 QEMU 前修掉；SKIP 只表示该检查因缺少 gitignored 产物而无法评估。
 
 ### 6.7 真机差异必须写进测试注释
 
@@ -1196,12 +1156,12 @@ python3 tools/mk_luminol.py --inspect output/luminol/LUMINOL.BIN
 | # | 命令 | 通过判据 | 时长 |
 |---|---|---|---|
 | R1 | `python3 tools/luminol_phase6_lut_qemu_test.py` | 末行 `PHASE6_LUT_TEST_PASS` | ~7 min |
-| R2 | `python3 tools/luminol_phase5_qemu_test.py` | 无 `AssertionError`；**当前会在 wallpaper 可见性断言处失败**（见 §5.4） | ~8 min |
+| R2 | `python3 tools/luminol_phase5_qemu_test.py` | 无 `AssertionError`；Phase 5 canonical 3/3 PASS（`p5_8d` mean 61.68/61.70/64.19；`p5_9` 壁纸可见；Live View `(22,25,30)`；无系统错误） | ~8 min |
 | R3 | `python3 tools/luminol_menu_qemu_test.py` | Hub 打开且 8 行可导航 | ~3 min |
 | R4 | `python3 tools/s5_qemu_run.py --tag ui_p6 --seconds 45` | `rc=0`、`screendump=true`、无 `.err` | ~1 min |
 | R5 | `PVC03V_OSD_SELFTEST=1 ... --pmem 0x8DC00000:0x2D0000:planeA.bin` + `cmp` 对照 `output/qemu/osd_final_planeA.bin` | 逐字节一致 | ~1 min |
 | R6 | `cmp qemu/pvc03v.c tools_re/qemu-8.2.2/hw/arm/pvc03v.c` | 一致 | 1 s |
-| R7 | `bash tools/precommit_luminol.sh` | 5 项全过 | ~1 min |
+| R7 | `make doctor` | 静态预检全 PASS（BSS/容器/scratch/hooks/flash/assets） | ~2 s |
 
 ### 7.2 新增（本手册强制）
 
@@ -1261,10 +1221,10 @@ python3 tools/mk_luminol.py --inspect output/luminol/LUMINOL.BIN
 | T13 | `if not exists: copy flash` | 第二次跑用脏 eep | §6.4 |
 | T14 | `ctx->drive == 0xFFFF` 判断 QEMU | 实际是 `0xFF` | 判 `0xFF \|\| 0xFFFF`（已修，写进规范） |
 | T15 | `__aeabi_ldivmod` 未定义 | 链接失败 | 64 位除法改 Q16 乘法或夹到 32 位（`mul_div_u32` 模式） |
-| T16 | `B.W` 编码器基值不一致（`0x9000` vs `0xD000`） | patch 到错误目标 | §6.5，统一实现 |
+| T16 | `B.W` / `BL` 指令类型混淆（`0x9000` vs `0xD000`） | patch 到错误目标 | §6.5，按站点原指令类型选择编码器 |
 | T17 | 哨兵 `alpha=0xFE` 残留 | 后续帧被永久跳过 | §5.6 |
 | T18 | 写 FB 后只 `dsb` 不 clean D-cache | 真机不显示，QEMU 正常 | §5.5 |
-| T19 | 在 Hub 里先 `set_suspended(0)` 再 `repaint()` | 官方页被糊 wallpaper | §4.4 |
+| T19 | 【历史·eglSwap】在 Hub 里先 `set_suspended(0)` 再 `repaint()` | eglSwap blend 时代会把 wallpaper 糊到官方页 | §4.4；page/present hook 下顺序不同 |
 | T20 | `menu_bg_active` 参数被硬编码传 `0`/`1` | 预留判断与实际状态不符 | 改注册表驱动（§3.4） |
 | T21 | `notes/QEMU_PHASE5_READONLY.md` 是未跟踪旧报告 | 误提交 | 永不 `git add` 该文件 |
 | T22 | `tools/_p5_nomem_tmp.py`、`_p5_nowall_tmp.py` 是临时隔离脚本 | 误提交 | 见 §11 清理项 |
@@ -1275,14 +1235,14 @@ python3 tools/mk_luminol.py --inspect output/luminol/LUMINOL.BIN
 
 ```
 [ ] 1  内存归属：新缓冲属于哪个 owner？写进 §1 地图了吗？
-[ ] 2  __bss_end：`bash tools/precommit_luminol.sh` 第 3 步通过（<= 0x06380000）
-[ ] 3  固定 scratch：每一段都进 §3.1 注册表，且 lmn_scratch_registry_ok()==0
+[ ] 2  __bss_end：`make doctor` 的 bss/redline 检查通过（<= 0x06380000）
+[ ] 3  固定 scratch：每一段都进 `ui_gfx.c` 注册表，且 `make doctor` 的 scratch 检查无重叠
 [ ] 4  不在 0x8F000000..0x8F800000 内存放元数据（只放数据，且必须是分配器给的）
 [ ] 5  hook 生命周期：install / suspend / restore 三态齐备；restore 后字节 == prog==ram
 [ ] 6  失败路径：任一环节失败都能回到原厂行为，且 diag->status 有专属错误码
 [ ] 7  幂等：连做两次 Save & Exit 结果一致（除 save_count）
 [ ] 8  测试：符号来自 ELF；导航按标签；失败自动落盘；flash 私有且断言
-[ ] 9  QEMU：§7.1 R1–R7 + §7.2 R8–R12 全绿
+[ ] 9  QEMU：`make doctor` + §7.1 R1–R7 全绿；R8/R9/R11/R12 尚未实现，见审计
 [ ] 10 真机：§7.5 清单中与本功能相关的条目已复测（或明确标注"未复测"）
 [ ] 11 文档：notes/INDEX.md 登记；本手册 §1/§8 若新增区域/陷阱则同步更新
 [ ] 12 边界：未改 official_firmware/、output/decrypted/；未碰 0x062BA1FE；本地 commit，未 push
@@ -1298,8 +1258,8 @@ python3 tools/mk_luminol.py --inspect output/luminol/LUMINOL.BIN
 
 | Q | 结论 | 证据 | 标签 |
 |---|---|---|---|
-| **Q1** | `0x06380000` 之后**不是**独立 overlay，而是 `0x06370000..0x063B0000` 这 240 KiB 连续区的一部分：镜像里 `0xFF`，运行时被官方清成 `0x00` 并被官方复用。**没有任何官方 loader 往这里搬代码**；全量反汇编解析 124,522 条 `ldr` 字面量后，指向 `0x06350000..0x063B0000` 的只有 3 条、值均为**区首 `0x06360000`**（作为搬运目标，非逐字段读写）。**零点已定位到官方代码 `0x068321FE`（`dst=0x06360000`, `ap=0x40EA0000`, `len=0x50000`）**；"谁在日常路径复用"仍待实验 B。 | §1.1、§1.2；`program.bin` 切片全 `FF`；`s5_program_ram.bin` 该段全 `00`；`/tmp/prog.dis` 解引用扫描；`stub:28` `ADDR_BODY_VER=0x063B0000` | 已实测（字节事实 + 搬运长度吻合）+ 代码推导（3 条引用）+ 待验证（日常复用） |
-| **Q2** | 真实可用边界：**硬边界 `0x063B0000`**（`body_ver` 在此）；**实证安全边界 `0x06380000`**；当前模块 `__bss_end=0x0637F7BF`，只剩 **2,113 B**。`LENGTH=0x3C000` **本身不是错的**（它正好到 `0x063B0000`），错在**没有 `ASSERT`**，让 `.bss` 可以无声吃掉后 192 KiB。 | §1.1、§2.1；`luminol_mod.ld:8`；`nm` 输出 | 已实测 |
+| **Q1** | `0x06380000` 之后**不是**独立 overlay，而是 `0x06370000..0x063B0000` 这 252 KiB 连续区的一部分：镜像里 `0xFF`，运行时被官方清成 `0x00` 并被官方复用。**没有任何官方 loader 往这里搬代码**；全量反汇编解析 124,522 条 `ldr` 字面量后，指向 `0x06350000..0x063B0000` 的只有 3 条、值均为**区首 `0x06360000`**（作为搬运目标，非逐字段读写）。**零点已定位到官方代码 `0x068321FE`（`dst=0x06360000`, `ap=0x40EA0000`, `len=0x50000`）**；"谁在日常路径复用"仍待实验 B。 | §1.1、§1.2；`program.bin` 切片全 `FF`；`s5_program_ram.bin` 该段全 `00`；`/tmp/prog.dis` 解引用扫描；`stub:28` `ADDR_BODY_VER=0x063B0000` | 已实测（字节事实 + 搬运长度吻合）+ 代码推导（3 条引用）+ 待验证（日常复用） |
+| **Q2** | 真实可用边界：**硬边界 `0x063B0000`**（`body_ver` 在此）；**实证安全边界 `0x06380000`**；final 模块 `__bss_end=0x0637E1F3`，只剩 **7,693 B**（Phase 5 诊断期旧值 `0x0637F7BF`/2,113 B 已废弃）。`LENGTH=0x3C000` **本身不是错的**（它正好到 `0x063B0000`），错在**没有 `ASSERT`**，让 `.bss` 可以无声吃掉后 192 KiB。 | §1.1、§2.1；`luminol_mod.ld:8`；`nm` 输出 | 已实测 |
 | **Q3** | 判断"这块 RAM 可写"的**唯一不靠猜**的方法：① 官方内存映射表 `0x06FF11B0`（16 word，首两行 `0x40000000/0x80000000` 定 Bank0 别名）；② MMU 表 `output/mmu_l1_table.bin`（该段 `XN=0,AP=3` 只管权限，**不表示归属**）；③ boot 后 **canary 写-读-再读**（写哨兵 → 走完整 UI → 复查是否被改写）；④ 真机 RAM dump 对比（`0xFF` vs `0x00` 区分"从未写"与"被清零"）。**没有 linker map / 官方 BSS 符号可用**（`program.bin` 已无符号）。 | §1.2；`pvc03v.c:4820-4832`；`notes/SD_MODLOADER_PLAN.md:40-42` | 代码推导 + 已实测（dump 对比） |
 | **Q4** | 因为模块 `.bss` 的清零发生在**挂载 hook 内**（boot 早期，`luminol_stub.c:244-247`），而 `0x06380000+` 的官方使用者出现在**之后**（UI/音频/eep commit）。所以越界不会立刻崩：先是"官方数据被写坏"，要等到真正被消费（Save & Exit 的 `0x068324CB` commit 路径）才暴露。任务上下文：Luminol 跑在 FS/挂载任务里，官方错误对话框由 UI 任务弹出，故表现为"菜单仍能画、但退出后报错"。 | §1.2、§4.2；`luminol_stub.c:160-172, 244-247`；`mod_luminol_menu.c:99-102` | 代码推导 + 推测（具体消费点待 §1.2 实验 B） |
 | **Q5** | **四道门禁全上**：linker `ASSERT`（构建期）+ `mk_luminol.py` 打包期 + `luminol_addr_allowed()` 加载期拒绝 + `lmn_self_check()` 运行期。单独任一道都不够：`ASSERT` 挡不住手工 `--load-addr`；打包检查挡不住已发布旧 bin；运行期检查只能"优雅失败"不能"预防"。具体代码见 §2.1。 | §2.1 | 代码推导 |
@@ -1309,32 +1269,32 @@ python3 tools/mk_luminol.py --inspect output/luminol/LUMINOL.BIN
 
 | Q | 结论 | 证据 | 标签 |
 |---|---|---|---|
-| **Q7** | first-fit 判"空闲"的判据是 `range_conflicts()`：只查 ① 8 MiB 边界 ② `feat_mem_is_reserved()`（**仅** stack/diag/wallpaper 三段硬编码）③ 其它 slot 的 live 表项 ④ 扫到的 `LMXTSLOT` 头。**它完全不知道 LUT 的 `0x8F0C0000/0x8F0D0000` 与 MemDiag 的 `0x8F0E0000`**，因为这三处从未登记。于是 `for (a = 0x8F000000; ...; a += 1024)` 从池头开始，Slot #1 直接拿到 `0x8F000010..0x8F1F0810`，把三者全包住。 | `feat_sfx.c:145-176, 178-199`；`feat_mem_diag.c:24-33`；Phase 5 日志 `pa=0x8f000010 size=126976` | 已实测（地址）+ 代码推导（判据） |
+| **Q7** | 【历史·Phase 5】first-fit 判"空闲"的判据是 `range_conflicts()`：只查 ① 8 MiB 边界 ② `feat_mem_is_reserved()`（**仅** stack/diag/wallpaper 三段硬编码）③ 其它 slot 的 live 表项 ④ 扫到的 `LMXTSLOT` 头。**它完全不知道 LUT 的 `0x8F0C0000/0x8F0D0000` 与 MemDiag 的 `0x8F0E0000`**，因为这三处从未登记。于是 `for (a = 0x8F000000; ...; a += 1024)` 从池头开始，Slot #1 直接拿到 `0x8F000010..0x8F1F0810`，把三者全包住。 | `feat_sfx.c:145-176, 178-199`；`feat_mem_diag.c:24-33`；Phase 5 日志 `pa=0x8f000010 size=126976` | 已实测（地址）+ 代码推导（判据） |
 | **Q8** | 设计见 **§3.1–§3.6**：`lmn_region_t` 表 + `lmn_region_overlaps()` + `lmn_scratch_registry_ok()`；`range_conflicts()` 首条前置注册表判据；`feat_mem_is_reserved()` 退化为一行；`LMXTSLOT` 头与 2048 B 静音尾由原有判据（②③）保留不变；QEMU 断言见 §3.8（含"扫描后 PCM 逐字节不变"）。 | §3 | 代码推导 |
-| **Q9** | 新布局见 **§1.3**。核心改动：把 `lut-work`（16 KiB）、`lut-snapshot`（12 KiB）、`memdiag-kind`（2 KiB）从 `0x8F0C0000..0x8F0E2000` **迁到 `0x8F3F0000..0x8F3F7800`**（紧贴 Wallpaper 下沿，128 KiB 段尾），从而**不在 SFX 池头部挖洞**。8 MiB 池本身合理（4 MiB 已够用，余量大），问题从来不是容量而是**归属登记**。 | §1.3；§3.1 | 代码推导 |
-| **Q10** | 完整链路：① Slot #1 拿到 `region=0x8F000010`（`feat_sfx.c:195`），写 16 B `LMXTSLOT` 头 → `hdr[3]=63488` samples（`:309-313`）；② PCM 从 `region+16` 起 126,976 B（`:316-330`）→ 结束 `0x8F1F0010`；③ 再补 2,048 B 零尾（`:333-336`）→ `0x8F1F0810`；④ 回填官方 sound table `tbl[1].addr/size`（`:341-345`，`SOUND_TABLE_VA=0x06E35100`，entry 32 B）；⑤ MemDiag 扫全池时把 `g_blk_kind[b]` 写到 `0x8F0E0000+`（`feat_mem_diag.c:82-85`），**落在 ② 的 PCM 中间**，覆盖 `0x8F0E0000..0x8F0E2000`；⑥ 之后官方音频路径或 eep commit 读该 PCM/相关结构 → 校验失败 → 弹"请关闭相机，然后重新打开"。**直接证据**：不进 MemDiag、只把 `0x8F0E0000` 写 8 KiB 零（`p5_poke_hi`）→ 错误复现；写回**相同**字节（`p5_poke_same`）→ 干净。 | §4.1 表 #4/#5；`feat_sfx.c` 行号如上；`feat_mem_diag.c:21-22, 82-85` | 已实测（充分性）+ 代码推导（链路） |
+| **Q9** | 【历史·早期计划】曾计划把 `lut-work`（16 KiB）、`lut-snapshot`（12 KiB）、`memdiag-kind`（2 KiB）从 `0x8F0C0000..0x8F0E2000` **迁到 `0x8F3F0000..0x8F3F7800`**。**final 1d6a67e 未采用**：保留 `0x8F0C0000/0x8F0D0000` 并在 `ui_gfx.c:62-68` 注册，MemDiag 2 KiB map 在栈上，SFX first-fit 从 `0x8F200000` 起。问题从来不是容量，而是**归属登记与分配器避让**。 | §1.3；§3.1 | 代码推导（历史方案） + 已实测（final） |
+| **Q10** | 【历史·Phase 5】完整链路：① Slot #1 拿到 `region=0x8F000010`（`feat_sfx.c:195`），写 16 B `LMXTSLOT` 头 → `hdr[3]=63488` samples（`:309-313`）；② PCM 从 `region+16` 起 126,976 B（`:316-330`）→ 结束 `0x8F1F0010`；③ 再补 2,048 B 零尾（`:333-336`）→ `0x8F1F0810`；④ 回填官方 sound table `tbl[1].addr/size`（`:341-345`，`SOUND_TABLE_VA=0x06E35100`，entry 32 B）；⑤ MemDiag 扫全池时把 `g_blk_kind[b]` 写到 `0x8F0E0000+`（`feat_mem_diag.c:82-85`），**落在 ② 的 PCM 中间**，覆盖 `0x8F0E0000..0x8F0E2000`；⑥ 之后官方音频路径或 eep commit 读该 PCM/相关结构 → 校验失败 → 弹"请关闭相机，然后重新打开"。**直接证据**：不进 MemDiag、只把 `0x8F0E0000` 写 8 KiB 零（`p5_poke_hi`）→ 错误复现；写回**相同**字节（`p5_poke_same`）→ 干净。 | §4.1 表 #4/#5；`feat_sfx.c` 行号如上；`feat_mem_diag.c:21-22, 82-85` | 已实测（充分性）+ 代码推导（链路） |
 | **Q11** | 自动化断言三步，全部无需看图：① §3.8 注册表两两不重叠；② Slot #1 区间不撞任何注册段；③ **MemDiag 扫描前后 `read_bytes(svc, pcm_pa, 4096)` 必须逐字节相同**。再加一条全局的：扫描前后对整个 `0x8F000000..0x8F800000` 做 CRC32 对比，**只允许** `0x8F3000xx`（diag/telem）与 MemDiag 自己的结果缓冲变化。 | §3.8 | 代码推导（可直接落地） |
 
 ### 三、Save & Exit 系统错误
 
 | Q | 结论 | 证据 | 标签 |
 |---|---|---|---|
-| **Q12** | Phase 6-only 干净、Phase 5 全序列报错，差别**不在 hook 数量**（Phase 6 也 patch `0x068243C0`、也走 Save & Exit、也 commit eep，日志显示 `eep ... sent=0xdf19` 且干净），而在 **Phase 5 多了一次"写 8 MiB 池"的动作**（MemDiag 的 `g_blk_kind`）。scratch 状态差异：Phase 6 只写 `0x8F300100`（diag 尾）与 QEMU-only `0x8F5xxxxx`；Phase 5 写 `0x8F0E0000`（池内）。 | §4.1 表 #7 vs #1；`/tmp/p6_lut_verify/18_after_save.png` mean 25.80；Phase 6 日志 `PHASE6_LUT_TEST_PASS` | 已实测 |
-| **Q13** | "不进 MemDiag 就干净"只证明 **MemDiag 的参与是必要的**，**不能**单独证明 `g_blk_kind` 是原因（MemDiag 还做全池读、UI 渲染、SD 导出）。**但把 MemDiag 替换成"在 `0x8F0E0000` 写 8 KiB 零"仍报错、替换成"写回相同字节"则干净**，这两条一起把因果**收敛到"改写该地址内容"**，即 `g_blk_kind` 写入。→ 必要性来自 #1/#3，充分性来自 #4/#5。 | §4.1 表 #3/#4/#5 | 已实测 |
+| **Q12** | 【历史·Phase 5】Phase 6-only 干净、Phase 5 全序列报错，差别**不在 hook 数量**（Phase 6 也 patch `0x068243C0`、也走 Save & Exit、也 commit eep，日志显示 `eep ... sent=0xdf19` 且干净），而在 **Phase 5 多了一次"写 8 MiB 池"的动作**（MemDiag 的 `g_blk_kind`）。scratch 状态差异：Phase 6 只写 `0x8F300100`（diag 尾）与 QEMU-only `0x8F5xxxxx`；Phase 5 写 `0x8F0E0000`（池内）。 | §4.1 表 #7 vs #1；`/tmp/p6_lut_verify/18_after_save.png` mean 25.80；Phase 6 日志 `PHASE6_LUT_TEST_PASS` | 已实测 |
+| **Q13** | 【历史·Phase 5】"不进 MemDiag 就干净"只证明 **MemDiag 的参与是必要的**，**不能**单独证明 `g_blk_kind` 是原因（MemDiag 还做全池读、UI 渲染、SD 导出）。**但把 MemDiag 替换成"在 `0x8F0E0000` 写 8 KiB 零"仍报错、替换成"写回相同字节"则干净**，这两条一起把因果**收敛到"改写该地址内容"**，即 `g_blk_kind` 写入。→ 必要性来自 #1/#3，充分性来自 #4/#5。 | §4.1 表 #3/#4/#5 | 已实测 |
 | **Q14** | 官方**主动弹出的错误对话框**（软件路径），不是看门狗、不是崩溃、不是任务挂死。文案在 `osdover.bin`（`0x87685A`，UTF-16LE），与同表内 `请关闭闪光灯`/`模式旋钮不在正确位置`/`请更换电池` 等并列；英文 `System Error` 在 `0x569A60` 附近。对话框完整渲染（字体、边框、电池图标）说明 UI 与 DMP 都活着。**具体抛出点/错误码未定位**（`待验证`：断在 `0x068324CB` 返回处读返回值与错误状态）。 | §4.2；`/tmp/p5_verify/p5_8d_after_save.png`；`osdover.bin` dump | 已实测（对话框性质+文案来源）+ 待验证（抛出点） |
-| **Q15** | 状态机见 **§4.3**（S0→S1 QUIESCE→S2 PERSIST→S3 REPAINT→S4 RELEASE，失败→S9 ROLLBACK）。关键顺序：**suspend hook → 还原被改的官方表/缓冲 → 写 cfg+CRC → (可选) eep commit → 复查哨兵 → repaint → sleep 2 tick → un-suspend → release keys**。**不要**等 DMP/EGL 完成（它们异步，等不到）；用"1 帧语义"（`ui_sleep_ticks(2)`）代替。三个 eglSwap patch **不必**在退出时恢复（保留也无害，只要 `g_bg_suspended` 控制）；但若用户**关闭了 wallpaper 功能**，则**必须**恢复（§5.7），否则 hook 永久驻留。 | §4.3、§4.4 | 代码推导 |
-| **Q16** | `FN_UI_REPAINT=0x0683291D` **安全但异步**：它只投递重绘，真正的 `eglSwapBuffers` 在 UI 任务下一次迭代。因此必须"repaint → sleep 2 tick → un-suspend"，否则会出现"官方页被糊 wallpaper"。当前代码顺序**反了**（`mod_luminol_menu.c:343` 先 un-suspend、`:346` 才 repaint），需按 §4.4 修正。 | §4.4；`mod_luminol_menu.c:342-346`；`ui_gfx.h:11` | 代码推导 + 已实测（`repaint` 后截图才更新） |
-| **Q17** | 幂等+可测方案见 **§4.5**：连做两次 Save & Exit，断言 ① 两次截图 mean>20 ② eep 64 B 除 `save_count/crc32` 外逐字节一致 ③ `crc32 == zlib.crc32(buf[16:64])` ④ 哨兵 `19 DF` ⑤ 三个 hook 站点字节等于 prog==ram ⑥ 第二次进入 Hub 时 `sel==0, dirty==0`。期望像素：干净时 `(480,300)≈(220,220,220)`、整图 mean≈26.7；错误时 mean≈5.0。 | §4.5；§4.1 判据 | 已实测（判据阈值）+ 代码推导（步骤） |
+| **Q15** | 状态机见 **§4.3**（S0→S1 QUIESCE→S2 PERSIST→S3 RE-ARM/RELEASE→S4 RETURN，失败→S9 ROLLBACK）。关键顺序：**suspend hook → 还原被改的官方表/缓冲 → 写 cfg+CRC → (可选) eep commit → 复查哨兵 → set_suspended(0) → ui_wait_release → ui_sleep_ticks(30) → return**。这是 page/present hook 架构的顺序；**eglSwap 时代**才是 `repaint → 1 帧 → un-suspend`。三个 eglSwap patch 不必在退出时恢复（保留也无害，只要 `g_bg_suspended` 控制）；但若用户**关闭了 wallpaper 功能**，则**必须**恢复（§5.7）。 | §4.3、§4.4 | 代码推导 |
+| **Q16** | `FN_UI_REPAINT=0x0683291D` **安全但异步**：它只投递重绘，真正的 `eglSwapBuffers` 在 UI 任务下一次迭代。当前 page/present hook 架构下 Save & Exit 用 `set_suspended(0)` → `ui_wait_release` → `ui_sleep_ticks(30)` → `return`，不依赖 repaint；**只有**未来把 blend 移回 eglSwap 时，才需要“repaint → 1 帧 → un-suspend”。 | §4.3/4.4；`mod_luminol_menu.c:379-385`；`feat_menu_bg.c:920-924, 991-1091` | 代码推导 + 已实测（page/present hook） |
+| **Q17** | 幂等+可测方案见 **§4.5**：连做两次 Save & Exit，断言 ① 两次截图 mean>20 ② eep 64 B 除 `save_count/crc32` 外逐字节一致 ③ `crc32 == zlib.crc32(buf[16:64])` ④ 哨兵 `19 DF` ⑤ 三个 hook 站点字节等于 prog==ram ⑥ 第二次进入 Hub 时 `sel==0, dirty==0`。期望像素：带壁纸 clean `(480,300)≈(220,220,220)`、mean≈61.7–64.2；无壁纸菜单≈26.7；错误 mean≈5.0。 | §4.5；§4.1 判据 | 已实测（判据阈值）+ 代码推导（步骤） |
 
 ### 四、Wallpaper 与 A/B framebuffer
 
 | Q | 结论 | 证据 | 标签 |
 |---|---|---|---|
-| **Q18** | `0x0729036A` 是"UI 页面更新时的 swap 包装"（非逐帧）；`0x0728A3AC` 是它的调用者（页面级）。之所以最终 patch **三个** `BL eglSwapBuffers`：想把 live view / playback / 其它 present 路径也纳入（"宁可多拦"）。**但实测两点从未命中**（`0x07299282`、`0x072994D4`），所以真实覆盖率 = 1 点。三点各自的"意图"：`0x07290378`=UI 页面更新（**唯一有效**）；`0x07299282`=推测另一条 present 分支；`0x072994D4`=推测第三条 surface 路径。 | §5.1；`notes/QEMU_PHASE5_READONLY.md:13,117`；boot 日志三行 patched bytes | 已实测（命中率）+ 推测（意图） |
+| **Q18** | 【历史·Phase 5 eglSwap】`0x0729036A` 是"UI 页面更新时的 swap 包装"（非逐帧）；`0x0728A3AC` 是它的调用者（页面级）。之所以最终 patch **三个** `BL eglSwapBuffers`：想把 live view / playback / 其它 present 路径也纳入（"宁可多拦"）。**但实测两点从未命中**（`0x07299282`、`0x072994D4`），所以真实覆盖率 = 1 点。三点各自的"意图"：`0x07290378`=UI 页面更新（**唯一有效**）；`0x07299282`=推测另一条 present 分支；`0x072994D4`=推测第三条 surface 路径。 | §5.1；`notes/QEMU_PHASE5_READONLY.md:13,117`；boot 日志三行 patched bytes | 已实测（命中率）+ 推测（意图） |
 | **Q19** | A=`0x0DA0A800`（CPU 别名 `0x8DA0A800`）、B=`0x0DD0A800`（`0x8DD0A800`），各 1024×768×4=`0x300000`，`row 640..767` 未初始化。`surf+0x10` 固定 = B、`surf+0x14` 固定 = A（**不是** front/back 标志）；`surf+0x0E`（u16）是轮转索引，`f0/f1`=0、`f2`=1。**front = 屏幕实际扫描的那块，由 screendump 比对确定，不由任何字段直接给出。** | §5.2；`/tmp/fbprobe/f{0,1,2}_{A,B,surf}.bin` | 已实测 |
-| **Q20** | blend 对**两块都**执行（`feat_menu_bg.c:764-765`），`g_swap_hits=1` 证明至少进入一次；但 `f0` 时 FB A 是显示源且被 DMP 在同一次 swap 内重绘覆盖 → 可见结果被抹掉。`(820,24)` 与 `(60,355)` 仍黑 = "blend 结果不可见"，而非"blend 没跑"。另一并发因素：判据是"任一点命中即通过"，可能只对一部分区域生效；且缺 `cache_flush`（真机更严重）。 | §5.4；`/tmp/fbprobe/f0_A.bin` 有内容 vs `f0_B.bin` 全 0；屏幕匹配 A 5/6 | 已实测（哪块被显示）+ 推测（DMP 覆盖的具体时机） |
+| **Q20** | 【历史·Phase 5 eglSwap】blend 对**两块都**执行（`feat_menu_bg.c:764-765`），`g_swap_hits=1` 证明至少进入一次；但 `f0` 时 FB A 是显示源且被 DMP 在同一次 swap 内重绘覆盖 → 可见结果被抹掉。`(820,24)` 与 `(60,355)` 仍黑 = "blend 结果不可见"，而非"blend 没跑"。另一并发因素：判据是"任一点命中即通过"，可能只对一部分区域生效；且缺 `cache_flush`（真机更严重）。 | §5.4；`/tmp/fbprobe/f0_A.bin` 有内容 vs `f0_B.bin` 全 0；屏幕匹配 A 5/6 | 已实测（哪块被显示）+ 推测（DMP 覆盖的具体时机） |
 | **Q21** | 不猜的三条：① **screendump 与 A/B 多点比对**（实测判别力 5/6 vs 1/6，足够）；② 内容判据（不透明深底 + LUMIX 蓝线，已在 `is_official_main_menu_frame()`）；③ 不推荐用 `surf+0x0E`/`+0x10`/`+0x14`。工程做法：**两块都 blend**，从根上消除选择问题。 | §5.3 | 已实测 |
-| **Q22** | 只 patch `0x0728A3AC` 优点：语义最清晰（页面级，不会命中 live view），缺点：覆盖不到其它 present 路径。patch 三点优点：覆盖全；缺点：live view/playback 也会进 hook，完全依赖判据正确，且 `B.W` 覆盖 `BL` 需自己调原函数。**对 live view / playback**：三点方案下若有误判会污染取景/回放（已实测：`p5_lv0` 在干净跑里正常，说明当前判据没误判，但这是 QEMU 合成画面）。**对时区向导**：`notes/QEMU_PHASE5_READONLY.md` 指出 page 对象 `+0x74/+0x7C = 0xFF010101` 在"菜单"与"深色对话框"都可能出现，**不唯一** → 必须实测 W6。 | §5.1、§5.8 | 已实测（hit）+ 代码推导（影响面）+ 待验证（W6） |
+| **Q22** | 【历史·Phase 5 eglSwap】只 patch `0x0728A3AC` 优点：语义最清晰（页面级，不会命中 live view），缺点：覆盖不到其它 present 路径。patch 三点优点：覆盖全；缺点：live view/playback 也会进 hook，完全依赖判据正确，且 `B.W` 覆盖 `BL` 需自己调原函数。**对 live view / playback**：三点方案下若有误判会污染取景/回放（已实测：`p5_lv0` 在干净跑里正常，说明当前判据没误判，但这是 QEMU 合成画面）。**对时区向导**：`notes/QEMU_PHASE5_READONLY.md` 指出 page 对象 `+0x74/+0x7C = 0xFF010101` 在"菜单"与"深色对话框"都可能出现，**不唯一** → 必须实测 W6。 | §5.1、§5.8 | 已实测（hit）+ 代码推导（影响面）+ 待验证（W6） |
 | **Q23** | 防重复 blend：哨兵按 buffer 分开（已对），但必须 ① 命中哨兵时**复核其余采样点**判断是否"新帧 + 残留哨兵"→ 是则清哨兵重 blend；② 退出 Hub 时主动把两块哨兵清回 `0xFF`。验证：连续 5 帧 + 退出再进入，`g_swap_hits` 单调递增，且每帧 `(820,24)` 非纯黑。 | §5.6、§5.8 W1–W3 | 代码推导 |
 | **Q24** | 最小实验（已实现，可直接跑）：`scratch/fb_probe.py` — boot 30 s → `ret`×3 开菜单 → dump FB A/B + `g_bg_*` + `surf` + `page` + screendump → `down` → 再 dump → `up` → 再 dump。结论已得：**A 是首帧显示源，B 为空；`+0x0E` 0→1 表示轮转而非显示**。产物 `/tmp/fbprobe/`。 | §5.2 表 | 已实测 |
 
@@ -1342,11 +1302,11 @@ python3 tools/mk_luminol.py --inspect output/luminol/LUMINOL.BIN
 
 | Q | 结论 | 证据 | 标签 |
 |---|---|---|---|
-| **Q25** | 统一封装 `tools/luminol_syms.py`（`syms()` / `va_pa()` / `rd_u32()` / `assert_bss_gate()`），从 `output/luminol/mod_luminol_menu.elf` 用 `arm-none-eabi-nm -n` 解析；并加 grep 门禁禁止 `0x8637xxxx` 类字面量（§6.1）。Phase 6 测试已有雏形（`:155-163`），Phase 5 完全没有。 | §6.1；`luminol_phase5_qemu_test.py:389-390` vs `_p5_nowall_tmp.py` 的 `0x8637F414` | 已实测 |
+| **Q25** | 统一封装 `tools/luminol_syms.py`（`syms()` / `va_pa()` / `rd_u32()` / `assert_bss_gate()`），从 `output/luminol/mod_luminol_menu.elf` 用 `arm-none-eabi-nm -n` 解析；并加 grep 门禁禁止 `0x8637xxxx` 类字面量（§6.1）。**Phase 5 已改用 `nm_symbols()`（`luminol_phase5_qemu_test.py:222-230`，读取 `:497-499`）**；grep 门禁仍未落地（见审计 F09）。 | §6.1；`luminol_phase5_qemu_test.py:222-230, 497-499` | 已实测 |
 | **Q26** | 让 Hub 把 `sel` 暴露到 `diag->reserved[6]`，测试按"读当前行"导航（§6.2）；备选用截图高亮色 `(40,55,79)` + 行高 55 px 反推。**禁止** `for _ in range(N): down`。 | §6.2；`mod_luminol_menu.c:140, 172` | 代码推导 |
 | **Q27** | 统一 `dump_forensics()`（§6.3）：屏幕 PNG、`g_swap_hits`、`g_bg_*`×5、`g_lut_*`×2、eep 64 B、哨兵、三 hook 站点字节、FB A/B 四点像素、QEMU stderr、UART、`__bss_end`。 | §6.3 | 代码推导 |
-| **Q28** | **全部**测试必须私有副本，且**无条件** copy + `assert path.startswith("/tmp/")`（修掉现在的 `if not exists`，§6.4）。会写 eep 的：phase5、phase6、menu 三个脚本的 Save & Exit 路径。`s5_qemu_run.py:26` 默认指向共享镜像 → 必须显式覆盖。 | §6.4；`luminol_phase5_qemu_test.py:155-158` | 已实测 |
-| **Q29** | `cmp qemu/pvc03v.c tools_re/qemu-8.2.2/hw/arm/pvc03v.c`（当前 IDENTICAL），写进 `tools/precommit_luminol.sh` 第 1 步（§6.6），作为提交前门禁。 | §6.6 | 已实测 |
+| **Q28** | **全部**测试必须私有副本，且**无条件** copy + `assert path.startswith("/tmp/")`（修掉现在的 `if not exists`，§6.4）。会写 eep 的：phase5、phase6、menu 三个脚本的 Save & Exit 路径。`s5_qemu_run.py:26` 默认指向共享镜像 → 必须显式覆盖。 | §6.4；`luminol_phase5_qemu_test.py:246-249` | 已实测 |
+| **Q29** | `cmp qemu/pvc03v.c tools_re/qemu-8.2.2/hw/arm/pvc03v.c`（当前 IDENTICAL），由 `make doctor` 的 qemu 检查覆盖（§6.6），作为提交前门禁。 | §6.6 | 已实测 |
 
 ### 六、QEMU 与真机差异
 
@@ -1413,8 +1373,8 @@ tools/_p5_nowall_tmp.py       # 本会话用于证明"关 wallpaper 仍报错"
 门禁      linker ASSERT -> mk_luminol 检查 -> 加载期拒绝 -> 运行期 self_check
 登记      lmn_region_t 表；range_conflicts() 首条；MemDiag 由表驱动
 测试      符号来自 ELF；导航按 sel；失败落盘；flash 私有 + 断言 > /tmp
-Save&Exit suspend -> 还原 -> cfg+CRC -> commit -> 哨兵复查 -> repaint -> sleep -> un-suspend -> release
-判据      干净 mean≈26.7 / (480,300)≈(220,220,220)；错误 mean≈5.0
+Save&Exit suspend -> 还原 -> cfg+CRC -> commit -> 哨兵复查 -> set_suspended(0) -> wait release -> sleep 30 -> return（仅 page/present hook）
+判据      带壁纸 clean mean≈61.7–64.2 / (480,300)≈(220,220,220)；无壁纸官方菜单≈26.7；错误 mean≈5.0
 
 铁律      ①BSS ②登记 ③别名 ④池 ⑤符号 ⑥可回滚
 ```
@@ -1427,7 +1387,7 @@ Save&Exit suspend -> 还原 -> cfg+CRC -> commit -> 哨兵复查 -> repaint -> s
 
 ## 最终交付状态（2026-11-29）
 
-> 本文 §1–§11 中的 BSS/池地址是诊断阶段的历史测量；最终交付构建如下。
+> 本文 §1–§11 中明确标注【历史·Phase 5】的数值是诊断期历史；未标注的 §1/§2/§3 已按 final `1d6a67e` 更新。最终交付构建如下。
 
 - `LUMINOL.BIN` = **34,216 B**；payload 34,152 B + BSS 7,307 B；`__bss_end = 0x0637E1F3`（距 `0x06380000` 7,693 B）；CRC32 `0x03f3209e`；零警告。
 - Phase 6：`PHASE6_LUT_TEST_PASS`。

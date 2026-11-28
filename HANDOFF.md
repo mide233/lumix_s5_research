@@ -1,4 +1,4 @@
-# LUMIX DC-S5 Firmware Research, QEMU `pvc03v` & Custom Firmware — handoff (2026-11-27)
+# LUMIX DC-S5 Firmware Research, QEMU `pvc03v` & Custom Firmware — handoff (2026-11-29)
 
 > Entry point: `README.md` | Full docs map: `notes/INDEX.md` | Safety & recovery: `notes/RECOVERY_AND_SAFETY.md` | Tool catalog: `tools/README.md` | Dev container & tools: `.devcontainer/README.md`
 
@@ -9,9 +9,9 @@
    flashing and guaranteed rollback to stock V2.90, while keeping official firmware
    binaries unmodified.
 
-**Status: BOTH MILESTONES ACHIEVED & VERIFIED ON REAL HARDWARE (2026-11-27).**
+**Status: BOTH MILESTONES ACHIEVED & VERIFIED ON REAL HARDWARE (2026-11-27); repo HEAD Phase 6 QEMU-verified (2026-11-29).**
 
-## Current state (verified 2026-11-27)
+## Current state (repo HEAD 2026-11-29; real-hardware install still Phase 4 @ 2026-11-27)
 
 ### Real-hardware Baseline (current `main`; hardware acceptance at `104d994` — 100% ACCEPTED ON REAL S5, 2026-11-27)
 - **Official-Menu Custom Firmware Flashing Unlocked (Plan B)**:
@@ -24,7 +24,7 @@
   - Verified all 3 crypto cases in QEMU (`strict=1, skip_sw=0`), installed Plan B via staged Service-USB
     payloads (`payloads/s5_upd_{dryrun,flash}.c`, `tools/s5_stage_ctrl.py`, high-DDR window `0x28000000`),
     and verified official-menu zero-USB flashing (`S5___V28.bin` → `S5___V20_luminol.bin`).
-  - Current real S5 state: permanently running **Luminol `Ver.2.0` (`0x0200`) + Plan B + menu marker `原神，启动!` + 1,382 B resident SD Modloader (`CRC32=0x3d402b2f`, `once_flag` latch at NAND-reloaded `0x06351FF0` surviving `dram_sleep`/full power-off)** + **Phase 4 Control Center (`mod_luminol_menu.c`, 3,640 B `LUMINOL.BIN`)**,
+  - Current real S5 state: permanently running **Luminol `Ver.2.0` (`0x0200`) + Plan B + menu marker `原神，启动!` + 1,382 B resident SD Modloader (`CRC32=0x3d402b2f`, `once_flag` latch at NAND-reloaded `0x06351FF0` surviving `dram_sleep`/full power-off)** + **Phase 4 Control Center（真机当前安装版：`mod_luminol_menu.c`，3,640 B `LUMINOL.BIN`；仓库 HEAD 已到 Phase 6 34,216 B，见下文）**,
     focus hook clean (`f0b591b00d460446`), boot chain (`loader1/2/3`, `image3`) and EEPROM (`eep_*`) 100% untouched,
     instant rollback via stock `official_firmware/S5___V29.bin` intact.
 - **Recovery, Unbrick & Official Hidden Boot Matrix (`notes/RECOVERY_AND_SAFETY.md`) — ALL 4 CHANNELS REAL-HARDWARE VERIFIED**:
@@ -38,7 +38,7 @@
   - **🎉 Luminol Resident SD Modloader & Phase 4 Control Center — FULL REAL-HARDWARE ACCEPTANCE (`main`, hardware acceptance at `104d994`, 2026-11-27)**:
     - Separated `luminol/` cleanly into `luminol/firmware/` (stub, dryrun, `.upd` packager), `luminol/include/` (`luminol_api.h`, `luminol_cfg.h`), and `luminol/mod/` (`mod_luminol_menu.c`, `mod_hello.c`, `luminol_font8x8.h`).
     - **Stub (`luminol/firmware/luminol_stub.c`, 1,382 B, `data=0, bss=0` at immutable ROM cave `0x06351000`)**: Hooks normal-mode `vfs_mount` at `0x0646F8DC` / `0x0646FE98`. Moved `once_flag`/`mount_calls` latch to **NAND-reloaded `0x06351FF0`** (fixing the real-hardware discovery that `0x06370000` survives `dram_sleep`/full battery pull while `program.bin` code reloads from NAND). Packed in `output/luminol/S5___V20_luminol.bin` (`CRC32=0x3d402b2f`).
-    - **Phase 4 Control Center (`luminol/mod/mod_luminol_menu.c`, 3,640 B `LUMINOL.BIN`, CRC32 `0x7f225f4c`)**: Hooks `OnlineManual_Enter` (`0x068A35A6`), renders crisp **960×640 `0xRRGGBBAA` top-down** UI directly to DMP double buffers (`0x8DA0A800`/`0x8DD0A800`), supports real S5 D-pad, `MENU/SET`, `Block 1 ch 6` `BACK`, and `0x7F081000` Power Switch immediate exit, applies live `Focus Beep Mute` (`0x06E35100`), and persists `luminol_cfg_t` (`"LMCF"` + IEEE CRC32) into unused official `eep_ow` sector `+0x1A000` (`0x062BA000..0x062BA1FD`, strictly preserving sentinel `0xDF19` at `0x062BA1FE`) via official `s5_eep_ow_commit_save()` (`0x068324CB` A/B NAND ping-pong).
+    - **Phase 4 Control Center（Phase 4 历史值，非仓库 HEAD；`luminol/mod/mod_luminol_menu.c`, 3,640 B `LUMINOL.BIN`, CRC32 `0x7f225f4c`）**: Hooks `OnlineManual_Enter` (`0x068A35A6`), renders crisp **960×640 `0xRRGGBBAA` top-down** UI directly to DMP double buffers (`0x8DA0A800`/`0x8DD0A800`), supports real S5 D-pad, `MENU/SET`, `Block 1 ch 6` `BACK`, and `0x7F081000` Power Switch immediate exit, applies live `Focus Beep Mute` (`0x06E35100`), and persists `luminol_cfg_t` (`"LMCF"` + IEEE CRC32) into unused official `eep_ow` sector `+0x1A000` (`0x062BA000..0x062BA1FD`, strictly preserving sentinel `0xDF19` at `0x062BA1FE`) via official `s5_eep_ow_commit_save()` (`0x068324CB` A/B NAND ping-pong).
     - **Verified end-to-end both in QEMU (`tools/luminol_menu_qemu_test.py` + `tools/luminol_qemu_test.py`) AND on real S5 hardware** (including full power-off / battery-pull cold boot reloading `LUMINOL.BIN` and retaining `eep_ow` settings). Post-merge QEMU smoke test PASS: `status=0x4c4d4f4b`, `mod_rc=0x20261127`, `eep_ow` CRC OK, sentinel `0xDF19`. Hold `Q.MENU` or remove SD card for instant stock behavior.
 
 ### ✅ Completed: Luminol Phase 6 — Real-Time 3D LUT Direct Output (2026-11-29)
@@ -47,8 +47,8 @@
 - Implemented: `.cube`/`.VLT` → 2,920 B `0x0001BEEF` packing; Fast 9×9×33 YUV, Lossless 9³ RGB and B&W NV16 engines; `0x068243C0` Thumb-2 `B.W` hook + trampoline returning to `0x068243C5`; `0x066AE770` playback fix; per-slot snapshot/restore; 8-row Hub LUT sub-page; eep_ow persistence.
 - Verified in QEMU: `tools/luminol_phase6_lut_qemu_test.py` → **`PHASE6_LUT_TEST_PASS`** (byte-exact `.BEEF`, exact Fast/Lossless/BW pixels vs Python oracle, all skip conditions, thumbnail de-dup, playback-fix toggle, UI screenshots, eep CRC/sentinel).
 - Full regression PASS: Phase 5 canonical **3/3** (p5_8d mean 61.68/61.70/64.19, wallpaper visible on p5_8d and p5_9, Live View clean, no system-error dialog); menu test PASS; 45 s UI PASS; `PVC03V_OSD_SELFTEST=1` Plane A byte-identical (`cmp=0`); `qemu/pvc03v.c` byte-identical to `tools_re` (`cmp=0`).
-- Important fixes discovered during verification: BSS/scratch overlap at `0x06380000`; low `.bss` overlap with official runtime data (JPEG decoder state moved to stack); 2.4 MiB cache-clean starvation (chunked D-cache clean with yields); MemDiag live-SFX reads and 2-bit stack map; pre-DMP page-compositor wallpaper hook; QEMU-only media-timeout guard at `0x067B0064`.
-- Non-blocking harness note: the fixed 22 s boot wait can be marginal on a cold first fresh-flash boot; three subsequent fresh-flash runs passed without changing it.
+- Important fixes discovered during verification: BSS/scratch overlap at `0x06380000`; JPEG decoder static state pushed `.bss` over `0x06380000` (decoder state moved to stack); 2.4 MiB cache-clean starvation (chunked D-cache clean with yields); MemDiag live-SFX reads and 2-bit stack map; page-compositor/present wallpaper hook (`orig()` → `vgFinish()` → blend; eglSwap pass-through); QEMU-only media-timeout guard at `0x067B0064`.
+- Non-blocking harness note: the fixed 22 s boot wait can be marginal on a cold first fresh-flash boot; three subsequent fresh-flash runs passed without changing it. Note: `p5_8d` also has a bounded 3 s/150 ms readiness poll; “fresh-flash” still requires manually clearing `/tmp/p5_verify` because the script uses conditional copy.
 
 ### Branch & workspace status (2026-11-27)
 - `main` is the active product line; the official-style native-menu-tab experiment was abandoned.
@@ -76,7 +76,7 @@
 
 - **Luminol Phase 5 — 4 Major Runtime SD Features (2026-11-28 — IMPLEMENTED & QEMU END-TO-END VERIFIED)**:
   - Modularized `luminol/mod/` into 6 C modules (`mod_luminol_menu.c`, `ui_gfx.c`, `feat_menu_bg.c`, `feat_sfx.c`, `feat_spec_unlock.c`, `feat_mem_diag.c`), relocated `luminol_mod.ld` to **`0x06374000`** (240 KiB pure boot-zeroed RAM inside `WIN0`, cleanly above NAND Resource L=4 `0x0633E700..0x06372xxx`; zero Stub re-flash needed), expanded v1 64-byte `luminol_cfg_t` using former `reserved[]` (keeping `sizeof == 64`, `ver == 1`, sentinel `0x062BA1FE == 0xDF19`). Final `output/luminol/LUMINOL.BIN` = **23,116 B** (`CRC32=0xc0e1a907`, 0 warnings).
-  - **Feature #1 — Official Menu Translucent Photo Wallpaper (`feat_menu_bg.c`)**: Built-in freestanding Baseline JPEG + 24/32-bit BMP decoder with Cover-crop into `0x8F400000` (`a:\LUMINOL\MENU_BG.JPG` / `MENU_BG.BMP`), live 150×100 thumbnail preview in UI, 3-site 4-byte Thumb-2 `BL eglSwapBuffers` hook (`0x07290378`, `0x07299282`, `0x072994D4` → `luminol_egl_swap_hook`), BG-Blend (preserves crisp white text, blue icons, yellow bar) + Uniform modes (15/25/35/50% opacity), strict Official Main Menu pixel-signature guard + `alpha=0xFE` corner anti-double-blend sentinel, verified zero bleed onto Live View.
+  - **Feature #1 — Official Menu Translucent Photo Wallpaper (`feat_menu_bg.c`)**: Built-in freestanding Baseline JPEG + 24/32-bit BMP decoder with Cover-crop into `0x8F400000` (`a:\LUMINOL\MENU_BG.JPG` / `MENU_BG.BMP`), live 150×100 thumbnail preview in UI, 3-site 4-byte Thumb-2 `BL eglSwapBuffers` hook (`0x07290378`, `0x07299282`, `0x072994D4` → `luminol_egl_swap_hook`), BG-Blend (preserves crisp white text, blue icons, yellow bar) + Uniform modes (15/25/35/50% opacity), strict Official Main Menu pixel-signature guard + `alpha=0xFE` corner anti-double-blend sentinel, verified zero bleed onto Live View.（Phase 6 已改为 page-compositor/present hook：`orig()` + `vgFinish()` 后 blend；三处 eglSwap 仅 pass-through；见本文 Phase 6 段与 `feat_menu_bg.c:920-924, 991-1091`。）
   - **Feature #2 — 28-Slot Custom Camera Sound Effects (`feat_sfx.c`)**: Fixed sound-table `0x06E35100` stride to real 32 bytes (`+0x14` PCM size), onboard RIFF/WAVE 16-bit mono/stereo downmix + linear resampler to 44.1 kHz mono s16le (max 3s), guarded 1 KiB-aligned `LMXTSLOT` + 2,048 B zero DMA tail allocator in `[0x8F000000, 0x8F800000)`, per-slot `LUMINOL\SFX\00.WAV..27.WAV` + `CUSTOM.WAV` fallback, live preview (`0x0647994D`), and lossless single/all stock restore. Verified in QEMU with `playground/focfx.wav` (`126,976 B` PCM + `LMXTSLOT` + 2 KiB zero tail).
   - **Feature #3 — Camera Photo/Video Spec Unlocker (`feat_spec_unlock.c`)**: 13-anchor 3-region verification (`rom_supported` 11 ROM anchors + `0x08A68C4C` NTSC MOV template + `0x08A6844C` live MOV table) + 19 volatile RAM halfword patches (`0x068261B6: 0x4628→0x2000` via `ctx->patch_u16` 4-core cache flush) unlocking **6K 3:2 Open Gate**, **5.9K 16:9**, and **unlimited recording time** with instant lossless stock restore & optional boot auto-unlock.
   - **Feature #4 — On-Camera Memory Diagnostics Viewer (`feat_mem_diag.c`)**: Read-only scan of all 8,192 × 1 KiB blocks in `[0x8F000000, 0x8F800000)`, visual segmented heatmap bar, KPI stats, live custom sound-slot tracker, scrollable merged runs table, and SD export (`a:\LUMINOL\MEM_DIAG.TXT`).

@@ -11,12 +11,12 @@
 |---|---|
 | Phase 6 代码 | ✅ 零警告编译；`feat_lut.c/.h` 已接入 Makefile 与 8 行 Hub |
 | Phase 6 专项测试 | ✅ `PHASE6_LUT_TEST_PASS` |
-| Phase 5 canonical | ✅ 3/3 fresh-flash PASS，壁纸可见、Live View 干净、无系统错误 |
+| Phase 5 canonical | ✅ 3/3 fresh-flash PASS（手动清理 `/tmp/p5_verify`；脚本仍是条件复制，见 §5.4），壁纸可见、Live View 干净、无系统错误 |
 | Menu 测试 | ✅ PASS |
 | 45 s UI 稳定性 | ✅ PASS |
 | OSD self-test / Plane A | ✅ PASS，Plane A 与基线逐字节一致 |
 | `qemu/pvc03v.c` 双份一致 | ✅ `cmp` rc=0 |
-| eep_ow | ✅ LMCF v1 64 B、CRC 正确、`0x062BA1FE == 0xDF19`、LUT 五个 slot 哨兵保留 |
+| eep_ow | ⚠️ 部分验证：LMCF v1 64 B、CRC 正确、`0x062BA1FE == 0xDF19`、LUT 五个 slot 哨兵保留；QEMU 未启用 `PVC03V_FLASH_ALLOW_WRITE`，仅验证 `0x062BA000` RAM 影子/CRC/哨兵，NAND 落盘需真机 |
 
 最终构建：
 
@@ -59,10 +59,10 @@ Phase 6 的 LUT 代码本身通过专项测试后，Phase 5 全量回归仍暴�
 
 1. **模块 BSS 越过 `0x06380000`**
    - `0x06360000..0x063B0000` 是官方运行时搬入/清零区，不是 Luminol 可用扩展。
-   - 已把 `g_lut_work` 固定到 `0x8F0C0000`、`g_slot_snap` 到 `0x8F0D0000`，BSS 降到 7,307 B，止 `0x0637E1F3`。
+   - 已把 `g_lut_work` 固定到 `0x8F0C0000`、`g_slot_snap` 到 `0x8F0D0000`，BSS 降到 7,307 B，止 `0x0637E1F3`。（两段已登记进 `ui_gfx.c:62-68` 注册表；SFX first-fit 从 `0x8F200000` 起，不再分配到这里。两段仍属官方 8 MiB 音频池，真机需复测。）
 
-2. **JPEG 解码器低 `.bss` 与官方运行期内存重叠**
-   - `jpeg_dec_t`、`g_jblk`、`g_jmcu_*` 原在低 `.bss`，解码写这些数组会延迟触发官方系统错误。
+2. **JPEG 解码器静态状态推高 `.bss`**
+   - `jpeg_dec_t`、`g_jblk`、`g_jmcu_*` 原为模块 `.bss` 静态数组，体积使 `__bss_end` 越过 `0x06380000`，解码写这些数组会延迟触发官方系统错误。
    - 已全部改为 `decode_jpeg_mem()` / `jpeg_decode_block()` 栈上局部；BMP 路径干净、JPEG 路径报错是定位关键。
 
 3. **2.4 MiB BG cache clean 饥饿**
@@ -75,7 +75,7 @@ Phase 6 的 LUT 代码本身通过专项测试后，Phase 5 全量回归仍暴�
 
 5. **壁纸与 DMP framebuffer 所有权冲突**
    - `eglSwapBuffers` 前后的 CPU blend 会与 DMP 合成/呈现竞争。
-   - 最终把壁纸合成前移到官方 page compositor `0x072890D8` 的两个调用点 `0x072895F8` / `0x0728962E`：在 DMP 提交作业前 blend 到 `surf+0x0E` 选中的 framebuffer；三个 eglSwap 站点保留 patch 但 pass-through。
+   - 最终在官方 page compositor `0x072890D8` 的两个调用点 `0x072895F8` / `0x0728962E` 挂钩：先调用原 compositor，再 `vgFinish()`，在严格菜单判据通过后 blend 到 `surf+0x0E` 选中的 framebuffer（`feat_menu_bg.c:1053-1089`；pre-composite 分支已禁用，当前生效的是 post-composite 路径）；三个 eglSwap 站点保留 patch 但 pass-through。
    - p5_9 的导航重绘由 `luminol_menu_present_hook`（`0x0728A3B8`）补足；严格 page marker `page+0x74/+0x7C == 0xFF010101`、`page+0x2C == surface` 与双蓝线守卫，避免污染 Live View。
 
 6. **QEMU media-timeout 假错误**
@@ -119,8 +119,8 @@ Phase 6 的 LUT 代码本身通过专项测试后，Phase 5 全量回归仍暴�
 1. **真机未实测**：所有验证均为 QEMU pvc03v。首次上真机建议 `RAW+FINE` + `CINEWARM` 试拍 1 张，核对 JPEG 色彩、回放、`.RW2` 无损。
 2. **性能**：24 MP Fast/Lossless 软算耗时来自 `Lumix_Tool` 实机经验（Fast ≈0.7–1.2 s、BW ≈0.2 s），Luminol 版未在真机测；开启后连拍/缓冲深度会受影响。
 3. **QEMU media-timeout guard** 仅在 `drive==0xFF` 且 QEMU staging magic 存在时生效，真机路径不变。
-4. **22 s boot 等待**在第一次冷 fresh-flash 时曾偶发停在 1024×720 pre-UI 帧；随后三次 fresh-flash 均通过。属于测试框架脆弱性，不是模块功能问题。
-5. 壁纸 pre-DMP hook 依赖官方 `0x072890D8` / `0x0728A3B8` 地址；仅适用于当前 V2.90 基线（`0x0281`/`0x0290` body 范围）。
+4. **22 s boot 等待**在第一次冷 fresh-flash 时曾偶发停在 1024×720 pre-UI 帧；随后三次 fresh-flash 均通过。属于测试框架脆弱性，不是模块功能问题。注意：phase5/phase6 测试脚本仍是条件复制 flash（`if not exists`），fresh 3/3 是手动清理 `/tmp/p5_verify` 后的结果；这是已知差距，待改为无条件私有复制。
+5. 壁纸 page-compositor/present hook 依赖官方 `0x072890D8` / `0x0728A3B8` 地址；实际 blend 在 `orig()` + `vgFinish()` 之后，pre-composite 分支已禁用；仅适用于当前 V2.90 基线（Luminol 头 `body_ver=0x0200..0x0290`）。
 
 ## 6. 约束（不变）
 
@@ -145,7 +145,7 @@ Phase 6 的 LUT 代码本身通过专项测试后，Phase 5 全量回归仍暴�
 - `luminol/mod/ui_gfx.c/.h`（scratch registry / timer）
 - `luminol/mod/feat_mem_diag.c/.h`（栈上 2-bit map、live-SFX skip、yield）
 - `luminol/mod/feat_sfx.c`（registry 检查、从 `0x8F200000` 起分配）
-- `luminol/mod/feat_menu_bg.c`（JPEG 栈化、分块 cache clean、pre-DMP 合成、present hook）
+- `luminol/mod/feat_menu_bg.c`（JPEG 栈化、分块 cache clean、page-compositor/present 合成（`orig()` + `vgFinish()` 后 blend，eglSwap pass-through））
 - `tools/luminol_phase5_qemu_test.py`（8 行导航、动态符号、p5_8d poll、JPEG 缓存）
 - `HANDOFF.md`、`luminol/README.md`、`notes/INDEX.md`
 

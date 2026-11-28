@@ -944,6 +944,13 @@ def main():
         print("PHASE6_LUT_TEST_PASS", flush=True)
         return 0
     finally:
+        try:
+            from luminol_test_support import capture_guest_state
+            capture_guest_state(locals().get("svc"),
+                                os.path.join(OUT_DIR, "guest"),
+                                globals().get("syms"), tag="phase6")
+        except Exception:
+            pass
         if q is not None:
             try:
                 q.cmd({"execute": "quit"})

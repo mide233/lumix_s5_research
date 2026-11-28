@@ -22,7 +22,7 @@ MOD_SRCS := $(MOD).c
 MOD_DEPS := $(MOD).c ../include/luminol_api.h luminol_mod.ld
 endif
 
-.PHONY: all inspect clean
+.PHONY: all inspect clean hello
 
 all: $(OUT_DIR)/LUMINOL.BIN
 
@@ -45,6 +45,10 @@ $(OUT_DIR)/LUMINOL.BIN: $(OUT_DIR)/$(MOD).bin $(OUT_DIR)/$(MOD).elf
 
 inspect: $(OUT_DIR)/LUMINOL.BIN
 	$(PYTHON) ../../tools/mk_luminol.py --inspect $(OUT_DIR)/LUMINOL.BIN
+
+# Phase 2 Gate C uses a small non-menu module.  Keep it separate so building
+# it never overwrites the default LUMINOL.BIN.
+hello: $(OUT_DIR)/mod_hello.bin
 
 clean:
 	rm -rf $(OUT_DIR)/mod_*.elf $(OUT_DIR)/mod_*.bin $(OUT_DIR)/LUMINOL.BIN

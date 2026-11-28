@@ -553,6 +553,20 @@ def main() -> int:
         qmp_s.close()
         return 0
     finally:
+        try:
+            from luminol_test_support import capture_guest_state
+            syms_now = locals().get("syms")
+            if syms_now is None:
+                try:
+                    syms_now = nm_symbols(os.path.join(
+                        ROOT, "output/luminol/mod_luminol_menu.elf"))
+                except Exception:
+                    syms_now = None
+            capture_guest_state(locals().get("svc"),
+                                os.path.join(OUT_DIR, "guest"),
+                                syms_now, tag="phase5")
+        except Exception:
+            pass
         proc.terminate()
         try:
             proc.wait(timeout=5)

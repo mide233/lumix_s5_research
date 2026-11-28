@@ -3,15 +3,18 @@
 #   luminol/mod/      : Loadable SD card modules (LUMINOL.BIN)
 #   luminol/include/  : Shared public ABI (luminol_api.h)
 
-.PHONY: all firmware mod upd inspect clean
+.PHONY: all firmware mod hello upd inspect clean
 
-all: firmware mod
+all: firmware mod hello
 
 firmware:
 	$(MAKE) -C firmware all
 
 mod:
 	$(MAKE) -C mod all
+
+hello:
+	$(MAKE) -C mod MOD=mod_hello hello
 
 upd:
 	$(MAKE) -C firmware upd

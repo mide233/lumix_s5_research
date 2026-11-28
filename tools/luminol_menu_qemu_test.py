@@ -41,6 +41,7 @@ EEP_SLOT_PA = 0x862BA000
 EEP_SENTINEL_PA = 0x862BA1FE
 SOUND_TBL_PA = 0x86E35100
 HOOK_PA = 0x868A35A6
+OUT_DIR = "/tmp/s5_lmn_menu_verify"
 
 
 def send_key(qmp_cmd, key: str, hold_ms: int = 350, wait_s: float = 0.7):
@@ -227,6 +228,13 @@ def main() -> int:
         qmp_s.close()
         return 0
     finally:
+        try:
+            from luminol_test_support import capture_guest_state
+            capture_guest_state(locals().get("svc"),
+                                os.path.join(OUT_DIR, "guest"),
+                                None, tag="menu")
+        except Exception:
+            pass
         proc.terminate()
         try:
             proc.wait(timeout=5)
