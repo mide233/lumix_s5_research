@@ -6,12 +6,16 @@
 #include "luminol_api.h"
 #include "luminol_cfg.h"
 
-/* Block classification (compatible with Lumix_Tool memory.mjs + Luminol system regions) */
-#define MEM_KIND_FREE55     0u
-#define MEM_KIND_ZERO       1u
-#define MEM_KIND_DATA       2u
-#define MEM_KIND_SFX        3u  /* LMXTSLOT / live sound table allocation */
-#define MEM_KIND_LMN_SYS    4u  /* Luminol stack (0x8F1F0000), diag (0x8F300000), menu BG */
+/* Packed 2-bit block classification (8,192 blocks x 2 bits = 2,048 B).
+ * Stack-local scratch inside feat_mem_diag_scan(); never stored in .bss or
+ * the 8 MiB pool. FREE merges 0x55-fill and all-zero blocks; the scan still
+ * counts those two separately in the summary for statistics. */
+#define MEM_KIND_FREE       0u  /* 0x55 fill or all zero (writable) */
+#define MEM_KIND_DATA       1u
+#define MEM_KIND_SFX        2u  /* LMXTSLOT / live sound table allocation */
+#define MEM_KIND_LMN_SYS    3u  /* Luminol reserved region (scratch registry) */
+
+#define MEM_KIND_MAP_BYTES  2048u
 
 #define MEM_MAX_RUNS        128u
 

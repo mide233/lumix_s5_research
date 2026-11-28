@@ -74,6 +74,17 @@ _Static_assert(sizeof(s5_sound_entry_t) == 32u, "s5_sound_entry_t must be 32 byt
 #define LMN_BG_PHYS_START       0x8F400000u /* 960*640*4 = 2,457,600 B (2,400 KiB), rounded to 2,432 KiB */
 #define LMN_BG_PHYS_END         0x8F660000u
 
+/* Fixed scratch reservation registry. WIN1 VA 0x0Fxxxxxx aliases PA 0x8Fxxxxxx
+ * (it is NOT separate RAM), so every fixed buffer in the 8 MiB audio pool MUST
+ * be registered here. The SFX allocator and Memory Diagnostics both consult it. */
+typedef struct {
+    uint32_t start;  /* physical start, inclusive */
+    uint32_t end;    /* physical end, exclusive */
+} lmn_region_t;
+
+const lmn_region_t *lmn_regions(uint32_t *count);
+int lmn_region_overlaps(uint32_t phys_start, uint32_t phys_end);
+
 /* Color helpers (0xRRGGBBAA) */
 #define S5_RGBA(r, g, b, a) \
     (((uint32_t)(r) << 24) | ((uint32_t)(g) << 16) | ((uint32_t)(b) << 8) | (uint32_t)(a))
@@ -132,6 +143,8 @@ void ui_draw_chrome(const char *title, const char *subtitle, const char *footer_
 
 /* Hardware input & RTOS sleep */
 void     ui_sleep_ticks(uint32_t ticks);
+uint32_t ui_now32(void);
+uint32_t ui_timer_freq(void);
 int      ui_power_switch_is_off(void);
 uint32_t ui_poll_buttons(void);
 void     ui_wait_release(uint32_t mask);

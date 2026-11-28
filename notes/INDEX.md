@@ -1,6 +1,6 @@
 # S5 项目文档索引
 
-> 最后更新：2026-11-27  
+> 最后更新：2026-11-29
 > 仓库总入口：`README.md` ｜ 当前交接总览：`HANDOFF.md` ｜ 容器与工具重建：`.devcontainer/README.md`
 
 ---
@@ -9,10 +9,13 @@
 
 1. **[`HANDOFF.md`](../HANDOFF.md)** — 当前状态、关键硬件地址、构建/测试命令与约束（新会话/交接首选）。
 2. **[`notes/RECOVERY_AND_SAFETY.md`](RECOVERY_AND_SAFETY.md)** — **自定义固件防砖铁律、四级故障边界与四条恢复/回滚通道**（刷机/改固件前必读）。
-3. **[`notes/QEMU.md`](QEMU.md)** — QEMU `pvc03v` 机器模型、DMP SMAPH-H GPU、硬件 ADC/GPIO 按键与回归套件技术参考。
-4. **[`notes/VERIFIED_FACTS.md`](VERIFIED_FACTS.md)** — 真机实证事实总账（MMU/地址镜像/NAND/SD ABI/密钥/方案 B 实证；文档冲突时以此为准）。
-5. **[`src/README.md`](../src/README.md)** — 14 模块固件重建源码树导航。
-6. **[`tools/README.md`](../tools/README.md)** — 工具目录与风险分级清单。
+3. **[`notes/LUMINOL_STABILITY_PLAYBOOK.md`](LUMINOL_STABILITY_PLAYBOOK.md)** — **Luminol 稳定性工程手册**：权威内存地图、四道门禁、Scratch 预留、Save & Exit、陷阱清单（动内存前必读）。
+4. **[`notes/LUMINOL_DEV_HARNESS_AND_ASSETS.md`](LUMINOL_DEV_HARNESS_AND_ASSETS.md)** — **开发/测试基础设施**：SVC/GDB 协议、`read_diag()`、`PVC03V_*` 开关、产物清单（写新测试前必读）。
+5. **[`notes/QEMU.md`](QEMU.md)** — QEMU `pvc03v` 机器模型、DMP SMAPH-H GPU、硬件 ADC/GPIO 按键与回归套件技术参考。
+6. **[`notes/VERIFIED_FACTS.md`](VERIFIED_FACTS.md)** — 真机实证事实总账（MMU/地址镜像/NAND/SD ABI/密钥/方案 B 实证；文档冲突时以此为准）。
+7. **[`notes/PROGRAM_RAM_IMAGE_DELTA.md`](PROGRAM_RAM_IMAGE_DELTA.md)** — `program.bin` 与真机 RAM 的 182 页差异、Stub 洞真实边界。
+8. **[`src/README.md`](../src/README.md)** — 14 模块固件重建源码树导航。
+9. **[`tools/README.md`](../tools/README.md)** — 工具目录与风险分级清单。
 
 ---
 
@@ -42,7 +45,12 @@
 | `notes/QEMU.md` | QEMU `pvc03v` 完整技术参考（2 GiB 内存图、26 SP804、PL022/SSP3 RTC、I2C、VD IRQ、DMP GPU、按键矩阵、回归与调试） |
 | `notes/QEMU_COMPARISON.md` | **`playground/s5-emulator` 全量对比与取舍记录**（问题清单、已采纳修复、明确拒绝的 HLE/Linux 路径、剩余差距与回归结果） |
 | `notes/LUMINOL_UI_FONT.md` | **Luminol 菜单 UI 优化与固件字体调研**（移除颜色方案、FDL 矢量字体 → OpenVG/DMP 链路地址、文本对象实测与方案 A 落地记录） |
-| `notes/LUMINOL_PHASE5_PLAN.md` | **Luminol Phase 5 功能扩展实施计划与进度记录**（官方菜单半透壁纸、28 项自定义 WAV 提示音、6K/5.9K 片门全开与不限时录制解锁、8 MiB 内存可视化诊断） |
+| `notes/LUMINOL_PHASE5_PLAN.md` | **Luminol Phase 5 功能扩展实施计划与进度记录**（官方菜单半透壁纸、28 项自定义 WAV 提示音、6K/5.9K 片门全开与不限时录制解锁、8 MiB 内存可视化诊断，已完成并回归通过） |
+| `notes/LUMINOL_PHASE6_HANDOFF.md` | **Phase 6 最终交接说明**（已完成/最终构建/验收结果/集成期关键修复/真机注意） |
+| `notes/LUMINOL_PHASE6_LUT_PLAN.md` | **Luminol Phase 6：机内实时 3D LUT 直出（LUT Direct）实施计划与最终验收**（`0x068243C0` CDU Hook、Fast/Lossless/黑白三通道、回放防二次叠加 `0x066AE770`、板载 `.CUBE`/`.VLT` 解析与内置预设） |
+| `notes/LUMINOL_STABILITY_PLAYBOOK.md` | **Luminol 稳定性工程手册**（权威内存地图、四道门禁、Scratch 预留 API、Save & Exit 状态机、Wallpaper 管线、测试框架规范、回归矩阵、20+ 陷阱、Q1–Q35 逐条索引）——**新功能动内存之前必读** |
+| `notes/LUMINOL_DEV_HARNESS_AND_ASSETS.md` | **开发/测试基础设施与构建产物手册**（SVC `0x5C`/`0x9C` 帧协议、GDB `0x0F180000` 蹦床、`read_diag()` 96 B 结构、`PROG_LUM` 陷阱、58 个 `PVC03V_*` 开关、产物清单、端口分配、eep_ow 分区布局）——**写新测试前必读** |
+| `notes/PROGRAM_RAM_IMAGE_DELTA.md` | **`program.bin` 镜像 vs 真机 RAM 的 182 页差异实测**（5 个差异簇、官方 `0x068321B2` 装载器定位、Stub 洞真实下界 `0x06350400`、构建戳差异、待验证 D1–D6） |
 | `notes/CUSTOM_FW_AND_SD_EXPLORATION.md` | **定制固件（`Ver.2.7`→方案 B→官方菜单直刷 `Ver.2.8`）与零注入 SD 侧载完整实录**（含 QEMU 实拍、48 分区审计、真机全流程验收） |
 | `notes/SD_MODLOADER_PLAN.md` | **Luminol 常驻 SD 自定义二进制加载器（`LUMINOL.BIN` / `LMNL`）架构设计与实施计划**（Phase 0 实证地址总账、绿区挂载 Hook、VFS API、4 核清缓存与 `Q.MENU` 安全跳过键） |
 | `notes/RECOVERY_AND_SAFETY.md` | **刷机失败/坏固件回滚与防砖安全手册**（boot 链零恢复实证、四级故障边界、四条恢复通道、五条防砖铁律） |
@@ -77,7 +85,7 @@
 | `output/s5_*_ram.bin` / `output/s5_flash_*.bin` | 相机只读转储 | 真机安装版 RAM 与 NAND boot/flash 转储（唯一数据，保留） |
 | `output/mmu_l1_table.bin` / `output/s5_aes_key_region.bin` | 16 KiB / 256 B | 真机 L1 页表与密钥槽区取证 |
 | `output/exfat_load.bin` / `output/exfat_load_sfx.bin` / `output/LUMIX*.BIN` | 侧载产物 | exFAT SD 侧载加载器与 demo/自定义音效二进制 |
-| `output/luminol/` | Luminol 产物 | `luminol_stub.bin` (1,382 B)、`LUMINOL.BIN` (`mod_luminol_menu`, 3,640 B)、`S5___V20_luminol.bin`（真机已验收 `Ver.2.0`, `CRC32=0x3d402b2f`） |
+| `output/luminol/` | Luminol 产物 | `luminol_stub.bin` (1,382 B)、`LUMINOL.BIN` (`mod_luminol_menu`, 32,956 B = 64 B 头 + 32,892 B payload)、`program_v20_luminol.bin` (16,674,816 B，**所有 Luminol 测试加载这个，不是 `decrypted/program.bin`**)、`S5___V20_luminol.bin`（真机已验收 `Ver.2.0`, `CRC32=0x3d402b2f`） |
 | `output/custom_v27/` / `custom_v28/` | 历史定制产物 | 早期 `Ver.2.7` / `Ver.2.8` 验证包与 QEMU 截图（留档对照） |
 
 > 可按需重建的中间展开目录（迁移时未保留）：`output/decrypted_extracted/`（解包 rootfs/vmlinux/音频）、`output/decompiled/`（Ghidra 导出 `.c`）、`output/rea/`（符号化 `vmlinux`）。

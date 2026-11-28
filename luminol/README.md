@@ -24,6 +24,7 @@ luminol/
     ├── feat_sfx.c/.h        #   Phase 5 功能 2：28 槽位自定义 WAV 提示音管理与 LMXTSLOT 分配器
     ├── feat_spec_unlock.c/.h#   Phase 5 功能 3：6K 3:2 片门全开 / 5.9K 16:9 / 不限时录制解锁
     ├── feat_mem_diag.c/.h   #   Phase 5 功能 4：8 MiB 暂存内存只读热力图诊断与 SD 导出
+    ├── feat_lut.c/.h        #   Phase 6：机内实时 3D LUT 直出（.CUBE/.VLT → 0xBEEF，CDU Hook）
     ├── mod_luminol_menu.c   #   多页控制中心主入口 + 开机自动应用 + 官方 eep_ow 持久化
     └── mod_hello.c          #   最小参考验证模块
 ```
@@ -53,7 +54,7 @@ python3 tools/luminol_qemu_test.py        # Phase 2：红区审计 + Cortex-A7 7
 
 ## Phase 5：多页 Luminol Control Center 四大运行时功能
 
-`output/luminol/LUMINOL.BIN`（**23,116 B**，加载基址 `0x06374000`，纯 SD 卡热加载、**零 NAND 重刷**，保持 64 B v1 `LMCF` 布局与 `0x062BA1FE == 0xDF19` 哨兵兼容）提供 4 项完整子页功能（详述见 [`notes/LUMINOL_PHASE5_PLAN.md`](../notes/LUMINOL_PHASE5_PLAN.md)）：
+当前 `output/luminol/LUMINOL.BIN`（**34,216 B**，加载基址 `0x06374000`，纯 SD 卡热加载、**零 NAND 重刷**，保持 64 B v1 `LMCF` 布局与 `0x062BA1FE == 0xDF19` 哨兵兼容）提供 Phase 5 的 4 项完整子页功能（详述见 [`notes/LUMINOL_PHASE5_PLAN.md`](../notes/LUMINOL_PHASE5_PLAN.md)）：
 
 1. **官方菜单美化（Menu Wallpaper）**：
    - 将任意基线 `.JPG`（或 24-bit `.BMP`）放入 SD 卡 **`\LUMINOL\MENU_BG.JPG`**（或 `MENU_BG.BMP`），在子页点击 **Reload** 并开启开关即可在官方主菜单叠加半透明照片（支持 15%/25%/35%/50% 透明度、默认 `BG-BLEND` 保留锐利文字与图标 / `UNIFORM` 全局半透两种模式，内置 150×100 实时预览缩略图；实时取景与回放零污染）。
@@ -63,6 +64,28 @@ python3 tools/luminol_qemu_test.py        # Phase 2：红区审计 + Cortex-A7 7
    - 严格校验 MC801 V2.90 特征锚点后在易失性 RAM 中热打入补丁，解锁 **Open Gate 6K 3:2（5952×3968 23.98p 10-bit HEVC MOV）**、**5.9K 16:9（5888×3312 23.98p 10-bit HEVC MOV）** 以及 **全受限模式不限时录制**（`0x068261B6` 经 4 核缓存同步）；支持一键还原原厂与开机自动应用。
 4. **内存诊断（Memory Diagnostics）**：
    - 毫秒级只读扫描 `0x8F000000..0x8F800000`（8 MiB）全部分布，绘制彩色分段占用条、KPI 卡片、活跃自定义音效地址与可滚动合并区段明细，按 `SET` 可重扫并导出纯文本报告至 **`\LUMINOL\MEM_DIAG.TXT`**。
+
+## Phase 6：机内实时 3D LUT 直出
+
+在 Phase 5 的 4 项功能之上，当前模块新增第 5 个功能页 **`LUT 直出 / 3D LUT Direct`**（Hub Row 4，共 8 行）：
+
+- **三种渲染引擎**：
+  - `FAST YUV`：9×9×33 预烘焙 YUV 表 + 三角/四面体插值，适合实时取景；
+  - `LOSSLESS`：9³ RGB 查找 + BT.601 转换，保留最高色阶精度；
+  - `BW`：当 LUT 对角线为灰度时自动走 256 级亮度表，UV 直接清零。
+- **导入格式**：SD 卡 `\LUMINOL\LUT\SET1.CUBE` ~ `SET4.CUBE`（也支持 `.CUB`/`.VLT`），或使用内置 `CINEWARM`、`BW_HC` 预设；写入严格限制为 2,920 B `0x0001BEEF` 硬件格式，不触碰每个槽位 `+0xBFE` 的 eep_ow 哨兵。
+- **运行时 Hook**：将 CDU 入口 `0x068243C0` 替换为 4 B Thumb-2 `B.W` 到 Luminol trampoline，处理 NV16 后在 `0x068243C5` 回到原函数；关闭开关即恢复原指令。
+- **回放防二次叠加**：`0x066AE770` 的 `13D0 → 13E0` 补丁，避免回放 JPEG 再次套用 LUT。
+- **持久化**：`lut_enable/lut_mode/lut_playback_fix` 位于 64 B `LMCF` 的 `+0x20..+0x22`，随 Save & Exit 写入官方 eep_ow。
+
+QEMU 专项验证：
+
+```bash
+python3 tools/luminol_phase6_lut_qemu_test.py
+# 期望最后一行：PHASE6_LUT_TEST_PASS
+```
+
+覆盖 `.cube → 0xBEEF` 逐字节对照、Fast/Lossless/BW 像素级 oracle、跳过条件、缩略图去重、Playback Fix 切换、UI 截图与 eep CRC/`0xDF19` 哨兵。
 
 ## 真机使用说明
 

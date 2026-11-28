@@ -21,8 +21,47 @@
 #include "feat_spec_unlock.h"
 #include "feat_sfx.h"
 #include "feat_menu_bg.h"
+#include "feat_lut.h"
 
 #define FN_ONLINE_MANUAL_ENTER  0x068A35A6u
+
+/* ---- QEMU-only media-timeout workaround ---------------------------------
+ * The QEMU pvc03v machine has no SDHCI/card/media model.  The official media
+ * state machine at 0x067AFE58 polls for a media event and, after roughly
+ * 100 s without one, dispatches event 8 with code 0x201.  That raises the
+ * generic "please turn the camera off and on" system-error dialog.  The same
+ * timeout occurs with completely stock firmware, so it is an emulator gap,
+ * not a Luminol bug.
+ *
+ * The canonical QEMU harness marks itself by loading the module with
+ * drive == 0xFF and pre-staging the "QEMU" descriptor at 0x8F300080.  Only
+ * in that exact case we redirect the shared failure dispatch at 0x067B0064
+ * to the normal cleanup path so the emulator does not raise the dialog.
+ * Real hardware (drive 0/1, no "QEMU" marker) keeps the original code. */
+#define FN_MEDIA_ERROR_DISPATCH 0x067B0064u
+#define QEMU_STAGE_MAGIC_VA     0x8F300080u
+#define QEMU_STAGE_MAGIC        0x554D4551u /* "QEMU" */
+
+static void qemu_media_timeout_workaround(const luminol_ctx_t *ctx)
+{
+    if (!ctx || !ctx->patch_u16 || ctx->drive != 0xFFu)
+        return;
+    if (*(const volatile uint32_t *)QEMU_STAGE_MAGIC_VA != QEMU_STAGE_MAGIC)
+        return;
+
+    uint32_t patched = 0u;
+    /* Shared failure dispatch (0x201/0x302/0x303) -> normal cleanup.
+     * This is enough to suppress the emulator's missing-media timeout and
+     * leaves the normal media initialization path untouched. */
+    if (*(const volatile uint16_t *)FN_MEDIA_ERROR_DISPATCH == 0x6821u &&
+        *(const volatile uint16_t *)(FN_MEDIA_ERROR_DISPATCH + 2u) == 0x2008u) {
+        ctx->patch_u16(FN_MEDIA_ERROR_DISPATCH, 0xF7FFu);
+        ctx->patch_u16(FN_MEDIA_ERROR_DISPATCH + 2u, 0xBFEEu); /* b 0x67B0044 */
+        patched |= 2u;
+    }
+    if (ctx->diag)
+        ctx->diag->reserved[6] = 0x514D4544u | (patched << 16); /* "QMED" */
+}
 
 typedef void (*void_fn)(void);
 
@@ -61,6 +100,9 @@ static void cfg_set_defaults(luminol_cfg_t *c)
     c->sfx_enable         = 0u;
     c->spec_unlock_enable = 0u;
     c->sfx_slot_mask      = 0u;
+    c->lut_enable         = 0u;
+    c->lut_mode           = 0u; /* Fast 9x9x33 YUV */
+    c->lut_playback_fix   = 0u; /* 0 = Playback Fix ON (default) */
 }
 
 static int cfg_load_from_eep(luminol_cfg_t *out)
@@ -112,6 +154,8 @@ static void apply_settings(int is_boot)
             feat_sfx_apply_boot(g_ctx, &g_cfg);
         if (g_cfg.spec_unlock_enable)
             feat_spec_unlock_apply(g_ctx, 1, NULL);
+        if (g_cfg.lut_enable)
+            feat_lut_apply(g_ctx, &g_cfg, NULL);
     }
 
     if (g_ctx && g_ctx->diag) {
@@ -130,13 +174,15 @@ static void apply_settings(int is_boot)
     }
 }
 
-/* ---- Main Control Center Hub UI (7 rows; Row 0 = Focus Beep Mute, Row 6 = Save & Exit) */
-#define MENU_ITEM_COUNT 7
+/* ---- Main Control Center Hub UI (8 rows; Row 0 = Focus Beep Mute, Row 7 = Save & Exit) */
+#define MENU_ITEM_COUNT 8
 
 static void render_main_menu(int sel, int dirty, const char *status_msg)
 {
     spec_unlock_status_t spec_st;
     feat_spec_unlock_inspect(&spec_st);
+    lut_status_t lut_st;
+    feat_lut_inspect(&lut_st);
     uint32_t sfx_cnt = feat_sfx_custom_count();
 
     ui_draw_chrome(NULL, NULL, NULL);
@@ -151,6 +197,7 @@ static void render_main_menu(int sel, int dirty, const char *status_msg)
         "\xE8\x8F\x9C\xE5\x8D\x95\xE8\x83\x8C\xE6\x99\xAF\xE7\xBE\x8E\xE5\x8C\x96 / Menu Wallpaper",
         "\xE6\x8F\x90\xE7\xA4\xBA\xE9\x9F\xB3\xE8\x87\xAA\xE5\xAE\x9A\xE4\xB9\x89 / Custom SFX",
         "\xE6\x8B\x8D\xE6\x91\x84\xE8\xA7\x84\xE6\xA0\xBC\xE8\xA7\xA3\xE9\x94\x81 / Spec Unlocker",
+        "LUT \xE7\x9B\xB4\xE5\x87\xBA / 3D LUT Direct",
         "\xE5\x86\x85\xE5\xAD\x98\xE8\xAF\x8A\xE6\x96\xAD / Memory Diagnostics",
         "Persistence Backend",
         "Save to eep_ow & Exit",
@@ -160,10 +207,10 @@ static void render_main_menu(int sel, int dirty, const char *status_msg)
     uint32_t bcols[MENU_ITEM_COUNT];
 
     for (int i = 0; i < MENU_ITEM_COUNT; i++) {
-        uint32_t y = 128u + (uint32_t)i * 62u;
-        ui_fill_rect(116u, y, 816u, 52u, (i == sel) ? COL_ROW_SEL : COL_PANEL);
+        uint32_t y = 122u + (uint32_t)i * 55u;
+        ui_fill_rect(116u, y, 816u, 46u, (i == sel) ? COL_ROW_SEL : COL_PANEL);
         if (i == sel)
-            ui_fill_rect(116u, y, 6u, 52u, COL_ACCENT);
+            ui_fill_rect(116u, y, 6u, 46u, COL_ACCENT);
 
         char *b = badges[i];
         char *bend = b + sizeof(badges[i]);
@@ -186,9 +233,12 @@ static void render_main_menu(int sel, int dirty, const char *status_msg)
             str_append(b, bend, spec_st.unlocked ? "6K ON >" : "STOCK >");
             vcol = spec_st.unlocked ? COL_GREEN : COL_SLATE;
         } else if (i == 4) {
+            str_append(b, bend, lut_st.enabled ? (lut_st.mode ? "EXACT >" : "FAST  >") : "OFF   >");
+            vcol = lut_st.enabled ? COL_GREEN : COL_SLATE;
+        } else if (i == 5) {
             str_append(b, bend, "8 MiB >");
             vcol = COL_ACCENT;
-        } else if (i == 5) {
+        } else if (i == 6) {
             str_append(b, bend, (g_cfg.persist_mode == 0u) ? "EEP_OW A/B" : "RAM ONLY");
             vcol = (g_cfg.persist_mode == 0u) ? COL_GREEN : COL_AMBER;
         } else {
@@ -196,29 +246,29 @@ static void render_main_menu(int sel, int dirty, const char *status_msg)
             vcol = COL_ACCENT;
         }
         bcols[i] = vcol;
-        ui_fill_rect(736u, y + 8u, 180u, 36u, vcol);
+        ui_fill_rect(736u, y + 6u, 180u, 34u, vcol);
     }
 
     ui_fdl_frame_t fdl;
     if (ui_fdl_begin(&fdl)) {
         ui_fdl_text(32, 20, 34, COL_ACCENT, "LUMINOL CONTROL CENTER");
-        ui_fdl_text(800, 25, 24, COL_TXT_HI, "S5 v2.5");
+        ui_fdl_text(800, 25, 24, COL_TXT_HI, "S5 v2.6");
 
         ui_fdl_text(30, 118, 22, COL_ACCENT, "LMN");
         ui_fdl_text(26, 148, 20, COL_TXT_HI, "MENU");
 
         char num[12];
         u32_to_dec(g_cfg.save_count, num);
-        ui_fdl_text(124, 90, 22, COL_TXT_DIM, "eep_ow SAVES:");
-        ui_fdl_text(292, 90, 22, COL_ACCENT, num);
-        ui_fdl_text(356, 90, 22,
+        ui_fdl_text(124, 88, 21, COL_TXT_DIM, "eep_ow SAVES:");
+        ui_fdl_text(286, 88, 21, COL_ACCENT, num);
+        ui_fdl_text(350, 88, 21,
                     dirty ? COL_AMBER : COL_GREEN,
                     dirty ? "[UNSAVED]" : "[SYNCED]");
 
         for (int i = 0; i < MENU_ITEM_COUNT; i++) {
-            int32_t y = 128 + i * 62;
-            ui_fdl_text(138, y + 11, 25, (i == sel) ? COL_TXT_HI : COL_TXT_DIM, labels[i]);
-            ui_fdl_text(750, y + 15, 21, COL_BG, badges[i]);
+            int32_t y = 122 + i * 55;
+            ui_fdl_text(138, y + 9, 24, (i == sel) ? COL_TXT_HI : COL_TXT_DIM, labels[i]);
+            ui_fdl_text(750, y + 12, 20, COL_BG, badges[i]);
         }
 
         if (status_msg && status_msg[0]) {
@@ -239,7 +289,6 @@ static void luminol_menu_enter(int sel_arg __attribute__((unused)),
     if (g_ctx && g_ctx->diag)
         g_ctx->diag->reserved[4]++;
 
-    /* Ensure runtime 0x08A68xxx spec-unlock patches complete if boot ran early */
     if (g_cfg.spec_unlock_enable)
         feat_spec_unlock_apply(g_ctx, 1, NULL);
 
@@ -294,13 +343,19 @@ static void luminol_menu_enter(int sel_arg __attribute__((unused)),
                 }
                 prev = ui_poll_buttons();
             } else if (sel == 4 && (edge & (BTN_SET | BTN_RIGHT))) {
+                if (feat_lut_ui(g_ctx, &g_cfg)) {
+                    dirty = 1;
+                    apply_settings(0);
+                }
+                prev = ui_poll_buttons();
+            } else if (sel == 5 && (edge & (BTN_SET | BTN_RIGHT))) {
                 feat_mem_diag_ui(g_ctx, &g_cfg);
                 prev = ui_poll_buttons();
-            } else if (sel == 5) {
+            } else if (sel == 6) {
                 g_cfg.persist_mode ^= 1u;
                 dirty = 1;
                 apply_settings(0);
-            } else if (sel == 6 && (edge & BTN_SET)) {
+            } else if (sel == 7 && (edge & BTN_SET)) {
                 render_main_menu(sel, dirty, "Saving to official eep_ow A/B NAND...");
                 int rc = cfg_save_to_eep(&g_cfg, 1);
                 dirty = 0;
@@ -321,11 +376,13 @@ static void luminol_menu_enter(int sel_arg __attribute__((unused)),
         render_main_menu(sel, dirty, msg);
     }
 
-    ui_wait_release(BTN_BACK | BTN_SET);
+    /* Re-arm blending before the official menu repaint so the first
+     * post-exit frame already carries the wallpaper (p5_8d/p5_9).  The strict
+     * page-marker and two-blue-line guards keep Live View untouched. */
     feat_menu_bg_set_suspended(0);
 
-    void_fn repaint = (void_fn)FN_UI_REPAINT;
-    repaint();
+    ui_wait_release(BTN_BACK | BTN_SET);
+    ui_sleep_ticks(30u);
 }
 
 /* ---- Module Entry Point ------------------------------------------------ */
@@ -335,6 +392,10 @@ int luminol_main(const luminol_ctx_t *ctx)
     if (!ctx || ctx->api_ver != LUMINOL_API_VER)
         return -1;
     g_ctx = ctx;
+
+    /* 0. QEMU-only: suppress the emulator's missing-media timeout so long
+     *    Hub sessions do not inherit the generic system-error dialog. */
+    qemu_media_timeout_workaround(ctx);
 
     /* 1. Snapshot stock 28-entry sound table before any modification */
     feat_sfx_init();

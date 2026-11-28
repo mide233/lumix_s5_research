@@ -10,15 +10,17 @@ wallpaper bleed onto Live View.
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import os
+import shutil
 import struct
 import subprocess
 import sys
 import time
 import zlib
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageStat
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -105,6 +107,33 @@ def make_test_wallpaper_jpeg() -> bytes:
     return buf.getvalue()
 
 
+WALLPAPER_CACHE_DIR = "/tmp/p5_assets"
+WALLPAPER_CACHE_JPG = os.path.join(WALLPAPER_CACHE_DIR, "wallpaper_baseline.jpg")
+WALLPAPER_CACHE_SHA = WALLPAPER_CACHE_JPG + ".sha256"
+
+
+def load_or_make_test_wallpaper_jpeg() -> bytes:
+    """Return the exact test JPEG, reusing a host-side cache when its hash matches."""
+    os.makedirs(WALLPAPER_CACHE_DIR, exist_ok=True)
+    if os.path.exists(WALLPAPER_CACHE_JPG) and os.path.exists(WALLPAPER_CACHE_SHA):
+        data = open(WALLPAPER_CACHE_JPG, "rb").read()
+        with open(WALLPAPER_CACHE_SHA, "r", encoding="ascii") as f:
+            want = f.read().strip()
+        got = hashlib.sha256(data).hexdigest()
+        if want == got:
+            print(f"Wallpaper JPEG cache HIT: sha256={got}", flush=True)
+            return data
+        print(f"Wallpaper JPEG cache MISMATCH: want={want} got={got}", flush=True)
+    data = make_test_wallpaper_jpeg()
+    got = hashlib.sha256(data).hexdigest()
+    with open(WALLPAPER_CACHE_JPG, "wb") as f:
+        f.write(data)
+    with open(WALLPAPER_CACHE_SHA, "w", encoding="ascii") as f:
+        f.write(got + "\n")
+    print(f"Wallpaper JPEG cache MISS (generated): sha256={got}", flush=True)
+    return data
+
+
 def send_key(qmp_cmd, key: str, hold_ms: int = 320, wait_s: float = 0.85):
     qmp_cmd({
         "execute": "input-send-event",
@@ -133,9 +162,72 @@ def screendump_png(qmp_cmd, name: str) -> str:
     return png_path
 
 
+def wait_for_official_menu_frame(qmp_cmd, name: str, timeout_s: float = 3.0,
+                                 interval_s: float = 0.15):
+    """Bounded host-side settle poll: capture the first completed menu frame.
+
+    QEMU's DMP scanout can expose a transitional official-menu framebuffer for
+    a short while after Save & Exit (light centre panel, black top/sidebar,
+    mean ~8) even though the guest has already returned to the menu.  Polling
+    the display does not touch the guest, SVC writes or the key sequence; it
+    only avoids freezing that transitional frame into p5_8d_after_save.png.
+    """
+    final_path = os.path.join(OUT_DIR, name)
+    probe_ppm = os.path.join(OUT_DIR, "_p5_8d_probe.ppm")
+    deadline = time.monotonic() + timeout_s
+    trace = []
+    best = None
+    best_score = None
+    while True:
+        qmp_cmd({"execute": "screendump", "arguments": {"filename": probe_ppm}})
+        im = Image.open(probe_ppm).convert("RGB")
+        mean = sum(ImageStat.Stat(im).mean) / 3.0
+        panel = im.getpixel((480, 300))
+        top = im.getpixel((820, 24))
+        side = im.getpixel((60, 355))
+        error_dialog = mean < 10.0 and max(panel + top + side) < 32
+        menu_like = min(panel) >= 150 and mean > 20.0 and not error_dialog
+        wallpaper = sum(top) > 30 and sum(side) > 30
+        # At 35% opacity the fully blended 960x640 menu measures ~64 mean;
+        # mid-blend samples are 28..55.  Requiring both wallpaper points and a
+        # settled mean avoids freezing a half-composited frame.
+        settled = menu_like and wallpaper and mean >= 60.0
+        trace.append((round(time.monotonic() - (deadline - timeout_s), 2),
+                      round(mean, 2), panel, top, side))
+        score = (settled, menu_like and wallpaper, menu_like, wallpaper, mean)
+        if best_score is None or score > best_score:
+            best = im.copy()
+            best_score = score
+        if settled:
+            break
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(interval_s)
+
+    best.save(final_path)
+    if os.path.exists(probe_ppm):
+        os.unlink(probe_ppm)
+    print(f"  [shot] {final_path}")
+    print("  p5_8d readiness poll: " + "; ".join(
+        f"t={t:.2f}s mean={m:.2f} panel={p} top={tp} side={sd}"
+        for (t, m, p, tp, sd) in trace), flush=True)
+    return final_path
+
+
 def read_u16(svc: Service, va: int) -> int:
     pa = (va & 0x7FFFFFFF) | 0x80000000
     return struct.unpack("<H", read_bytes(svc, pa, 2))[0]
+
+
+def nm_symbols(elf: str) -> dict:
+    """Resolve .bss statics from the ELF; hardcoded addresses go stale on rebuild."""
+    out = subprocess.check_output(["arm-none-eabi-nm", elf], text=True, errors="replace")
+    syms = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 3:
+            syms[parts[2]] = int(parts[0], 16)
+    return syms
 
 
 def main() -> int:
@@ -148,10 +240,16 @@ def main() -> int:
 
     wav_path = os.path.join(ROOT, "playground/focfx.wav")
     wav_bytes = open(wav_path, "rb").read()
-    jpg_bytes = make_test_wallpaper_jpeg()
+    jpg_bytes = load_or_make_test_wallpaper_jpeg()
     print(f"Prepared test assets: focfx.wav={len(wav_bytes)} B, baseline JPEG={len(jpg_bytes)} B")
 
+    os.makedirs("/tmp/p5_verify", exist_ok=True)
+    p5_flash = "/tmp/p5_verify/flash_full.bin"
+    if not os.path.exists(p5_flash):
+        shutil.copyfile(os.path.join(ROOT, "output/qemu/flash_full.bin"), p5_flash)
+
     env = dict(BASE_ENV)
+    env["PVC03V_FLASH"] = p5_flash
     env["PVC03V_SVC"] = "1"
     env["PVC03V_KEY_TRACE"] = "1"
 
@@ -244,10 +342,10 @@ def main() -> int:
         screendump_png(qmp_cmd, "p5_0_hub.png")
 
         # =====================================================================
-        # FEATURE #4: Memory Diagnostics Viewer (Row 4)
+        # FEATURE #4: Memory Diagnostics Viewer (Row 5)
         # =====================================================================
         print("\n[Feature #4] Testing Memory Diagnostics Viewer...")
-        for _ in range(4):
+        for _ in range(5):
             send_key(qmp_cmd, "down", hold_ms=300, wait_s=0.75)
         send_key(qmp_cmd, "ret", hold_ms=320, wait_s=1.4)
         screendump_png(qmp_cmd, "p5_1_mem_tab0.png")
@@ -260,7 +358,8 @@ def main() -> int:
         # FEATURE #3: Camera Spec Unlocker (Row 3)
         # =====================================================================
         print("\n[Feature #3] Testing Camera Spec Unlocker (6K 3:2 / 5.9K 16:9 + Unlimited Rec)...")
-        send_key(qmp_cmd, "up", hold_ms=300, wait_s=0.85)
+        for _ in range(2):
+            send_key(qmp_cmd, "up", hold_ms=300, wait_s=0.85)
         send_key(qmp_cmd, "ret", hold_ms=320, wait_s=1.4)
         screendump_png(qmp_cmd, "p5_3_spec_stock.png")
 
@@ -313,6 +412,7 @@ def main() -> int:
         pcm_sz = cust_slot1[5]
         print(f"  Custom Slot #1: va={pcm_va:#010x} pa={pcm_pa:#010x} size={pcm_sz} B")
         assert 0x8F000000 <= pcm_pa < 0x8F800000, f"Slot #1 not in scratch RAM: {pcm_pa:#x}"
+        assert not (0x8F0C0000 <= pcm_pa < 0x8F0E0000), "Overlaps LUT work/snap!"
         assert not (0x8F1F0000 <= pcm_pa < 0x8F200000), "Overlaps stack!"
         assert not (0x8F300000 <= pcm_pa < 0x8F301000), "Overlaps diag!"
         assert not (0x8F400000 <= pcm_pa < 0x8F660000), "Overlaps wallpaper!"
@@ -332,9 +432,11 @@ def main() -> int:
         send_key(qmp_cmd, "esc", hold_ms=350, wait_s=1.4)
 
         # Quick check that Memory Diagnostics now lists live custom Slot #1
-        send_key(qmp_cmd, "down", hold_ms=300, wait_s=0.75)
-        send_key(qmp_cmd, "down", hold_ms=300, wait_s=0.75)
-        send_key(qmp_cmd, "ret", hold_ms=320, wait_s=1.4)
+        for _ in range(3):
+            send_key(qmp_cmd, "down", hold_ms=300, wait_s=0.75)
+        # The scan yields every 256 KiB; allow it to finish and the UI task to
+        # re-enter its event loop before sending ESC (otherwise the key is eaten).
+        send_key(qmp_cmd, "ret", hold_ms=320, wait_s=5.0)
         screendump_png(qmp_cmd, "p5_7_mem_after_sfx.png")
         send_key(qmp_cmd, "esc", hold_ms=350, wait_s=1.4)
 
@@ -342,7 +444,7 @@ def main() -> int:
         # FEATURE #1: Official Menu Translucent Photo Wallpaper (Row 1)
         # =====================================================================
         print("\n[Feature #1] Testing Official Main Menu Wallpaper (Baseline JPEG -> 0x8F400000)...")
-        for _ in range(3):
+        for _ in range(4):
             send_key(qmp_cmd, "up", hold_ms=340, wait_s=0.9)
         send_key(qmp_cmd, "ret", hold_ms=340, wait_s=1.5)
         screendump_png(qmp_cmd, "p5_8a_bg_enter.png")
@@ -364,11 +466,48 @@ def main() -> int:
         send_key(qmp_cmd, "right", hold_ms=300, wait_s=0.9)
         screendump_png(qmp_cmd, "p5_8_bg_ui.png")
 
-        # Return to Hub -> Row 6 (Save to eep_ow & Exit) -> SET
+        # Return to Hub -> Row 7 (Save to eep_ow & Exit) -> SET
         send_key(qmp_cmd, "esc", hold_ms=350, wait_s=1.4)
-        for _ in range(5):
+        for _ in range(6):
             send_key(qmp_cmd, "down", hold_ms=300, wait_s=0.75)
         send_key(qmp_cmd, "ret", hold_ms=320, wait_s=3.5)
+        p8d = wait_for_official_menu_frame(qmp_cmd, "p5_8d_after_save.png")
+        im8d = Image.open(p8d).convert("RGB")
+        mean8d = sum(ImageStat.Stat(im8d).mean) / 3.0
+        p8d_top = im8d.getpixel((820, 24))
+        p8d_side = im8d.getpixel((60, 355))
+        p8d_wallpaper = sum(p8d_top) > 30 and sum(p8d_side) > 30
+        print(
+            f"  p5_8d mean={mean8d:.2f} px(480,300)={im8d.getpixel((480, 300))} "
+            f"px(60,355)={p8d_side} px(820,24)={p8d_top} "
+            f"wallpaper={'YES' if p8d_wallpaper else 'NO'} "
+            f"-> {'ERROR DIALOG' if mean8d < 10.0 else 'CLEAN OFFICIAL MENU'}",
+            flush=True,
+        )
+
+        # Debug: determine whether we exited to the official menu, hit a save error,
+        # or crashed after Save & Exit. Symbol addresses come from the fresh ELF.
+        # NOTE: SVC reads the physical alias; dirty guest cache lines may not be
+        # written back yet, so swap_hits/bg_flags can lag the live value.
+        d_after = read_diag(svc)
+        eep_after = read_bytes(svc, EEP_SLOT_PA, 64)
+        magic_after, ver_after, sz_after, cnt_after, crc_after = struct.unpack_from(
+            "<IHHII", eep_after, 0)
+        lut_bytes = eep_after[0x20:0x23]
+        syms = nm_symbols(os.path.join(ROOT, "output/luminol/mod_luminol_menu.elf"))
+        swap_pa = (syms["g_swap_hits"] & 0x7FFFFFFF) | 0x80000000
+        bg_pa = (syms["g_bg_enabled"] & 0x7FFFFFFF) | 0x80000000
+        swap_hits = struct.unpack("<I", read_bytes(svc, swap_pa, 4))[0]
+        bg_flags = read_bytes(svc, bg_pa, 3)
+        hook_lut = read_bytes(svc, 0x868243C0, 4)
+        print(
+            f"  post-save diag.menu={d_after['reserved'][4]} "
+            f"eep magic={magic_after:#x} ver={ver_after} sz={sz_after} "
+            f"cnt={cnt_after} crc={crc_after:#x} lut={lut_bytes.hex()} "
+            f"swap_hits={swap_hits} bg_flags={bg_flags.hex()} "
+            f"lut_hook={hook_lut.hex()}",
+            flush=True,
+        )
 
         # Trigger one D-pad movement in Official Main Menu so the pre-swap hook renders fresh frames
         send_key(qmp_cmd, "up", hold_ms=400, wait_s=1.5)

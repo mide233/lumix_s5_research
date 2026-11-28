@@ -14,6 +14,7 @@ Verifies:
 from __future__ import annotations
 
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -76,7 +77,13 @@ def main() -> int:
         if os.path.exists(p):
             os.unlink(p)
 
+    os.makedirs("/tmp/p5_menu_verify", exist_ok=True)
+    menu_flash = "/tmp/p5_menu_verify/flash_full.bin"
+    if not os.path.exists(menu_flash):
+        shutil.copyfile(os.path.join(ROOT, "output/qemu/flash_full.bin"), menu_flash)
+
     env = dict(BASE_ENV)
+    env["PVC03V_FLASH"] = menu_flash
     env["PVC03V_SVC"] = "1"
     env["PVC03V_DMP_TRACE"] = "1"
     env["PVC03V_KEY_TRACE"] = "1"

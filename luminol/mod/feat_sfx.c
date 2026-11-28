@@ -9,7 +9,8 @@
  *   - Built-in RIFF/WAVE parser: 16-bit mono/stereo downmix + linear resampler to
  *     44,100 Hz mono s16le (capped at 3.0 s = 132,300 samples = 264,600 bytes).
  *   - Guarded 1 KiB-aligned LMXTSLOT allocator inside [0x8F000000, 0x8F800000) with
- *     2,048-byte zero silent DMA tail, avoiding Luminol stack/diag/wallpaper & live slots.
+ *     2,048-byte zero silent DMA tail, avoiding every registered Luminol region
+ *     (LUT work/snap, stack, diag, wallpaper) and all live slots.
  *   - Supports per-slot a:\LUMINOL\SFX\XX.WAV with automatic fallback to CUSTOM.WAV.
  */
 #include <stddef.h>
@@ -140,14 +141,19 @@ uint32_t feat_sfx_custom_count(void)
     return n;
 }
 
-/* Returns 1 if [cand_start, cand_end) conflicts with any reserved region,
- * any other live sound-table slot, or any LMXTSLOT header for a different index. */
+/* Returns 1 if [cand_start, cand_end) conflicts with any registered Luminol
+ * region, any other live sound-table slot, or any LMXTSLOT header for a
+ * different index. */
 static int range_conflicts(uint32_t idx, uint32_t cand_start, uint32_t cand_end, int menu_bg_active)
 {
     if (cand_start < SCRATCH_PHYS_START || cand_end > SCRATCH_PHYS_END || cand_end <= cand_start)
         return 1;
-    if (feat_mem_is_reserved(cand_start, cand_end, menu_bg_active))
+
+    /* (0) Every registered Luminol region is busy unconditionally: LUT work/snap,
+     *     stack, diag and wallpaper. This must run before the slot checks. */
+    if (lmn_region_overlaps(cand_start, cand_end))
         return 1;
+    (void)menu_bg_active; /* wallpaper reservation is unconditional in the registry */
 
     const volatile s5_sound_entry_t *tbl = (const volatile s5_sound_entry_t *)SOUND_TABLE_VA;
     for (uint32_t i = 0u; i < SOUND_SLOT_COUNT; i++) {
@@ -190,8 +196,16 @@ static uint32_t alloc_sfx_region(uint32_t idx, uint32_t samples, int menu_bg_act
         }
     }
 
-    /* 2. First-fit 1 KiB-aligned scan across [0x8F000000, 0x8F800000) */
-    for (uint32_t a = SCRATCH_PHYS_START; a + need <= SCRATCH_PHYS_END; a += SCRATCH_BLOCK_SIZE) {
+    /* 2. First-fit 1 KiB-aligned scan.  Start above the Luminol stack region
+     * [0x8F1F0000,0x8F200000): a 3 s 44.1 kHz slot (126,976 B PCM + 2 KiB
+     * tail) otherwise ends at 0x8F1F0810 and overlaps the live stack by
+     * 0x810 bytes, corrupting stack frames depending on call depth.  Wrap
+     * around to the low pool only if the upper window is full. */
+    for (uint32_t a = LMN_STACK_PHYS_END; a + need <= SCRATCH_PHYS_END; a += SCRATCH_BLOCK_SIZE) {
+        if (!range_conflicts(idx, a, a + need, menu_bg_active))
+            return a;
+    }
+    for (uint32_t a = SCRATCH_PHYS_START; a + need <= LMN_STACK_PHYS_START; a += SCRATCH_BLOCK_SIZE) {
         if (!range_conflicts(idx, a, a + need, menu_bg_active))
             return a;
     }

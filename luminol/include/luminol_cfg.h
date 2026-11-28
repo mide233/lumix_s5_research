@@ -43,7 +43,12 @@ typedef struct {
     uint8_t  spec_unlock_enable; /* +0x19: 0 = Stock, 1 = OpenGate 6K/5.9K + Unlimited Rec */
     uint8_t  reserved_pad[2];    /* +0x1A..+0x1B: alignment pad (0) */
     uint32_t sfx_slot_mask;      /* +0x1C: 28-bit bitmask of sound slots 0..27 to replace */
-    uint8_t  reserved[32];       /* +0x20..+0x3F: reserved for future phases */
+
+    /* ---- Phase 6 feature settings (uses former reserved[32], keeps 64B v1 layout!) ---- */
+    uint8_t  lut_enable;         /* +0x20: 0 = Off, 1 = Real-Time 3D LUT JPEG Direct Output */
+    uint8_t  lut_mode;           /* +0x21: 0 = Fast 9x9x33 YUV, 1 = Lossless 9^3 RGB */
+    uint8_t  lut_playback_fix;   /* +0x22: 0 = Playback double-LUT fix ON (default), 1 = OFF */
+    uint8_t  reserved[29];       /* +0x23..+0x3F: reserved for future phases */
 } luminol_cfg_t;
 
 _Static_assert(sizeof(luminol_cfg_t) == 64u,

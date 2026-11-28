@@ -55,6 +55,36 @@ void mem_zero(void *dst, uint32_t n)
         d[i] = 0u;
 }
 
+/* ---- Fixed scratch reservation registry (single source of truth) -------- */
+/* These ranges are always reserved, even while a feature is disabled: the SFX
+ * first-fit allocator must never hand them out, and MemDiag renders them as
+ * Luminol system memory. Physical addresses only (see ui_gfx.h). */
+static const lmn_region_t k_lmn_regions[] = {
+    { 0x8F0C0000u, 0x8F0D0000u }, /* LUT work table (feat_lut.c g_lut_work) */
+    { 0x8F0D0000u, 0x8F0E0000u }, /* LUT slot snapshots (feat_lut.c g_slot_snap) */
+    { LMN_STACK_PHYS_START, LMN_STACK_PHYS_END },
+    { LMN_DIAG_PHYS_START, LMN_DIAG_PHYS_END },
+    { LMN_BG_PHYS_START, LMN_BG_PHYS_END },
+};
+
+const lmn_region_t *lmn_regions(uint32_t *count)
+{
+    if (count)
+        *count = (uint32_t)(sizeof(k_lmn_regions) / sizeof(k_lmn_regions[0]));
+    return k_lmn_regions;
+}
+
+int lmn_region_overlaps(uint32_t phys_start, uint32_t phys_end)
+{
+    if (phys_end <= phys_start)
+        return 0;
+    for (uint32_t i = 0u; i < sizeof(k_lmn_regions) / sizeof(k_lmn_regions[0]); i++) {
+        if (phys_start < k_lmn_regions[i].end && k_lmn_regions[i].start < phys_end)
+            return 1;
+    }
+    return 0;
+}
+
 void u32_to_dec(uint32_t v, char *buf)
 {
     char tmp[12];
@@ -265,6 +295,24 @@ void ui_sleep_ticks(uint32_t ticks)
 {
     sleep_fn fn = (sleep_fn)FN_SLEEP_MS;
     fn(ticks);
+}
+
+uint32_t ui_now32(void)
+{
+    /* CNTVCT is synchronized across all four cores; CNTPCT can carry a
+     * per-core offset and makes a task that migrates look like it has been
+     * running for hours. */
+    uint32_t lo, hi;
+    __asm__ volatile ("mrrc p15, 1, %0, %1, c14" : "=r"(lo), "=r"(hi));
+    (void)hi;
+    return lo;
+}
+
+uint32_t ui_timer_freq(void)
+{
+    uint32_t f;
+    __asm__ volatile ("mrc p15, 0, %0, c14, c0, 0" : "=r"(f));
+    return (f >= 1000000u && f <= 200000000u) ? f : 0u;
 }
 
 int ui_power_switch_is_off(void)

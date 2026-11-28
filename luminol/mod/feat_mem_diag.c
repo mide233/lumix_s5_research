@@ -1,8 +1,8 @@
 /* feat_mem_diag.c — Read-only 8 MiB scratch RAM scanner & visual diagnostics UI.
  *
  * Scans [0x8F000000, 0x8F800000) (8,192 x 1 KiB blocks), compatible with
- * playground/Lumix_Tool/app/memory.mjs while strictly recognizing Luminol's
- * reserved Stack (0x8F1F0000), Diag (0x8F300000), and Menu Wallpaper (0x8F400000).
+ * playground/Lumix_Tool/app/memory.mjs while strictly recognizing every region
+ * registered in the shared scratch reservation registry (ui_gfx.c).
  */
 #include <stddef.h>
 #include "feat_mem_diag.h"
@@ -14,18 +14,33 @@
 #define LMXT_TAIL_BYTES 2048u
 #define LMXT_MAX_SAMPLES (3u * 44100u)
 
-/* Cached block map (8 KiB in BSS — fits easily in 252 KiB WIN0!) */
-static uint8_t g_blk_kind[SCRATCH_TOTAL_BLOCKS];
+/* Raw scan classes (2-bit map stores MEM_KIND_*). */
+#define RAW_FREE55      0u
+#define RAW_ZERO        1u
+#define RAW_DATA        2u
+#define RAW_SFX         3u
+
+/* Packed 2-bit classification map: 8,192 blocks x 2 bits = 2,048 B.
+ * Kept strictly stack-local: neither .bss nor the 8 MiB pool is touched by
+ * the scan. The map is scratch only; the summary/runs in `out` are the
+ * persistent result. */
+
+static inline void kind_set(uint8_t *map, uint32_t b, uint8_t k)
+{
+    uint32_t sh = (b & 3u) * 2u;
+    map[b >> 2] = (uint8_t)((map[b >> 2] & ~(3u << sh)) |
+                            ((uint32_t)(k & 3u) << sh));
+}
+
+static inline uint8_t kind_get(const uint8_t *map, uint32_t b)
+{
+    return (uint8_t)((map[b >> 2] >> ((b & 3u) * 2u)) & 3u);
+}
 
 int feat_mem_is_reserved(uint32_t phys_start, uint32_t phys_end, int menu_bg_active)
 {
-    if (phys_start < LMN_STACK_PHYS_END && LMN_STACK_PHYS_START < phys_end)
-        return 1;
-    if (phys_start < LMN_DIAG_PHYS_END && LMN_DIAG_PHYS_START < phys_end)
-        return 1;
-    if (menu_bg_active && phys_start < LMN_BG_PHYS_END && LMN_BG_PHYS_START < phys_end)
-        return 1;
-    return 0;
+    (void)menu_bg_active; /* wallpaper is registered; kept for API compatibility */
+    return lmn_region_overlaps(phys_start, phys_end);
 }
 
 static int is_lmxt_header(const volatile uint32_t *p)
@@ -41,19 +56,19 @@ static uint8_t classify_1k(uint32_t phys_addr)
 {
     const volatile uint32_t *p = (const volatile uint32_t *)phys_addr;
     if (is_lmxt_header(p))
-        return MEM_KIND_SFX;
+        return RAW_SFX;
     uint32_t first = p[0];
     if (first == 0x55555555u || first == 0x00000000u) {
         for (uint32_t i = 1u; i < 256u; i++) {
             if (p[i] != first)
-                return MEM_KIND_DATA;
+                return RAW_DATA;
         }
-        return (first == 0x55555555u) ? MEM_KIND_FREE55 : MEM_KIND_ZERO;
+        return (first == 0x55555555u) ? RAW_FREE55 : RAW_ZERO;
     }
-    return MEM_KIND_DATA;
+    return RAW_DATA;
 }
 
-static void mark_blocks(uint32_t phys_start, uint32_t phys_end, uint8_t kind)
+static void mark_blocks(uint8_t *map, uint32_t phys_start, uint32_t phys_end, uint8_t kind)
 {
     if (phys_end <= SCRATCH_PHYS_START || phys_start >= SCRATCH_PHYS_END)
         return;
@@ -66,53 +81,98 @@ static void mark_blocks(uint32_t phys_start, uint32_t phys_end, uint8_t kind)
     if (b1 > SCRATCH_TOTAL_BLOCKS)
         b1 = SCRATCH_TOTAL_BLOCKS;
     for (uint32_t b = b0; b < b1; b++)
-        g_blk_kind[b] = kind;
+        kind_set(map, b, kind);
 }
 
 void feat_mem_diag_scan(mem_diag_summary_t *out, int menu_bg_active)
 {
+    (void)menu_bg_active; /* every reserved region is registered unconditionally */
+    uint8_t blk_kind[MEM_KIND_MAP_BYTES];
     mem_zero(out, sizeof(*out));
     out->total_kib = SCRATCH_TOTAL_BLOCKS;
 
-    /* 1. Raw read-only 1 KiB classification across 8 MiB */
-    for (uint32_t b = 0u; b < SCRATCH_TOTAL_BLOCKS; b++) {
-        uint32_t addr = SCRATCH_PHYS_START + b * SCRATCH_BLOCK_SIZE;
-        g_blk_kind[b] = classify_1k(addr);
-    }
-
-    /* 2. Overlay live sound-table allocations in 0x8F000000..0x8F800000 */
-    const volatile s5_sound_entry_t *tbl = (const volatile s5_sound_entry_t *)SOUND_TABLE_VA;
+    /* 0. Resolve live sound-table PCM ranges BEFORE scanning. A live slot may
+     *    be the audio DMA target; reading it while the audio task is active can
+     *    disturb the official stream. Classify those blocks as SFX without
+     *    touching their contents, and reuse the ranges for the overlay below. */
+    const volatile s5_sound_entry_t *tbl =
+        (const volatile s5_sound_entry_t *)SOUND_TABLE_VA;
+    struct { uint32_t start, end; } sfx_live[SOUND_SLOT_COUNT];
+    uint32_t sfx_live_count = 0u;
     for (uint32_t i = 0u; i < SOUND_SLOT_COUNT; i++) {
         uint32_t pcm = (tbl[i].addr & 0x7FFFFFFFu) | 0x80000000u;
         uint32_t sz  = tbl[i].size;
-        if (pcm >= SCRATCH_PHYS_START && pcm < SCRATCH_PHYS_END && sz > 0u && sz <= 0x100000u) {
-            uint32_t st = (pcm >= SCRATCH_PHYS_START + 16u) ? (pcm - 16u) : SCRATCH_PHYS_START;
+        if (pcm >= SCRATCH_PHYS_START && pcm < SCRATCH_PHYS_END &&
+            sz > 0u && sz <= 0x100000u) {
+            uint32_t st = (pcm >= SCRATCH_PHYS_START + 16u) ? (pcm - 16u)
+                                                             : SCRATCH_PHYS_START;
             uint32_t en = pcm + sz + LMXT_TAIL_BYTES;
-            mark_blocks(st, en, MEM_KIND_SFX);
-            out->sfx_live_count++;
+            if (en > SCRATCH_PHYS_END)
+                en = SCRATCH_PHYS_END;
+            if (st < en) {
+                sfx_live[sfx_live_count].start = st;
+                sfx_live[sfx_live_count].end   = en;
+                sfx_live_count++;
+            }
         }
     }
 
-    /* 3. Overlay Luminol hard-reserved regions */
-    mark_blocks(LMN_STACK_PHYS_START, LMN_STACK_PHYS_END, MEM_KIND_LMN_SYS);
-    mark_blocks(LMN_DIAG_PHYS_START, LMN_DIAG_PHYS_END, MEM_KIND_LMN_SYS);
-    if (menu_bg_active)
-        mark_blocks(LMN_BG_PHYS_START, LMN_BG_PHYS_END, MEM_KIND_LMN_SYS);
+    /* 1. Raw read-only 1 KiB classification across 8 MiB. 0x55-fill and
+     *    all-zero both map to FREE; their split is kept for statistics.
+     *    Live SFX/DMA blocks are skipped so this stays a pure metadata scan. */
+    for (uint32_t b = 0u; b < SCRATCH_TOTAL_BLOCKS; b++) {
+        /* Yield every 256 KiB so the live audio/UI tasks are not starved by the
+         * full 8 MiB scan (the second scan runs while a custom SFX slot is live). */
+        if ((b & 255u) == 0u)
+            ui_sleep_ticks(1u);
+        uint32_t addr = SCRATCH_PHYS_START + b * SCRATCH_BLOCK_SIZE;
+        uint32_t block_end = addr + SCRATCH_BLOCK_SIZE;
+        uint32_t j;
+        for (j = 0u; j < sfx_live_count; j++) {
+            if (addr < sfx_live[j].end && sfx_live[j].start < block_end)
+                break;
+        }
+        if (j < sfx_live_count) {
+            kind_set(blk_kind, b, MEM_KIND_SFX);
+            continue;
+        }
+        uint8_t raw = classify_1k(addr);
+        if (raw == RAW_FREE55) {
+            out->free55_kib++;
+            kind_set(blk_kind, b, MEM_KIND_FREE);
+        } else if (raw == RAW_ZERO) {
+            out->zero_kib++;
+            kind_set(blk_kind, b, MEM_KIND_FREE);
+        } else if (raw == RAW_SFX) {
+            kind_set(blk_kind, b, MEM_KIND_SFX);
+        } else {
+            kind_set(blk_kind, b, MEM_KIND_DATA);
+        }
+    }
+
+    /* 2. Overlay live sound-table allocations (already resolved above) */
+    for (uint32_t i = 0u; i < sfx_live_count; i++)
+        mark_blocks(blk_kind, sfx_live[i].start, sfx_live[i].end, MEM_KIND_SFX);
+    out->sfx_live_count = sfx_live_count;
+
+    /* 3. Overlay every registered Luminol-reserved region */
+    uint32_t nreg = 0u;
+    const lmn_region_t *reg = lmn_regions(&nreg);
+    for (uint32_t i = 0u; i < nreg; i++)
+        mark_blocks(blk_kind, reg[i].start, reg[i].end, MEM_KIND_LMN_SYS);
 
     /* 4. Aggregate stats, largest contiguous writable span, and merged runs */
     uint32_t cur_free = 0u;
     uint32_t run_start_b = 0u;
-    uint8_t  run_kind = g_blk_kind[0];
+    uint8_t  run_kind = kind_get(blk_kind, 0);
 
     for (uint32_t b = 0u; b < SCRATCH_TOTAL_BLOCKS; b++) {
-        uint8_t k = g_blk_kind[b];
-        if (k == MEM_KIND_FREE55)      out->free55_kib++;
-        else if (k == MEM_KIND_ZERO)   out->zero_kib++;
-        else if (k == MEM_KIND_DATA)   out->data_kib++;
+        uint8_t k = kind_get(blk_kind, b);
+        if (k == MEM_KIND_DATA)        out->data_kib++;
         else if (k == MEM_KIND_SFX)    out->sfx_kib++;
-        else                           out->lmn_sys_kib++;
+        else if (k == MEM_KIND_LMN_SYS) out->lmn_sys_kib++;
 
-        if (k == MEM_KIND_FREE55 || k == MEM_KIND_ZERO || k == MEM_KIND_DATA) {
+        if (k == MEM_KIND_FREE || k == MEM_KIND_DATA) {
             out->writable_kib++;
             cur_free++;
             if (cur_free > out->largest_free_kib)
@@ -145,8 +205,7 @@ void feat_mem_diag_scan(mem_diag_summary_t *out, int menu_bg_active)
 static const char *kind_label(uint8_t k)
 {
     switch (k) {
-    case MEM_KIND_FREE55:  return "Free(0x55)";
-    case MEM_KIND_ZERO:    return "Zero";
+    case MEM_KIND_FREE:    return "Free";
     case MEM_KIND_DATA:    return "Data";
     case MEM_KIND_SFX:     return "SFX/Slot";
     case MEM_KIND_LMN_SYS: return "Luminol";
@@ -157,8 +216,7 @@ static const char *kind_label(uint8_t k)
 static uint32_t kind_color(uint8_t k)
 {
     switch (k) {
-    case MEM_KIND_FREE55:  return COL_GREEN;
-    case MEM_KIND_ZERO:    return COL_AMBER;
+    case MEM_KIND_FREE:    return COL_GREEN;
     case MEM_KIND_DATA:    return COL_SLATE;
     case MEM_KIND_SFX:     return COL_ACCENT;
     case MEM_KIND_LMN_SYS: return S5_RGB(0xA8, 0x55, 0xF7); /* Purple for Luminol reserved */
@@ -242,10 +300,10 @@ static void render_mem_diag(const mem_diag_summary_t *sum, int tab, int scroll,
     ui_draw_border(bar_x, bar_y, bar_w, bar_h, COL_TXT_DIM);
 
     /* Legend color chips */
-    static const uint8_t leg_kinds[5] = {
-        MEM_KIND_FREE55, MEM_KIND_ZERO, MEM_KIND_DATA, MEM_KIND_SFX, MEM_KIND_LMN_SYS
+    static const uint8_t leg_kinds[4] = {
+        MEM_KIND_FREE, MEM_KIND_DATA, MEM_KIND_SFX, MEM_KIND_LMN_SYS
     };
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 4; i++) {
         uint32_t lx = 48u + (uint32_t)i * 172u;
         ui_fill_rect(lx, 260u, 14u, 14u, kind_color(leg_kinds[i]));
     }
@@ -293,14 +351,16 @@ static void render_mem_diag(const mem_diag_summary_t *sum, int tab, int scroll,
         ui_fdl_text(438, 186, 18, COL_TXT_DIM, "0x8F400000 (4 MiB)");
         ui_fdl_text(808, 186, 18, COL_TXT_HI, "0x8F800000");
 
-        /* Legend labels */
-        static const char *const leg_names[5] = {
-            "Free 0x55", "Zero 0x00", "Data", "SFX/Slot", "Luminol"
+        /* Legend labels (0x55 and zero are both FREE in the packed map).
+         * The Free value is post-overlay so the four totals sum to 8,192K;
+         * the raw 0x55/zero split remains available in MEM_DIAG.TXT. */
+        static const char *const leg_names[4] = {
+            "Free", "Data", "SFX/Slot", "Luminol"
         };
-        const uint32_t leg_vals[5] = {
-            sum->free55_kib, sum->zero_kib, sum->data_kib, sum->sfx_kib, sum->lmn_sys_kib
+        const uint32_t leg_vals[4] = {
+            sum->writable_kib - sum->data_kib, sum->data_kib, sum->sfx_kib, sum->lmn_sys_kib
         };
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < 4; i++) {
             int32_t lx = 68 + i * 172;
             p = str_append(line, line + sizeof(line), leg_names[i]);
             p = str_append(p, line + sizeof(line), " ");
@@ -316,8 +376,8 @@ static void render_mem_diag(const mem_diag_summary_t *sum, int tab, int scroll,
         if (tab == 0) {
             ui_fdl_text(48, 352, 20, COL_ACCENT, "Luminol System Map:");
             ui_fdl_text(48, 382, 19, COL_TXT_HI, "Stub: 0x06351000 (1.4K)   WIN0: 0x06374000 (240K)   eep_ow: 0x062BA000 (OK)");
-            p = str_append(line, line + sizeof(line), "Stack: 0x8F1F0000 (64K)   Diag: 0x8F300000 (4K)   Wallpaper: ");
-            str_append(p, line + sizeof(line), menu_bg_active ? "0x8F400000 (2432K ON)" : "OFF");
+            p = str_append(line, line + sizeof(line), "LUT: 8F0C/8F0D (128K)  Stack: 8F1F (64K)  Diag: 8F30 (4K)  BG: 8F40 (");
+            str_append(p, line + sizeof(line), menu_bg_active ? "2432K ON)" : "OFF)");
             ui_fdl_text(48, 412, 19, COL_TXT_DIM, line);
 
             ui_fdl_text(48, 448, 20, COL_ACCENT, "Live Custom Sound Allocations (0x06E35100 -> 0x8F):");
