@@ -49,6 +49,7 @@
 | `notes/LUMINOL_PHASE6_HANDOFF.md` | **Phase 6 最终交接说明**（已完成/最终构建/验收结果/集成期关键修复/真机注意） |
 | `notes/LUMINOL_PHASE6_LUT_PLAN.md` | **Luminol Phase 6：机内实时 3D LUT 直出（LUT Direct）实施计划与最终验收**（`0x068243C0` CDU Hook、Fast/Lossless/黑白三通道、回放防二次叠加 `0x066AE770`、板载 `.CUBE`/`.VLT` 解析与内置预设） |
 | `notes/LUMINOL_STABILITY_PLAYBOOK.md` | **Luminol 稳定性工程手册**（权威内存地图、四道门禁、Scratch 预留 API、Save & Exit 状态机、Wallpaper 管线、测试框架规范、回归矩阵、20+ 陷阱、Q1–Q35 逐条索引）——**新功能动内存之前必读** |
+| `notes/HANDOFF_2026-11-29_NEXT_AGENT.md` | **给下一个 agent 的交接说明**（当前构建/提交、真机 Save & Exit 风险、RAM ONLY 安全改动、NAND/lens_hist 调查、未闭合项、下一步顺序）——**接手先读** |
 | `notes/LUMINOL_DEV_HARNESS_AND_ASSETS.md` | **开发/测试基础设施与构建产物手册**（SVC `0x5C`/`0x9C` 帧协议、GDB `0x0F180000` 蹦床、`read_diag()` 96 B 结构、`PROG_LUM` 陷阱、58 个 `PVC03V_*` 开关、产物清单、端口分配、eep_ow 分区布局）——**写新测试前必读** |
 | `notes/LUMINOL_DEV_INFRA_AUDIT.md` | **开发/测试基础设施审计与分层工作流**（doctor 24 项门禁、minimal vs canonical 边界、failure bundle、45/60/30 min 时间盒、P0/P1/P2 差距、QEMU vs 真机复测清单）——**定位 P5/P6 问题前必读** |
 | `notes/LUMINOL_LESSONS_LEARNED.md` | **Phase 5/6 经验教训与调试规范**：时间盒、决策树、常见反模式、提交前检查清单 —— 调试前必读 |
