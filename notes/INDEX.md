@@ -61,6 +61,10 @@
 | `notes/EXP04B_SDHCI_PROBE.md` | **EXP-04 动态续作**：E1 对 `0x08AB0EB5` 的写观察点为负（含正控制）；E2 确认 DTB 三个 `panasonic,sdhci` 节点与 RTOS SDHI 表 `0x06A17F14`；E3 私有 QEMU media-event stub 在 stock program 上消除 `0x067B0064` 假错误（对照仍弹） |
 | `notes/EXP02B_MENU_PREDICATE_HOOK.md` | **壁纸菜单判据与 hook 生命周期修复实测**（page marker + 双蓝线；`surf+0x0E` 目标 FB 单次 blend；5/5 blended、no=0；canonical 2/2 PASS） |
 | `notes/EXP_FOLLOWUPS_2026-11-29.md` | **EXP-01b/06/08/09/10/05 静态续作**（eep_act 布尔标志、`0x068324CB` 128 KiB shadow flush、RAM/flash 方向修正、postboot 28 B LOAD 头） |
+| `notes/NAND_CONTROLLER_AND_LAYOUT.md` | **raw parallel NAND 控制器与完整布局**（`0x70021000`、2048+64 OOB、64 page/128 KiB erase block、128 MiB、FTL log-structured+COW、48 分区/aperture 表、`lens_hist`） |
+| `notes/OFFICIAL_SETTINGS_PERSISTENCE.md` | **官方设置持久化与 `0x068324CB` 深挖**（640 KiB eep/history/lens flush、menu_save 512 B 日志、A/B/`0xDF19`、Luminol `lens_hist` 污染与安全改造建议） |
+| `notes/REAL_HW_SAVE_EXIT_INVESTIGATION.md` | **真机 Save & Exit 重启/死机调查**（官方 commit 调用链、watchdog/mutex/NAND 假设、T1/T2/T3 安全测试矩阵） |
+| `notes/REAL_HARDWARE_TEST_PLAN_2026-11-29.md` | **DC-S5 真机测试清单**（Batch 1 启动/8 行 Hub/持久化，Batch 2 壁纸/SFX/Spec/MemDiag，Batch 3 LUT，Batch 4 压力/回滚，停止条件与记录模板） |
 | `notes/PROGRAM_RAM_IMAGE_DELTA.md` | **`program.bin` 镜像 vs 真机 RAM 的 182 页差异实测**（5 个差异簇、官方 `0x068321B2` 装载器定位、Stub 洞真实下界 `0x06350400`、构建戳差异、待验证 D1–D6） |
 | `notes/CUSTOM_FW_AND_SD_EXPLORATION.md` | **定制固件（`Ver.2.7`→方案 B→官方菜单直刷 `Ver.2.8`）与零注入 SD 侧载完整实录**（含 QEMU 实拍、48 分区审计、真机全流程验收） |
 | `notes/SD_MODLOADER_PLAN.md` | **Luminol 常驻 SD 自定义二进制加载器（`LUMINOL.BIN` / `LMNL`）架构设计与实施计划**（Phase 0 实证地址总账、绿区挂载 Hook、VFS API、4 核清缓存与 `Q.MENU` 安全跳过键） |
