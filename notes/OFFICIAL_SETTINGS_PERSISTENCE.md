@@ -779,7 +779,7 @@ env PVC03V_FLASH_ALLOW_WRITE=1 PVC03V_FLASH_SAVE=/tmp/eepq2/saved.bin \
 
 ---
 
-## 14. 官方菜单零写盘实证、SD VFS 缺陷修复与 `SD + AUTO` 优雅持久化（2026-11-29）
+## 14. 官方菜单零写盘实证、SD VFS 缺陷修复与 `SD + AUTO` 优雅持久化（2026-11-29）【历史:三档模型已被 §16 的 SD-only 取代】
 
 ### 14.1 四项闭环实证（解除 §10 U1/U4 关键未知）
 
@@ -793,7 +793,10 @@ env PVC03V_FLASH_ALLOW_WRITE=1 PVC03V_FLASH_SAVE=/tmp/eepq2/saved.bin \
    - 修复前 `ui_sd_open()` 对写模式误传 `disp=2`，会导致新建 `MEM_DIAG.TXT` / `LUMINOL.CFG` 失败；现已修正为 `disp = (mode == 0) ? 2 : 1`，并新增 `ui_sd_mkdir(ctx, "LUMINOL")`（仅在 `ctx->drive <= 1` 时调用 `0x065C6CFD`）。
 4. **过往版本不可恢复校准数据安全审计【已实测 + 代码推导】**：逐分区对比真机 `output/s5_program_ram.bin` 与官方模板及 `luminol/` 全部历史提交：`eep_adj`（`13,273 B` 单机校准）、`eep_fix`（`32,017 B` 机身固定参数）、`ninsho_db`/`wifi_info`/`loader1..3`/`dram_sleep` 及 `eep_ow` 其余校准页**从未被任何历史版本触碰**；唯一发生过写入污染的 `lens_hist`（`0x20E0000`）在真机原本全 `0x00`、非校准数据且 100% 可恢复。
 
-### 14.2 最终落地的三档优雅持久化架构（`mod_luminol_menu.c`, `luminol_cfg.h`）
+### 14.2 三档优雅持久化架构（**历史设计,已被 §16 的 SD-only 取代**）
+
+> [!WARNING]
+> 下表是 2026-11-29 的设计快照。2026-11-30 起：`persist_mode` 只剩 `RAM_ONLY=1` / `SD_AUTO=2`（`EEP_LITE` 已删除）；**永不写 `eep_ow` 影子**（官方关机 `0x066BFE9A` 会把 640 KiB 影子刷进 NAND）；Hub 第 7 行 "Save Settings & Exit" 已删除，BACK 即保存。当前模型只看 §16。
 
 保持 `sizeof(luminol_cfg_t) == 64`、`LUMINOL_CFG_VER == 1`、`0x062BA1FE == 0xDF19` 100% 向后兼容：
 
@@ -810,7 +813,7 @@ env PVC03V_FLASH_ALLOW_WRITE=1 PVC03V_FLASH_SAVE=/tmp/eepq2/saved.bin \
   - Case 3（`RAM ONLY`）：`rc=0, sd_writes=0, PROGRAM=0, ERASE=0`；
   - Case 4（`EEP LITE`）：`rc=0`, 精确 `PROGRAM=128, ERASE=2` 严格限定 `L=109, 110`。
 
-## 15. `EEP LITE` 粘锁成因与改为非阻塞取锁（2026-11-29）
+## 15. `EEP LITE` 粘锁成因与改为非阻塞取锁（2026-11-29）【历史:`EEP LITE` 已删除】
 
 **【代码推导 + 一次 QEMU 实测超时】** `cfg_commit_lite_nand()` 原来调用官方包装器 `0x066C23AC`：
 反汇编其为 `TX_MUTEX_GET(handle, wait = 0xFFFFFFFF)`，即**永久等待**。模块运行时 UI 任务处于被挂起状态，
@@ -824,3 +827,62 @@ env PVC03V_FLASH_ALLOW_WRITE=1 PVC03V_FLASH_SAVE=/tmp/eepq2/saved.bin \
   - 返回非 0（忙）→ **跳过 NAND 这一半**并返回 `-3`，界面提示 `eep busy: NAND skipped (RAM+SD kept)!`。
 - 丢掉的只是"本次立即落盘"，RAM 影子与 SD 文件都已写好，下次保存/关机再同步即可，
   **绝不会为了写一次 512 B 而把相机卡死**。
+
+## 16. Luminol 在 NAND 上到底写过什么，以及如何清理（2026-11-30 定论）
+
+> 本节回答一个具体问题：**"我该怎么把 Luminol 之前改过的 NAND 恢复原状？"**
+> 结论先行：**Luminol 从未修改过任何不可恢复的出厂数据**；被写过的只有两处，都是可再生的，
+> 而且新版（2026-11-30 起）已经完全不再写 NAND。
+
+### 16.1 逐字节审计结果【已实测】
+
+比对对象：真机 RAM 转储 `output/s5_program_ram.bin`、解密模板 `output/decrypted/eep_*.bin`、
+以及 `luminol/` 的完整 `git log`（逐个历史版本核对它调用了哪些写函数）。
+
+| 区域 | 是否被任何 Luminol 版本改过 | 证据 |
+|---|---|---|
+| `eep_adj`（13,273 B 出厂校准） | **从未** | 与模板逐字节一致（0 B diff） |
+| `eep_fix`（32,017 B 固定/校准） | **从未** | 逐字节一致 |
+| `ninsho_db`、`wifi_info`、`loader1/2/3`、`dram_sleep`、`usbcharge` | **从未** | 逐字节一致 |
+| `eep_ow` 第 208 页正文（`0x062BA000..0x062BA1FD`） | **写过 64 B**（旧版存 `LMCF` 配置） | 旧版 `cfg_save_to_eep()` 直写该页；哨兵 `+0x1FE=0xDF19` 始终保留 |
+| `eep_ow` LUT 槽 1–4（`0x062B6C00..0x062B9BFF`） | 旧版 LUT 功能会写 | 与模板 0 B diff；哨兵 `+0xBFE` 全部保留 |
+| `lens_hist`（`0x06360000..0x063B0000`，640 KiB） | **被污染过**（旧版误调 `0x068324CB`） | 真机原始值本来就是全 `0x00`，可 100% 恢复 |
+
+**关键结论**：真正意义上的"校准信息"（`eep_adj` / `eep_fix`）从未被触碰。
+被写过的两处都属于"用户设置"或"运行时统计"，不参与镜头/传感器标定。
+
+### 16.2 新版的数据模型（为什么现在不需要清理）
+
+2026-11-30 起：
+- **完全不写 NAND**：既不调 `0x06809784`，也不调 `0x068324CB`，**也不写 `eep_ow` 内存影子**
+  （`0x062BA000` / `0x062DA000`）——因为官方关机路径 `0x066BFE9A` 会把那 640 KiB 整体刷入 NAND，
+  写影子等于间接写 NAND 且时机不可控。
+- **只写 SD**：`\LUMINOL\LUMINOL.CFG`（64 B v1 `LMCF` + IEEE CRC32），BACK / 电源开关退出时保存。
+- **读取优先级**：SD 文件 → （只读一次）旧影子 → 出厂默认。所以 NAND 上那份旧残留
+  **永远不会再被当作有效配置使用**。
+
+因此：**什么都不做就是安全的。** 那 512 B 残留落在官方本来就空闲的 `eep_ow +0x1A000`，
+不影响任何相机行为。
+
+### 16.3 如果确实要清理，按风险从低到高
+
+| 方案 | 做法 | 效果 | 风险 |
+|---|---|---|---|
+| **A（推荐）** | 不做任何事 | 旧残留不再被读取 | 无 |
+| **B** | 用新版 Luminol 改一项设置 → BACK 退出 | SD 上生成新的 `LUMINOL.CFG`，彻底覆盖旧值 | 无 |
+| **C** | 官方菜单「恢复默认设置」 | 重置官方设置区；`eep_ow` 第 208 页**大概率保留**（静态分析未找到整页清零路径） | 极低，但会丢掉你所有的相机个性化设置 |
+| **D** | 用 `official_firmware/S5___V29.bin` 重刷官方固件 | 最彻底，把官方分区恢复到出厂；更新器会用机身影子覆盖容器镜像，故第 208 页仍可能保留 | 低（这是唯一完整验证过的回滚路径），但耗时 |
+
+**明确不要做**：
+- 不要擦除整个 `eep_ow`（128 KiB）：里面有官方自己的设置，且没有任何已验证的工具能做对。
+- 不要用任何工具直写 NAND：底层是并行裸片 + FTL + ECC，写错块会破坏官方结构。
+- 不要为了"清残留"去调 `0x068324CB`：那正是当初污染 `lens_hist` 的 640 KiB 提交函数。
+
+### 16.4 判断"是否需要清理"的快速分诊
+
+| 现象 | 真正原因 | 该做什么 |
+|---|---|---|
+| 相机某些设置不生效 / 菜单显示异常 | 多半是 `eep_ow` **内存影子**里的旧值，不是 NAND 残留 | 官方「恢复默认设置」（方案 C） |
+| Hub 里设置保存后重启丢失 | 检查 SD 上 `\LUMINOL\LUMINOL.CFG` 是否存在、是否 64 B；无卡时新版只在内存生效 | 见 [DEBUG_CARDS.md](DEBUG_CARDS.md) C7 |
+| 只是想把 Luminol 痕迹清干净 | NAND 上的 512 B 残留无害且不可见 | 方案 A 或 B |
+| 相机出现真正的硬件异常（对焦/测光不准等） | **与 Luminol 无关**（`eep_adj`/`eep_fix` 从未被改） | 送官方检修，不要再刷第三方固件 |

@@ -23,7 +23,7 @@ SD 卡根目录(`a:\` 即卡槽 1;卡槽 2 为 `b:\`):
 \LUMINOL\                         ← 首次保存会自动创建
     LUMINOL.CFG                   ← 设置文件(自动生成,64 字节;不要手改)
     MENU_BG.JPG                   ← 菜单壁纸(可选,见 §4;BMP 请勿使用,超 1.6 MiB)
-    MEM_DIAG.TXT                  ← 内存诊断导出(自动生成)
+    REPORT.TXT                    ← 调试报告导出(第 5 行按 SET 生成)
     SFX\00.WAV … 27.WAV           ← 自定义提示音,文件名 = 槽位编号(可选)
     SFX\CUSTOM.WAV                ← 通用回退音(某槽没有专属 WAV 时使用)
     LUT\SET1.CUBE … SET4.CUBE     ← 自定义 LUT(.CUBE/.CUB/.VLT 均可)(可选)
@@ -55,23 +55,21 @@ SD 卡根目录(`a:\` 即卡槽 1;卡槽 2 为 `b:\`):
 | 2 | Custom SFX | 28 个提示音自定义(§5) |
 | 3 | Spec Unlocker | 6K / 5.9K / 不限时录像(§6) |
 | 4 | 3D LUT Direct | 机内 3D LUT 直出(§7) |
-| 5 | Memory Diagnostics | 8 MiB 暂存区可视化(§8) |
-| 6 | Persistence Backend | 保存方式(§3) |
-| 7 | Save Settings & Exit | 保存并退出 |
+| 5 | Debug Report | 状态快照 + 导出 `REPORT.TXT`(§8) |
 
-标题栏下的 `[UNSAVED]` / `[SYNCED]` 表示当前设置是否已保存。
+标题栏 `SD SAVES: N` 是保存次数,`[UNSAVED]` / `[SYNCED]` 表示当前设置是否已落盘。
 
-## 3. 保存方式(第 6 行)
+## 3. 设置保存在哪(SD 卡,永不写 NAND)
 
-| 模式 | 行为 | 何时用 |
-|---|---|---|
-| **SD + AUTO**(默认) | 保存即时写入 `\LUMINOL\LUMINOL.CFG`,同时更新官方内存影子;**0 次直接 NAND 写**。有未保存改动时按 BACK 退出会**自动保存** | 日常使用 |
-| RAM ONLY | 只更新内存影子,不写 SD、不写 NAND | 只想临时试用 |
-| EEP LITE | 仅在第 7 行 Save 时额外写 512 字节到官方 eep 页(含 SD 镜像) | 想让设置跟随官方 NAND 一起走 |
+**Luminol 只写 SD 卡,不写相机 NAND。** 设置文件是 `\LUMINOL\LUMINOL.CFG`(64 字节),兼容旧路径 `\LUMINOL.CFG`。
 
-启动时会读取 SD 文件和官方影子里**较新**的一份(`save_count` 大者胜出,相同时 SD 优先)。
+- **退出即保存**:按 `BACK`、`Q.MENU`、或直接关电源开关——只要这次进来改过东西,退出时都会写 SD。**Hub 里没有"保存"按钮了**,退出本身就是保存。
+- **不写 NAND,也不碰官方设置影子**:Luminol 连 `eep_ow` 内存影子(`0x062BA000`)都不改写,因为官方关机流程会把那块区域整块刷进 NAND。这是保证零 NAND 磨损的唯一做法。
+- **启动顺序**:先读 SD 上的 `\LUMINOL\LUMINOL.CFG`;读不到或 CRC 不对时,**只读**一次旧版留下的 RAM 影子(让升级不丢设置);再没有就用出厂默认。从旧固件升级后,第一次退出就会把设置落到 SD。
+- 没有 SD 卡:设置只在内存生效,界面提示 `No SD card: kept in RAM only`,关机即丢。
+- 确认保存成功:把卡插到电脑看 `\LUMINOL\LUMINOL.CFG` 是否为 64 字节;或进第 5 行调试报告页看 `SAVES=` 是否递增。
 
-**测试 SD+AUTO**:改一个设置 → 第 7 行 Save → 关机取出 SD 卡,在电脑上确认存在 `\LUMINOL\LUMINOL.CFG`(64 字节)→ 装回开机,设置应保持。再试:保存后**直接拔电池**再开机,设置也应保持。【真机待测】
+> 旧的三种模式(`SD + AUTO` / `RAM ONLY` / `EEP LITE`)与 Hub 的 `Persistence Backend` 行都已取消。记录里的 `persist_mode` 字段只为兼容旧布局而保留。
 
 ## 4. 官方菜单壁纸(第 1 行)
 
@@ -133,7 +131,7 @@ ffmpeg -y -i input.heic -vf "scale=960:640:force_original_aspect_ratio=increase,
 
 **操作示例**:选 `#01 对焦提示音 1` → 把 `01.WAV` 放进 `\LUMINOL\SFX\` → SET → 提示 `Custom WAV loaded & applied immediately!` → 右键试听;半按快门应听到新声音。要开机自动生效:勾选该槽(左键)并保证顶部「开机自动加载」为 ON,然后保存。
 
-**注意**:自定义音占用 8 MiB 暂存池,空间不足会提示 `Insufficient scratch RAM`,可到「Memory Diagnostics」查看占用;**Focus Beep Mute 与自定义音同时存在时,静音优先**(取消静音会恢复你的自定义音)。【QEMU 已验证 / 真机待测】
+**注意**:自定义音占用 8 MiB 暂存池,空间不足会提示 `Insufficient scratch RAM`,可到「Debug Report」→ SOUND TABLE 查看占用;**Focus Beep Mute 与自定义音同时存在时,静音优先**(取消静音会恢复你的自定义音)。【QEMU 已验证 / 真机待测】
 
 ## 6. 规格解锁(第 3 行)
 
@@ -160,21 +158,26 @@ ffmpeg -y -i input.heic -vf "scale=960:640:force_original_aspect_ratio=increase,
 
 **操作**:准备 `\LUMINOL\LUT\SET1.CUBE`(33 点 `.cube` 最稳)→ 目标槽 `SET1`、来源 `SD FILE` → SET(应提示 `Loaded SD .CUBE/.VLT -> 0xBEEF slot OK!`)→ 打开总开关 → 在相机里**开启 V-Log View Assist 并选用该槽**,拍一张 V-Log JPEG,回放对比;关闭总开关应恢复原厂行为。【QEMU 已验证(像素级对拍) / 真机待测:24 MP 实拍耗时与观感】
 
-## 8. 内存诊断(第 5 行)
+## 8. 调试报告(第 5 行)
 
-只读扫描 `0x8F000000–0x8F800000`(8 MiB 暂存池)并画分段热力图:显示可写入容量、最大连续空闲、音效占用、Luminol 系统保留。左/右切换两个标签(关键区域 & 音效 / 区段明细),**SET 重新扫描并导出 `\LUMINOL\MEM_DIAG.TXT`**。用于排查"自定义音/壁纸为何载入失败"。【真机待测】
+出问题时要远程判断,最快的是这一页:**把我需要的信息集中在一处,并能一键存成文件发给我。**
 
----
+- **STATUS 标签**:构建标识、模块加载地址/大小、来源盘、机身版本、保存次数、全部设置项、LUT 状态(开关/模式/回放修正/槽位/已烘焙张数)、规格解锁锚点校验、壁纸状态、重入抑制遥测。
+- **SOUND TABLE 标签**:哪些音效槽指向 Luminol 内存,以及对应地址与长度(排查自定义音效用)。
+- **SET**:导出到 `\LUMINOL\REPORT.TXT`(纯文本十几行),把文件发我即可。
+- 左/右切标签,BACK 返回。
+
+> 这一页取代了旧的"8 MiB 内存诊断"。旧页显示暂存池碎片热力图,主要服务开发者调内存分配,对"相机出了什么问题"类反馈帮助有限。
 
 ## 9. 推荐测试顺序与反馈模板
 
 **建议顺序**(每步都先退出菜单正常使用相机一会儿):
 1. 进入/退出控制中心 3 次(应每次都能再次进入)。
-2. Focus Beep Mute:开→按键→关→退出(应不死机);再开→保存→重启→半按快门确认静音。
-3. 保存方式(SD+AUTO):见 §3。
+2. Focus Beep Mute:开→按键→关→**按 BACK 退出**(应不死机、不弹系统错误);再开→BACK 退出→拔电池冷启动→半按快门确认静音。
+3. SD-only 保存:改一项 → BACK 退出 → 卡上应出现 64 B `\LUMINOL\LUMINOL.CFG`(见 §3)。
 4. 壁纸(§4)。
 5. 自定义提示音(§5)。
-6. 内存诊断(§8)。
+6. 调试报告(§8):进页面 → SET 导出 → 确认 SD 上出现 `REPORT.TXT`。
 7. 规格解锁(§6)、LUT(§7)最后测。
 
 **反馈时请带上**:操作步骤(第几行 → 做了什么)、期望 vs 实际、是否死机/能否正常关机、屏幕提示文字(原样抄)、`LUMINOL.BIN` 的大小(文件属性)。如能用 Service USB,读取 `0x8F300000` 起 96 字节(其中 `+0x38`/`+0x3C` 是重入抑制遥测)更好。

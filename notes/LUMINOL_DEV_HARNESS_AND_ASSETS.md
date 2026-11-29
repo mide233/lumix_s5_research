@@ -1,7 +1,7 @@
 # Luminol 开发、排错、诊断与测试权威手册
 
 > 更新日期：2026-11-29 ｜ 适用对象：Luminol（Phase 6+ / 7+）与 DC-S5 二次开发者及 agent
-> **症状速查请先看 [`DEBUG_CARDS.md`](DEBUG_CARDS.md)**。配套：[`LUMINOL_STABILITY_PLAYBOOK.md`](LUMINOL_STABILITY_PLAYBOOK.md)（内存所有权与稳定性不变量）、[`OFFICIAL_SETTINGS_PERSISTENCE.md`](OFFICIAL_SETTINGS_PERSISTENCE.md)（512 B `commit-lite` 与 `eep_ow`）、[`REAL_HARDWARE_TEST_PLAN.md`](REAL_HARDWARE_TEST_PLAN.md)（真机验证清单）、[`PROGRAM_RAM_IMAGE_DELTA.md`](PROGRAM_RAM_IMAGE_DELTA.md)（镜像 vs 真机 RAM 差异）
+> **症状速查请先看 [`DEBUG_CARDS.md`](DEBUG_CARDS.md)**。配套：[`LUMINOL_STABILITY_PLAYBOOK.md`](LUMINOL_STABILITY_PLAYBOOK.md)（内存所有权与稳定性不变量）、[`OFFICIAL_SETTINGS_PERSISTENCE.md`](OFFICIAL_SETTINGS_PERSISTENCE.md)（512 B `commit-lite` 与 SD-only 持久化模型）、[`REAL_HARDWARE_TEST_PLAN.md`](REAL_HARDWARE_TEST_PLAN.md)（真机验证清单）、[`PROGRAM_RAM_IMAGE_DELTA.md`](PROGRAM_RAM_IMAGE_DELTA.md)（镜像 vs 真机 RAM 差异）
 > 证据标签：**【已实测】**= 仓库内有可复跑命令/实测输出；**【代码推导】**= 源码/链接脚本/反汇编必然推出；**【待验证】**= 明确缺真机或附加实验。
 
 ---
@@ -25,13 +25,13 @@ cd /work
 make module                 # 重建 LUMINOL.BIN + mod_hello.bin（链接器强校 BSS <= 0x06380000）
 make doctor                 # 29 项静态预检（0 FAIL 方可跑 QEMU）；make doctor-json 输出 JSON
 make repro                  # 默认 P6 最小复现；make repro PHASE=p5 测 Save & Exit 帧
-make test-commit-lite       # 512 B commit-lite vs RAM ONLY（PVC03V_NAND_TRACE 精确页/块证明）
+make test-commit-lite       # SD-only 持久化:无卡/VFS 桩/优先级/迁移/重入/静音（0 NAND 写证明）
 make test-wallpaper         # 壁纸解码器:JPEG 4:2:0/4:2:2/4:4:4/灰度 + BMP 逐像素对拍 + 拒绝用例
 make test-phase5            # Phase 5 四功能 + 6/6 壁纸按需挂钩与原半字恢复 + Live View 零渗透
 make test-phase6            # Phase 6 3D LUT 直出（Fast/Lossless/BW/跳过/回放修复/哨兵）
-make test-menu              # Phase 4 控制中心 FDL 矢量字 + eep_ow 校验
+make test-menu              # 控制中心 FDL 矢量字 + BACK 保存后 g_cfg 校验（影子不变）
 make test-phase2            # Phase 2 三关：红区审计 + Cortex-A7 7 用例 + UI/OSD 回归
-make test-qemu              # 全套 5 项规范回归（phase2 -> commit-lite -> menu -> phase5 -> phase6）
+make test-qemu              # 全套 6 项规范回归（phase2 -> commit-lite -> wallpaper -> menu -> phase5 -> phase6）
 python3 tools/luminol_test_runner.py --only commit-lite,phase5  # 运行指定规范子集
 make ports                  # 打印中央 QMP/SVC/GDB 端口表
 make package                # 通过 doctor 后打包常驻 Stub + V2.0 UPD（只写 output/luminol/）
@@ -164,7 +164,7 @@ make clean-runs             # 清理 /tmp/luminol_runs、/tmp/luminol_failures�
 
 | 路径 | 当前规格 | 关键说明 |
 |---|---|---|
-| `output/luminol/LUMINOL.BIN` | **36,508 B**（64 B `LMNL` 头 + 36,444 B payload；BSS 7,335 B；`__bss_end=0x0637EB03`，距红线余量 **5,373 B**；`CRC32=0x8ded0542`） | SD 卡根目录热加载模块（load `0x06374000`，`body_ver 0x0200..0x0290`） |
+| `output/luminol/LUMINOL.BIN` | **34,488 B**（64 B `LMNL` 头 + 34,420 B payload；BSS 9,575 B；`__bss_end=0x0637EB03`，距红线余量 **5,373 B**；`CRC32=0xc8eddded`） | SD 卡根目录热加载模块（load `0x06374000`，`body_ver 0x0200..0x0290`） |
 | `output/luminol/mod_luminol_menu.elf` | 47,556 B | 供 `elf_symbols()` 动态解析 `.bss` 与函数地址 |
 | `output/luminol/mod_hello.bin` / `.elf` | 100 B / 4,848 B | Phase 2 Gate C 夹具（load `0x06374000`，BSS 16 B） |
 | `output/luminol/program_v20_luminol.bin` | 16,674,816 B（与 stock 等长） | **所有 Luminol QEMU 测试必须加载此文件，不能加载 `output/decrypted/program.bin`**（含版本 `0x0200`、方案 B、常驻 Stub、`原神，启动!` 与两处挂载 Hook） |

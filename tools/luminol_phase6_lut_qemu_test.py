@@ -60,6 +60,8 @@ SLOT_BEEF_BYTES = 2920
 SLOT_SENTINEL_OFF = 0xBFE
 EEP_SLOT_PA = 0x862BA000
 EEP_SENTINEL_PA = 0x862BA1FE
+G_CFG_PA = None
+EEP_SHADOW_BEFORE = b""
 STAGE_PA = 0x8F300080
 TELEM_PA = 0x8F300100
 STATUS_PA = 0x8F302000
@@ -673,6 +675,9 @@ def main():
 
         ctx = u32(svc, syms["g_ctx"] | 0x80000000)
         g_cfg = syms["g_cfg"]
+        global G_CFG_PA, EEP_SHADOW_BEFORE
+        G_CFG_PA = (g_cfg & 0x7FFFFFFF) | 0x80000000
+        EEP_SHADOW_BEFORE = read_bytes(svc, EEP_SLOT_PA, 64)
         drive = u16(svc, (ctx | 0x80000000) + 6)
         print(f"ctx={ctx:#x} g_cfg={g_cfg:#x} drive={drive:#x}", flush=True)
         assert drive in (0xFF, 0xFFFF)
@@ -928,25 +933,53 @@ def main():
         send_key(q, "ret", 400, 1.5)  # load LUT action (SD/CINEWARM/...)
         shot(q, "17_lut_action")
 
-        # back to Hub -> row 7 Save & Exit
+        # Configure LUT through its own page: the "Save & Exit" row is gone, so
+        # the Hub only becomes dirty if a sub-page reports a change, and BACK
+        # (any exit) is what writes the SD record.
+        # sel is on row 4 (Load) now -> walk up to row 0 (master switch).
+        for _ in range(4):
+            send_key(q, "up", 360, 0.8)
+        # The Hub only becomes dirty when a sub-page reports a change, and the
+        # "Save & Exit" row no longer exists, so the save path is exercised by
+        # toggling the switch OFF then back ON (ends ON, dirty=1).
+        en0 = read_bytes(svc, G_CFG_PA + 0x20, 1)[0]
+        send_key(q, "ret", 400, 2.0)
+        en1 = read_bytes(svc, G_CFG_PA + 0x20, 1)[0]
+        print(f"LUT enable toggle {en0}->{en1}", flush=True)
+        assert en1 == (1 - en0), "LUT enable did not toggle"
+        send_key(q, "ret", 400, 2.0)
+        en2 = read_bytes(svc, G_CFG_PA + 0x20, 1)[0]
+        print(f"LUT enable toggle {en1}->{en2}", flush=True)
+        assert en2 == 1, "LUT enable must end ON"
+        shot(q, "17b_lut_on")
+        # row 1 = engine; must end on LOSSLESS (mode 1) for the saved record.
+        send_key(q, "down", 360, 0.9)
+        for _ in range(3):
+            if read_bytes(svc, G_CFG_PA + 0x21, 1)[0] == 1:
+                break
+            send_key(q, "ret", 400, 1.6)
+        shot(q, "17c_lut_mode")
+        assert read_bytes(svc, G_CFG_PA + 0x21, 1)[0] == 1, "LUT mode did not stick"
+        # LUT page -> BACK returns to the Hub -> BACK again exits (= save).
         send_key(q, "esc", 400, 1.4)
-        support.hub_select_row(q, 7, hub_probe)
-        set_cfg(svc, g_cfg, enable=1, mode=1, play_fix=0)
-        send_key(q, "ret", 500, 2.0)
+        send_key(q, "esc", 400, 2.5)
         shot(q, "18_after_save")
 
-        # ---- eep_ow persistence --------------------------------------
-        eep = read_bytes(svc, EEP_SLOT_PA, 64)
+        # ---- SD-only persistence: live record is g_cfg; shadow must stay stock
+        eep = read_bytes(svc, G_CFG_PA, 64)
         magic, ver, size, count, crc = struct.unpack_from("<IHHII", eep, 0)
         sent = u16(svc, EEP_SENTINEL_PA)
+        shadow_now = read_bytes(svc, EEP_SLOT_PA, 64)
         calc = zlib.crc32(eep[16:64]) & 0xFFFFFFFF
-        print(f"eep magic={magic:#x} ver={ver} size={size} count={count} "
-              f"crc={crc:#x} calc={calc:#x} sent={sent:#x} "
+        print(f"g_cfg/SD magic={magic:#x} ver={ver} size={size} count={count} "
+              f"crc={crc:#x} calc={calc:#x} sent={sent:#x} shadow_untouched="
+              f"{shadow_now == EEP_SHADOW_BEFORE} "
               f"lut={eep[0x20]} mode={eep[0x21]} fix={eep[0x22]}", flush=True)
         assert magic == 0x46434D4C and ver == 1 and size == 64
         assert crc == calc
         assert sent == 0xDF19
         assert eep[0x20] == 1 and eep[0x21] == 1 and eep[0x22] == 0
+        assert shadow_now == EEP_SHADOW_BEFORE, "eep_ow shadow must stay untouched (SD-only)"
 
         for slot in range(5):
             now = u16(svc, (SLOT_BASE + slot * SLOT_SIZE +

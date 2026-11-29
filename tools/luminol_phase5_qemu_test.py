@@ -3,9 +3,9 @@
   1. Official Main Menu Translucent Photo Wallpaper (JPEG decode + 0x0728A3AC hook)
   2. 28-Slot Custom WAV Camera Sound Effects (focfx.wav stereo->mono + LMXTSLOT + tail)
   3. Camera Photo/Video Spec Unlocker (13 anchors + 19 RAM patches + lossless restore)
-  4. On-Camera 8 MiB Scratch RAM Memory Diagnostics Viewer (Overview + Runs + live SFX)
+  4. On-Camera Debug Report page (STATUS + SOUND TABLE tabs, SD export).
 
-Also verifies eep_ow v1 LMCF persistence, sentinel 0xDF19 integrity, and zero
+Also verifies SD-only persistence (g_cfg record + untouched eep_ow shadow), and zero
 wallpaper bleed onto Live View.
 """
 from __future__ import annotations
@@ -45,6 +45,9 @@ from luminol_test_support import (  # noqa: E402
 
 EEP_SLOT_PA = 0x862BA000
 EEP_SENTINEL_PA = 0x862BA1FE
+EEP_PA = 0x862BA000
+G_CFG_PA = None  # filled from ELF symbols in main()
+EEP_SHADOW_BEFORE = b""
 SOUND_TBL_PA = 0x86E35100
 HOOK_MENU_PA = 0x868A35A6
 HOOK_SWAP_PA = 0x8728A3AC
@@ -289,6 +292,9 @@ def main() -> int:
         else:
             raise RuntimeError(f"Timed out waiting for 960x640 DMP UI after {support.BOOT_WAIT_S:.0f}s")
         svc = Service(path=svc_sock, connect_timeout=5.0)
+        global G_CFG_PA, EEP_SHADOW_BEFORE
+        G_CFG_PA = support.phys(nm_symbols(os.path.join(ROOT, "output/luminol/mod_luminol_menu.elf"))["g_cfg"])
+        EEP_SHADOW_BEFORE = read_bytes(svc, EEP_PA, 64)
 
         # Stage WAV + Baseline JPEG + QEMU staging descriptor (uncached 0x8F7xxxxx pointers!)
         write_bytes(svc, WAV_STAGE_PA, wav_bytes)
@@ -377,15 +383,15 @@ def main() -> int:
         hub_probe = os.path.join(OUT_DIR, "_hub_probe.ppm")
 
         # =====================================================================
-        # FEATURE #4: Memory Diagnostics Viewer (Row 5)
+        # FEATURE #4: Debug Report page (Row 5)
         # =====================================================================
-        print("\n[Feature #4] Testing Memory Diagnostics Viewer...")
+        print("\n[Feature #4] Testing Debug Report page...")
         support.hub_select_row(qmp_cmd, 5, hub_probe)
         send_key(qmp_cmd, "ret", hold_ms=360, wait_s=1.5)
-        screendump_png(qmp_cmd, "p5_1_mem_tab0.png")
+        screendump_png(qmp_cmd, "p5_1_report_status.png")
         send_key(qmp_cmd, "right", hold_ms=340, wait_s=1.1)
-        screendump_png(qmp_cmd, "p5_2_mem_tab1.png")
-        send_key(qmp_cmd, "down", hold_ms=340, wait_s=0.8)
+        screendump_png(qmp_cmd, "p5_2_report_sound.png")
+        send_key(qmp_cmd, "left", hold_ms=340, wait_s=0.8)
         send_key(qmp_cmd, "esc", hold_ms=380, wait_s=1.5)
 
         # =====================================================================
@@ -422,7 +428,7 @@ def main() -> int:
         print(f"  Restore verify: {len(active_patches) - len(rest_mismatches)}/{len(active_patches)} halfwords match stock defaults")
         assert not rest_mismatches, f"Spec restore mismatches: {rest_mismatches}"
 
-        # Re-enable so persistence in eep_ow is also verified
+        # Re-enable so the SD-only save path is exercised
         send_key(qmp_cmd, "ret", hold_ms=360, wait_s=1.3)
         assert read_u16(svc, 0x068261B6) == 0x2000, "Re-unlock failed"
         send_key(qmp_cmd, "esc", hold_ms=380, wait_s=1.5)
@@ -464,12 +470,12 @@ def main() -> int:
         send_key(qmp_cmd, "right", hold_ms=340, wait_s=1.0)
         send_key(qmp_cmd, "esc", hold_ms=380, wait_s=1.5)
 
-        # Quick check that Memory Diagnostics now lists live custom Slot #1
+        # Open the report again: its SOUND TABLE tab should list the custom slot
         support.hub_select_row(qmp_cmd, 5, hub_probe)
-        # The scan yields every 256 KiB; allow it to finish and the UI task to
+        # The page rebuilds its snapshot on entry; give the UI task time to
         # re-enter its event loop before sending ESC (otherwise the key is eaten).
-        send_key(qmp_cmd, "ret", hold_ms=360, wait_s=5.0)
-        screendump_png(qmp_cmd, "p5_7_mem_after_sfx.png")
+        send_key(qmp_cmd, "ret", hold_ms=360, wait_s=3.0)
+        screendump_png(qmp_cmd, "p5_7_report_after_sfx.png")
         send_key(qmp_cmd, "esc", hold_ms=380, wait_s=1.5)
 
         # =====================================================================
@@ -540,10 +546,13 @@ def main() -> int:
             assert changed, f"Menu Wallpaper opacity did not change on step {step + 1}"
         screendump_png(qmp_cmd, "p5_8_bg_ui.png")
 
-        # Return to Hub -> Row 7 (Save to eep_ow & Exit) -> SET
-        send_key(qmp_cmd, "esc", hold_ms=380, wait_s=1.5)
-        support.hub_select_row(qmp_cmd, 7, hub_probe)
-        send_key(qmp_cmd, "ret", hold_ms=360, wait_s=3.5)
+        # Wallpaper sub-page -> BACK returns to the Hub, then BACK again exits the
+        # Hub, which is the save point (the "Save & Exit" row was removed).  One
+        # esc is NOT enough: it only leaves the sub-page.
+        send_key(qmp_cmd, "esc", hold_ms=380, wait_s=1.6)
+        send_key(qmp_cmd, "esc", hold_ms=380, wait_s=1.0)
+        ent = read_diag(svc)["reserved"][4]
+        print(f"  Hub entries so far (diag.menu) = {ent}", flush=True)
         p8d = wait_for_official_menu_frame(qmp_cmd, "p5_8d_after_save.png")
         im8d = Image.open(p8d).convert("RGB")
         mean8d = sum(ImageStat.Stat(im8d).mean) / 3.0
@@ -607,20 +616,23 @@ def main() -> int:
             f"Wallpaper bled into Live View! center={lv_bg}"
         )
 
-        # Verify eep_ow v1 LMCF persistence + sentinel 0xDF19
-        slot = read_bytes(svc, EEP_SLOT_PA, 64)
+        # Verify the SD-only save path: the live record is g_cfg; the eep_ow
+        # shadow must stay byte-identical to stock (Luminol never writes it).
+        slot = read_bytes(svc, G_CFG_PA, 64)
+        shadow_now = read_bytes(svc, EEP_PA, 64)
         magic, ver, sz, save_cnt, crc = struct.unpack_from("<IHHII", slot, 0)
         calc_crc = zlib.crc32(slot[16:64]) & 0xFFFFFFFF
         bg_en, bg_op, bg_mode, sfx_en, spec_en = struct.unpack_from("<5B", slot, 21)
         sfx_mask = struct.unpack_from("<I", slot, 28)[0]
         sent_after = struct.unpack("<H", read_bytes(svc, EEP_SENTINEL_PA, 2))[0]
         print(
-            f"\n  eep_ow LMCF: magic={magic:#x} ver={ver} sz={sz} saves={save_cnt} "
+            f"\n  g_cfg/SD LMCF: magic={magic:#x} ver={ver} sz={sz} saves={save_cnt} "
             f"crc={crc:#x} (calc={calc_crc:#x}) sentinel={sent_after:#06x}\n"
             f"  Phase 5 cfg: bg_en={bg_en} bg_op={bg_op} bg_mode={bg_mode} "
             f"sfx_en={sfx_en} spec_en={spec_en} sfx_mask={sfx_mask:#x}"
         )
         assert sent_after == 0xDF19, f"SENTINEL CORRUPTED: {sent_after:#x}"
+        assert shadow_now == EEP_SHADOW_BEFORE, "eep_ow shadow must stay untouched (SD-only)"
         assert magic == 0x46434D4C and ver == 1 and sz == 64 and crc == calc_crc
         assert bg_en == 1 and bg_op == 2 and sfx_en == 1 and spec_en == 1 and (sfx_mask & 2) == 2
 

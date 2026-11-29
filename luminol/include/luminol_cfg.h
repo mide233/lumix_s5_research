@@ -1,20 +1,20 @@
-/* luminol_cfg.h — Persistent configuration schema (SD + official eep_ow shadow).
+/* luminol_cfg.h — Persistent configuration schema (SD card only).
  *
- * Primary graceful persistence (persist_mode == 2, "SD + AUTO", default):
- *   - Writes 64 B v1 "LMCF" + IEEE CRC32 to SD card (\LUMINOL\LUMINOL.CFG,
- *     fallback \LUMINOL.CFG) via official VFS (create_mode=1, rw_mode=1) AND
- *     updates official eep_ow RAM shadows (A @ 0x062BA000, B @ 0x062DA000).
- *   - Zero direct NAND writes/erases during runtime; official power-off
- *     (0x066BFE9A) also persists the RAM shadow automatically, matching
- *     Panasonic's native menu persistence model.
+ * Storage model (2026-11-30):
+ *   - The 64-byte v1 "LMCF" record + IEEE CRC32 lives in \LUMINOL\LUMINOL.CFG
+ *     (fallback \LUMINOL.CFG) on the SD card and is rewritten on every exit
+ *     from the Control Center when anything changed.
+ *   - Luminol never writes NAND and never writes the official eep_ow RAM
+ *     shadow (0x062BA000 / 0x062DA000): the official power-off path
+ *     (0x066BFE9A) flushes that entire 640 KiB region to NAND, so touching the
+ *     shadow would cause NAND writes we cannot control.
+ *   - The eep_ow shadow is still READ once at boot (read-only) as a migration
+ *     path, so settings written by older builds are not lost; the next exit
+ *     re-saves them as a normal SD file.
  *
- * Optional explicit NAND mode (persist_mode == 0, "EEP LITE"):
- *   - Writes ONLY the two 512 B page-208 sectors (A @ 0x40DBA000, B @ 0x40DDA000,
- *     strictly preserving +0x1FE = 0xDF19) via official FN_RAM_TO_FLASH
- *     (0x06809784), never calling 640 KiB 0x068324CB or touching history/lens_hist.
- *
- * Optional RAM-only mode (persist_mode == 1, "RAM ONLY"):
- *   - Updates RAM shadows only (0 SD writes, 0 NAND writes).
+ * persist_mode is kept only so old records keep a valid CRC/layout; storage is
+ * always SD.  LUMINOL_PERSIST_RAM_ONLY remains useful for "don't write the card
+ * during this session" debugging.
  */
 #ifndef LUMINOL_CFG_H
 #define LUMINOL_CFG_H
@@ -31,9 +31,8 @@
 #define LUMINOL_EEP_SECTOR_SIZE   0x200u      /* 512 B sector */
 #define LUMINOL_EEP_SENTINEL      0xDF19u
 
-#define LUMINOL_PERSIST_EEP_LITE  0u          /* Explicit 512 B commit-lite (+ SD mirror) */
-#define LUMINOL_PERSIST_RAM_ONLY  1u          /* RAM shadow only (0 SD, 0 NAND) */
-#define LUMINOL_PERSIST_SD_AUTO   2u          /* Default: SD LUMINOL.CFG + RAM shadow (0 NAND) */
+#define LUMINOL_PERSIST_RAM_ONLY  1u          /* Legacy: skip the SD write this session */
+#define LUMINOL_PERSIST_SD_AUTO   2u          /* Default/only real backend: SD file (0 NAND) */
 
 #define LUMINOL_CFG_MAGIC       0x46434D4Cu /* "LMCF" */
 #define LUMINOL_CFG_VER         1u
@@ -42,14 +41,14 @@ typedef struct {
     uint32_t magic;            /* +0x00: LUMINOL_CFG_MAGIC ("LMCF") */
     uint16_t version;          /* +0x04: LUMINOL_CFG_VER (1) */
     uint16_t size;             /* +0x06: sizeof(luminol_cfg_t) */
-    uint32_t save_count;       /* +0x08: incremented on every eep_ow commit */
+    uint32_t save_count;       /* +0x08: incremented on every SD save (one per exit) */
     uint32_t crc32;            /* +0x0C: IEEE CRC32 over bytes [0x10..size) */
 
     /* ---- User-configurable Luminol settings (offset >= 0x10) ---- */
     uint8_t  focus_beep_mute;    /* +0x10: 0 = Stock, 1 = Mute focus/shutter beep */
     uint8_t  menu_theme;         /* +0x11: deprecated / ignored (kept for v1 LMCF layout & CRC compat) */
     uint8_t  boot_diag_badge;    /* +0x12: 0 = Off, 1 = On */
-    uint8_t  persist_mode;       /* +0x13: 2 = SD + AUTO (default, 0 NAND), 1 = RAM ONLY, 0 = 512 B EEP LITE */
+    uint8_t  persist_mode;       /* +0x13: legacy (storage is always SD); 1 = skip SD write this session */
     uint8_t  demo_flag;          /* +0x14: 0 = Off, 1 = On (reserved toggle for mods) */
 
     /* ---- Phase 5 feature settings (uses former reserved[43], keeps 64B v1 layout!) ---- */

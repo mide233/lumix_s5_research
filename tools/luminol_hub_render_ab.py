@@ -54,13 +54,12 @@ def capture(bin_path: str, out: str) -> None:
         key("up"); key("up"); shot("row0")
         key("right"); shot("mute_on")
         key("right"); shot("mute_off")
-        vm.hub_select_row(6); shot("row6")
-        key("right"); shot("pm_right")
-        key("left"); key("left"); shot("pm_left2")
-        vm.hub_select_row(7); shot("row7")
-        vm.hub_select_row(5); key("right", 3.0); shot("memdiag")      # sub-page
-        key("backspace", 2.0); shot("memdiag_back_full")               # full redraw after return
-        key("down"); shot("after_full_down")                           # incremental again
+        vm.hub_select_row(5); shot("row5")
+        key("ret", 3.0); shot("report")                # Debug Report sub-page
+        key("right"); shot("report_tab1")              # SOUND TABLE tab
+        key("left"); shot("report_tab0")               # back to STATUS
+        key("backspace", 2.0); shot("report_back_full")  # full redraw after return
+        key("down"); shot("after_full_down")           # incremental again
 
 
 def compare(dir_a: str, dir_b: str) -> int:

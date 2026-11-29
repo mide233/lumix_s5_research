@@ -19,12 +19,12 @@
 
 | 失效模式 | 后果 | 本手册对应章节 |
 |---|---|---|
-| 模块 `.bss` 越过官方运行时区 | Save & Exit 后"请关闭相机，然后重新打开" | §2.1、§4 |
+| 模块 `.bss` 越过官方运行时区 | 退出 Hub 后"请关闭相机，然后重新打开" | §2.1、§4（历史） |
 | 固定 scratch 地址与官方/其他功能别名 | 静默数据损坏，延后到下次 NAND commit 才炸 | §1、§3 |
 | 新功能随手写死一个"看起来空"的地址 | 无人知道谁在用，回归时无法断言 | §3.1、§3.6 |
 | 测试硬编码 `.bss` 符号地址 | 重编译后测试读旧地址，全部"通过"但什么都没验证 | §6.1 |
 | 测试按 `down` 次数导航 | 增删一行菜单全部错位 | §6.2 |
-| Save & Exit 非幂等 | 第二次保存/退出状态不一致 | §4.5 |
+| 【历史】Save & Exit 非幂等 | 第二次保存/退出状态不一致（该行已删除） | §4.5 |
 | 改了 `qemu/pvc03v.c` 忘了同步 | QEMU 与真机行为分叉 | §6.6 |
 
 ### 0.2 三条不可谈判的边界（与项目总约束一致）
@@ -59,7 +59,7 @@
 | `0x06360000..0x06370000` | 64 KiB | 官方 | 同上（是上一条的前 64 KiB，**不是**独立空洞） | ❌ | 【已实测】见上条 |
 | `0x06370000..0x06371000` | 4 KiB | Luminol 运行时 | `luminol_ctx_t`（`ctx` 实测在 `0x06370008`） | ❌ | 【已实测】Phase 6 日志 `ctx=0x6370008`；`luminol_api.h:19`。**禁止放跨 `dram_sleep` 锁存标志** |
 | `0x06371000..0x06374000` | 12 KiB | Luminol | WIN0 窗口头部（当前未使用，属预留） | ⚠️ 仅经预留表 | 【代码推导】`mk_luminol.py:31` `WIN0=(0x06371000, 0x063B0000)` |
-| `0x06374000..0x0637C5EC` | 34,284 B | Luminol 模块 | `.text` + `.data`（`PROGBITS @0x06374000 size 0x85EC`） | ❌ | 【已实测】`LUMINOL.BIN` 36,508 B = 64 B 头 + 36,444 B payload(当前 HEAD;此行地址区间/大小为 Phase 6+ 时测得,以 `make doctor` 输出的 `__bss_end` 为准) |
+| `0x06374000..0x0637C5EC` | 34,284 B | Luminol 模块 | `.text` + `.data`（`PROGBITS @0x06374000 size 0x85EC`） | ❌ | 【已实测】`LUMINOL.BIN` 34,488 B = 64 B 头 + 34,420 B payload(当前 HEAD;此行地址区间/大小为 Phase 6+ 时测得,以 `make doctor` 输出的 `__bss_end` 为准) |
 | `0x0637C5EC..0x0637E277` | 7,307 B | Luminol 模块 | `.bss`（`NOBITS size 0x1C8B`） | ❌ | 【已实测】`nm`：`__bss_start=0x0637C5EC`、`__bss_end=0x0637E277` |
 | `0x0637E277..0x06380000` | 7,561 B | **空闲余量** | **安全垫（唯一可增长的 BSS 余量；已由 `luminol_mod.ld` `ASSERT` 锁定）** | ⚠️ | 【代码推导】`0x06380000 - 0x0637E277` |
 | `0x06380000..0x063B0000` | 192 KiB | **官方（共享）** | 运行时被官方读写；`program.bin` 全 `0xFF`，真机 RAM 全 `0x00` | ❌ **绝对禁止** | 【已实测】见 §1.2 |
@@ -143,7 +143,7 @@
 2. 【代码推导】`qemu/pvc03v.c:4820-4832`：`low_alias` 把 `0x00000000..0x3FFFFFFF` 别名到 `machine->ram` 偏移 0，而 `machine->ram` 挂在 `PVC03V_RAM_BASE = 0x80000000`（`pvc03v.c:51`、`4821`）。因此 `VA 0x0F0C0000 → ram+0x0F0C0000 → PA 0x8F0C0000`。注释原文：`Bank 0 (1 GiB): uncached 0x80000000..0xBFFFFFFF, cached 0x00000000..0x3FFFFFFF`。
 3. 【代码推导】`luminol_api.h:22-23` 把 `0x0F000000..0x0F1F0000` 命名为"Extended 1,984 KiB RWX window"，`mk_luminol.py:32` 同样当作独立窗口 —— **这两处注释具有误导性**，必须在文档与代码注释中同时改正（见 §3.7）。
 
-**推论（必须写进代码注释）**：模块若把 `.bss` 或固定缓冲放在 WIN1 的 `0x0F000000..0x0F1F0000`，等价于直接占用 8 MiB 音频池的前 1.98 MiB。当前 `LUT_SNAP_PA/WORK_PA`、`MEM_DIAG_KIND_PA` 正是如此。
+**推论（必须写进代码注释）**：模块若把 `.bss` 或固定缓冲放在 WIN1 的 `0x0F000000..0x0F1F0000`，等价于直接占用 8 MiB 音频池的前 1.98 MiB。当前 `LUT_SNAP_PA/WORK_PA` 正是如此（`MEM_DIAG_KIND_PA` 随内存诊断页一并删除）。
 
 ---
 
@@ -600,6 +600,8 @@ uint8_t blk_kind[2048];
 ---
 
 ## 4. Save & Exit 生命周期
+
+> **【历史·2026-11-30 起已删除该功能】** Hub 里已没有 "Save Settings & Exit" 行（现为 6 行），保存改为**任一退出路径**（BACK / `Q.MENU` / 电源开关）在 `dirty` 时写 SD；持久化**只写 SD**，不写 NAND、也不写 `eep_ow` 影子。本章以下内容保留为**当时的设计与实测记录**，其中的 `0x068324CB`、`eep_ow` 影子、`MEM_DIAG` 都不再是当前实现。当前模型见 [`DEBUG_CARDS.md`](DEBUG_CARDS.md) C7 与 [`OFFICIAL_SETTINGS_PERSISTENCE.md`](OFFICIAL_SETTINGS_PERSISTENCE.md) §16。
 
 ### 4.1 现状与实测矩阵（这是本文最关键的一节）
 
@@ -1389,7 +1391,7 @@ Hook      壁纸 6 站点按需挂钩 + feat_menu_bg_restore_hook() 6/6 原半�
 
 > 本文 §1–§11 中标注【历史·Phase 5】的段落为早期诊断期留档；当前权威交付状态如下。
 
-- `LUMINOL.BIN` = **36,508 B**（payload 36,444 B + BSS 7,335 B；`__bss_end = 0x0637EB03`，距 `0x06380000` 余量 **5,373 B**；`CRC32 = 0x8ded0542`；`-Werror` 零警告；`luminol_mod.ld` 已加 `ASSERT(__bss_end <= 0x06380000)`）。
+- `LUMINOL.BIN` = **34,488 B**（payload 34,420 B + BSS 9,575 B；`__bss_end = 0x0637EB03`，距 `0x06380000` 余量 **5,373 B**；`CRC32 = 0xc8eddded`；`-Werror` 零警告；`luminol_mod.ld` 已加 `ASSERT(__bss_end <= 0x06380000)`）。
 - `make doctor`：**29 PASS / 0 SKIP / 0 FAIL**（含 `linker.bss_assert`、`persist.no_legacy_commit`、`ports.unique`、`tests.no_hardcoded_bss`、`--json`）。
 - 512 B `commit-lite`（`make test-commit-lite`）：**`COMMIT_LITE_QEMU_TEST_PASS`**（`RAM ONLY` 0/0；`EEP LITE` 精确 `ERASE=2 / PROGRAM=128`，仅命中 `L=109/110`，零触碰 `history`/`lens_hist`）。
 - 壁纸按需挂钩与 6/6 原半字恢复（`make test-phase5`）：**PASS**（开机 6/6 原厂 → 开启 6/6 挂钩 → 菜单可见 & Live View `(22,25,30)` 零渗透 → `feat_menu_bg_restore_hook()` 返回 6 且 6/6 恢复原厂字节）。

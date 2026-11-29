@@ -14,12 +14,12 @@
 | | 真机当前 | 仓库 HEAD |
 |---|---|---|
 | 固件 | `Ver.2.0` + 方案 B + 1,382 B 常驻 stub(`CRC32=0x3d402b2f`,`output/luminol/S5___V20_luminol.bin`) | 同(stub 未改,无需重刷) |
-| `LUMINOL.BIN`(SD 根目录) | **Phase 4**,3,640 B | **36,508 B**,`CRC32=0x8ded0542`,5 功能 + SD+AUTO |
-| 持久化 | 旧版直调 `0x068324CB`(会污染 `lens_hist`,已弃用) | SD+AUTO / RAM ONLY / 512 B EEP LITE |
+| `LUMINOL.BIN`(SD 根目录) | **Phase 4**,3,640 B | **34,488 B**,`CRC32=0xc8eddded`,5 功能 + 调试报告 |
+| 持久化 | 旧版直调 `0x068324CB`(会污染 `lens_hist`,已弃用) | **SD-only**:64 B `\LUMINOL\LUMINOL.CFG`,退出即存,**0 NAND 写、不碰 `eep_ow` 影子** |
 
 > 换 `LUMINOL.BIN` 只需拷贝到 SD 卡根目录(无需刷机);按住 `Q.MENU` 或拔 SD 卡即回到原厂行为。
 
-## 3. 本轮(2026-11-29)已完成并提交
+## 3. 更早一轮(2026-11-29)已完成并提交
 
 - **官方设置持久化研究**【已实测】:官方改时区/语言**0 次 NAND 写**(只改 RAM `eep_ow` 影子),关机 `0x066BFE9A` 才一次性刷盘;官方 FTL 每次会话关闭都补齐整 64 页块并擦旧块 → 任何单次 512 B NAND 写都≈64 页编程+1 擦除。详见 [`OFFICIAL_SETTINGS_PERSISTENCE.md`](notes/OFFICIAL_SETTINGS_PERSISTENCE.md) §14。
 - **`SD + AUTO`(`persist_mode=2`,默认)**:瞬时写 `\LUMINOL\LUMINOL.CFG` + 同步 RAM 影子,0 直接 NAND 写;`BACK` 有未保存改动时自动保存(不碰 NAND);启动 `cfg_load_best()` 取 SD 与 `eep_ow` 中 `save_count` 较大者。
@@ -32,10 +32,10 @@
 
 | P | 事项 | 说明 |
 |---|---|---|
-| **P0** | **真机验证 SD+AUTO** | 按 [`REAL_HARDWARE_TEST_PLAN.md`](notes/REAL_HARDWARE_TEST_PLAN.md) Batch 1:拷 36,508 B `LUMINOL.BIN` → 保存一次看 SD 上是否生成 `\LUMINOL\LUMINOL.CFG`(失败应回退 `\LUMINOL.CFG`)→ 拔电池冷启动确认恢复 → 正常关机后再冷启动确认 `eep_ow` 同步。**这是唯一没被 QEMU 覆盖的主路径**(QEMU 无 SDHI,只有 VFS mock) |
-| P1 | QEMU 虚拟 SD(块级 SDHI,`0x7C300000`) | 让 SD 路径、`MEM_DIAG.TXT`、壁纸/WAV/LUT 文件加载在 QEMU 中走真实 VFS,而非 mock |
+| **P0** | **真机验证 SD-only** | 按 [`REAL_HARDWARE_TEST_PLAN.md`](notes/REAL_HARDWARE_TEST_PLAN.md) Batch 1:拷 34,488 B `LUMINOL.BIN` → 改一个选项按 BACK 退出 → 看 SD 上是否生成 `\LUMINOL\LUMINOL.CFG`(64 B,失败应回退 `\LUMINOL.CFG`)→ 拔电池冷启动确认设置恢复 → 正常关机后再冷启动,确认设置**仍然**在(证明没丢、也没依赖 NAND)。**这是唯一没被 QEMU 覆盖的主路径**(QEMU 无 SDHI,只有 VFS mock) |
+| P1 | QEMU 虚拟 SD(块级 SDHI,`0x7C300000`) | 让 SD 路径、`REPORT.TXT`、壁纸/WAV/LUT 文件加载在 QEMU 中走真实 VFS,而非 mock |
 | P1 | 验证官方关机刷 RAM 影子 | QEMU 虚拟电源开关(`0x7F03E010=2`)在 `PVC03V_SKIP_PARK=1` 下不触发 `0x066BFE9A`;需另想办法观测关机路径是否把 `0x062A0000` 刷到 NAND |
-| P1 | 真机 Batch 2/3 | 壁纸开关、SFX、Spec Unlocker、MemDiag、24 MP LUT 耗时 |
+| P1 | 真机 Batch 2/3 | 壁纸开关、SFX、Spec Unlocker、Debug Report 导出、24 MP LUT 耗时 |
 | P2 | NAND 剩余未知 | 芯片 ID(`0x08AA6E33/34`)等,见 [`NAND_CONTROLLER_AND_LAYOUT.md`](notes/NAND_CONTROLLER_AND_LAYOUT.md) §8 |
 | P2 | Phase 7+ | 配置驱动热补丁框架、OSD 叠层/快捷菜单、录像/按键增强;QEMU 外设深化;深层 RE 待办(见 INDEX §7) |
 

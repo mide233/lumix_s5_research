@@ -218,12 +218,12 @@ MMU                         4 GiB 平铺恒等映射；TTBR0 = 0x86270000；XN=0
 
 | 产物 | 大小/值 | 状态 | 证据 |
 |---|---|---|---|
-| `output/luminol/LUMINOL.BIN` | 36,508 B；payload 36,444 B；BSS 7,335 B；`__bss_end=0x0637EB03`；CRC32 `0x8ded0542` | **仓库 HEAD(Phase 6+ / SD+AUTO)**；QEMU 验证；**尚未上真机** | 【已实测】docs audit §4；Phase 6 handoff |
+| `output/luminol/LUMINOL.BIN` | 34,488 B；payload 34,420 B；BSS 9,575 B；`__bss_end=0x0637EB03`；CRC32 `0xc8eddded` | **仓库 HEAD(Phase 6+ / SD+AUTO)**；QEMU 验证；**尚未上真机** | 【已实测】docs audit §4；Phase 6 handoff |
 | 真机安装版 `LUMINOL.BIN` | 3,640 B；CRC32 `0x7f225f4c` | **真机 Phase 4**（2026-11-27 @ `104d994`）；不是仓库 HEAD | 【已实测】HANDOFF/INDEX；docs audit A02/C01 |
 | `output/luminol/program_v20_luminol.bin` | 16,674,816 B | Luminol QEMU 测试加载这个，不是 `decrypted/program.bin` | 【代码推导】测试脚本 |
 | `output/luminol/S5___V20_luminol.bin` | 27,166,208 B；CRC32 `0x3d402b2f` | 真机已验收的 UPD（Ver.2.0） | 【已实测】真机 |
 
-> 引用“当前”时必须注明是**仓库 HEAD** 还是**真机安装版**；Phase 6+ 的 36,508 B 模块还没有真机验收。〔docs audit X05〕
+> 引用“当前”时必须注明是**仓库 HEAD** 还是**真机安装版**；Phase 6+ 的 34,488 B 模块还没有真机验收。〔docs audit X05〕
 
 ---
 
@@ -512,7 +512,7 @@ RAM / 执行流
 
 - FB A/B 由 DMP/EGL 交换；`surf+0x0E` 只表示轮转，不表示当前扫描源。**不要用字段猜 front/back**；用 screendump 多点比对，或两块都处理。  
 - 官方 DMP 的 `irq surf` 硬件清屏会在同一次 swap 内覆盖 CPU blend；因此“写了但黑”通常是覆盖顺序，不是没写进去。当前有效路径是在 page compositor 的 `orig()` + `vgFinish()` 后 blend；不要在 eglSwap 后写 FB。  
-- 壁纸 buffer `0x8F400000..0x8F660000` 是 feature 私有；退出/切换必须清理，避免 Live View 污染。Save & Exit 顺序按 page/present hook 架构：`set_suspended(0)` → `ui_wait_release` → `ui_sleep_ticks(30)`，不是 eglSwap 时代的“repaint → 1 帧 → un-suspend”。  
+- 壁纸 buffer `0x8F400000..0x8F660000` 是 feature 私有；退出/切换必须清理，避免 Live View 污染。退出 Hub 顺序按 page/present hook 架构：`set_suspended(0)` → `ui_wait_release` → `ui_sleep_ticks(30)`，不是 eglSwap 时代的“repaint → 1 帧 → un-suspend”。  
 - 4 B hook 建议一次 `patch_u32` 写完整 `B.W`/`BL`；`B.W` T4 第二半字基值 `0x9000`，`BL` T1 基值 `0xD000`，不能混用。`g_swap_hits` 计的是 composite 次数，不是 eglSwap 命中数。
 
 **二次开发价值**
@@ -1368,7 +1368,7 @@ for i in range(len(a)//P):
 PVC03V_FLASH_ALLOW_WRITE=1 \
 PVC03V_FLASH_SAVE=/tmp/km_eep_flash.bin \
 ./qemu/run_full.sh /tmp/km_eep.uart
-# 触发 Save & Exit 后退出；重启同一 FLASH_SAVE 镜像，读 0x062BA000
+# 【历史·已弃用】触发官方"保存退出"后退出；重启同一 FLASH_SAVE 镜像，读 0x062BA000
 ```
 
 ### 12.5 真机只读检查（服务 USB）

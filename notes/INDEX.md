@@ -15,7 +15,7 @@
 |---|---:|---|---|
 | [`../START_HERE.md`](../START_HERE.md) | 6 KB | 活 | 任何任务的第一站;铁律、命令、路由、仓库地图 |
 | [`../HANDOFF.md`](../HANDOFF.md) | — | 活 | 当前状态/未决项/下一步(精简版;旧全文在 `archive/`) |
-| [`LUMINOL_USER_GUIDE.md`](LUMINOL_USER_GUIDE.md) | — | 活 | **使用/真机测试者**:SD 文件准备、进入方式、每个功能(壁纸/自定义音/规格解锁/LUT/内存诊断/保存方式)的操作与验收、反馈模板 |
+| [`LUMINOL_USER_GUIDE.md`](LUMINOL_USER_GUIDE.md) | — | 活 | **使用/真机测试者**:SD 文件准备、进入方式、每个功能(壁纸/自定义音/规格解锁/LUT/调试报告/保存方式)的操作与验收、反馈模板 |
 | [`DEBUG_CARDS.md`](DEBUG_CARDS.md) | — | 活 | 任何失败/异常:按症状查卡片 |
 | [`LUMINOL_DEV_HARNESS_AND_ASSETS.md`](LUMINOL_DEV_HARNESS_AND_ASSETS.md) | — | 活 | 写/跑测试:§1 分层工作流与时间盒、§2 基础设施、§3 SVC/GDB 协议、§5 产物与 `PVC03V_*` 开关 |
 | [`LUMINOL_STABILITY_PLAYBOOK.md`](LUMINOL_STABILITY_PLAYBOOK.md) | — | 活(部分小节标【历史】) | 动内存前:§0.3 六铁律、§1 权威内存图、§2 门禁、§3 scratch、§8 陷阱、§9 提交清单、§12 速查 |
@@ -76,7 +76,7 @@
 | `output/s5_*_ram.bin` / `output/s5_flash_*.bin` | 相机只读转储 | 真机安装版 RAM 与 NAND boot/flash 转储（唯一数据，保留） |
 | `output/mmu_l1_table.bin` / `output/s5_aes_key_region.bin` | 16 KiB / 256 B | 真机 L1 页表与密钥槽区取证 |
 | `output/exfat_load.bin` / `output/exfat_load_sfx.bin` / `output/LUMIX*.BIN` | 侧载产物 | exFAT SD 侧载加载器与 demo/自定义音效二进制 |
-| `output/luminol/` | Luminol 产物 | `luminol_stub.bin` (1,382 B)、`LUMINOL.BIN` (`mod_luminol_menu`, 36,508 B = 64 B 头 + 36,444 B payload；BSS 7,335 B，`__bss_end=0x0637EB03`，`CRC32=0x8ded0542`)、`mod_hello.bin` (100 B)、`program_v20_luminol.bin` (16,674,816 B，**所有 Luminol 测试加载这个，不是 `decrypted/program.bin`**)、`S5___V20_luminol.bin`（真机已验收 `Ver.2.0`, `CRC32=0x3d402b2f`） |
+| `output/luminol/` | Luminol 产物 | `luminol_stub.bin` (1,382 B)、`LUMINOL.BIN` (`mod_luminol_menu`, 34,488 B = 64 B 头 + 34,420 B payload；BSS 9,575 B，`__bss_end=0x0637EB03`，`CRC32=0xc8eddded`)、`mod_hello.bin` (100 B)、`program_v20_luminol.bin` (16,674,816 B，**所有 Luminol 测试加载这个，不是 `decrypted/program.bin`**)、`S5___V20_luminol.bin`（真机已验收 `Ver.2.0`, `CRC32=0x3d402b2f`） |
 | `output/custom_v27/` / `custom_v28/` | 历史定制产物 | 早期 `Ver.2.7` / `Ver.2.8` 验证包与 QEMU 截图（留档对照） |
 
 > 可按需重建的中间展开目录（迁移时未保留）：`output/decrypted_extracted/`（解包 rootfs/vmlinux/音频）、`output/decompiled/`（Ghidra 导出 `.c`）、`output/rea/`（符号化 `vmlinux`）。

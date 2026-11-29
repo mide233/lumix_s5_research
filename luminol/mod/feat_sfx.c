@@ -15,7 +15,6 @@
  */
 #include <stddef.h>
 #include "feat_sfx.h"
-#include "feat_mem_diag.h"
 #include "ui_gfx.h"
 
 #define LMXT_MAGIC_LO       0x54584D4Cu /* "LMXT" */

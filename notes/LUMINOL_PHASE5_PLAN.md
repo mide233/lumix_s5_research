@@ -109,6 +109,10 @@ uint8_t  reserved[34];        /* 保留给未来 Phase 6（如 3D LUT 直出） 
 - 本地毫秒级只读扫描 `[0x8F000000, 0x8F800000)` 全部 8,192 个 1 KiB 块（`< 15 ms`），分类为 `Free (0x55)`、`Zero (0x00)`、`Luminol/SFX`、`Other Data`。
 - 960×640 FDL 矢量 UI 展示横向分段彩色分布条、空间概览统计、活跃音效与 Luminol 关键区状态、可滚动合并区段表，并支持一键导出报告至 `a:\LUMINOL\MEM_DIAG.TXT`。
 
+> **【已移除·2026-11-30】** 该热力图对真机排障价值有限，已换成**调试报告**页：`STATUS` + `SOUND TABLE` 两个标签，按 `SET` 导出 `\LUMINOL\REPORT.TXT`。见 [`LUMINOL_USER_GUIDE.md`](LUMINOL_USER_GUIDE.md) §8、[`DEBUG_CARDS.md`](DEBUG_CARDS.md) C15。
+
+> **【已移除·2026-11-30】** 该热力图对真机排障价值有限（用户看不懂，开发者也拿不到现场），已换成**调试报告**页：`STATUS` + `SOUND TABLE` 两个标签，按 `SET` 导出 `\LUMINOL\REPORT.TXT`。见 [`LUMINOL_USER_GUIDE.md`](LUMINOL_USER_GUIDE.md) §8、[`DEBUG_CARDS.md`](DEBUG_CARDS.md) C15。
+
 ---
 
 ## 3. 分阶段实施进度跟踪

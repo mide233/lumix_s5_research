@@ -10,9 +10,9 @@ CFLAGS  := -mcpu=cortex-a7 -mthumb -Os -Wall -Wextra -Werror \
 OUT_DIR := ../../output/luminol
 MOD     ?= mod_luminol_menu
 
-MENU_SRCS := mod_luminol_menu.c ui_gfx.c feat_mem_diag.c feat_spec_unlock.c feat_sfx.c feat_menu_bg.c feat_lut.c
+MENU_SRCS := mod_luminol_menu.c ui_gfx.c feat_debug_report.c feat_spec_unlock.c feat_sfx.c feat_menu_bg.c feat_lut.c
 MENU_HDRS := ../include/luminol_api.h ../include/luminol_cfg.h \
-             ui_gfx.h feat_mem_diag.h feat_spec_unlock.h feat_sfx.h feat_menu_bg.h feat_lut.h
+             ui_gfx.h feat_debug_report.h feat_spec_unlock.h feat_sfx.h feat_menu_bg.h feat_lut.h
 
 ifeq ($(MOD),mod_luminol_menu)
 MOD_SRCS := $(MENU_SRCS)

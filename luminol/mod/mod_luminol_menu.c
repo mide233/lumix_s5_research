@@ -7,26 +7,23 @@
  *   2. 28-Slot Custom WAV Camera Sound Effects Manager (feat_sfx.c)
  *   3. Camera Photo/Video Spec Unlocker: 6K 3:2 / 5.9K 16:9 + Unlimited Rec (feat_spec_unlock.c)
  *   4. In-Camera Real-Time 3D LUT Direct Output (feat_lut.c)
- *   5. On-Camera 8 MiB Scratch RAM Memory Diagnostics Viewer (feat_mem_diag.c)
+ *   5. On-Camera Debug Report + \LUMINOL\REPORT.TXT export (feat_debug_report.c)
  *
- * Persistence:
- *   - 64-byte v1 "LMCF" + IEEE CRC32 shared by SD card (\LUMINOL\LUMINOL.CFG,
- *     fallback \LUMINOL.CFG) and official eep_ow RAM shadow (+0x1A000 page 208,
- *     0x062BA000..0x062BA1FD, strictly preserving sentinel 0xDF19 @ 0x062BA1FE).
- *   - Default mode is SD + AUTO (persist_mode=2): instant SD file write + RAM
- *     shadow update (0 direct NAND writes/erases; rides official power-off
- *     0x066BFE9A just like Panasonic's native menus).
- *   - RAM ONLY (persist_mode=1): updates RAM shadows only (0 SD, 0 NAND).
- *   - Explicit EEP LITE (persist_mode=0): writes ONLY the two 512 B page-208
- *     sectors (A @ 0x40DBA000 & B @ 0x40DDA000) via official FN_RAM_TO_FLASH
- *     (0x06809784) under the eep mutex, avoiding 640 KiB 0x068324CB and
- *     zero-touching history/lens_hist.
+ * Persistence: SD CARD ONLY.
+ *   - 64-byte v1 "LMCF" + IEEE CRC32 in \LUMINOL\LUMINOL.CFG
+ *     (fallback \LUMINOL.CFG).  Written on every Hub exit when anything changed.
+ *   - NAND is never written by Luminol: we do NOT touch the eep_ow RAM shadow
+ *     (0x062BA000 / 0x062DA000) either, because the official power-off path
+ *     (0x066BFE9A) flushes that whole 640 KiB region to NAND.  Leaving it
+ *     untouched is the only way to guarantee zero NAND wear.
+ *   - A legacy eep_ow shadow is still *read* once (read-only) so settings made
+ *     by older builds survive the upgrade; the next exit writes them to SD.
  */
 #include <stddef.h>
 #include "luminol_api.h"
 #include "luminol_cfg.h"
 #include "ui_gfx.h"
-#include "feat_mem_diag.h"
+#include "feat_debug_report.h"
 #include "feat_spec_unlock.h"
 #include "feat_sfx.h"
 #include "feat_menu_bg.h"
@@ -81,7 +78,7 @@ static uint32_t             g_suppressed_total;
 static uint32_t             g_exit_window;
 #define LUMINOL_REENTRY_SUPPRESS_MAX 32u
 
-/* ---- CRC32 & Official eep_ow persistence ------------------------------- */
+/* ---- CRC32 & SD-only persistence --------------------------------------- */
 static uint32_t cfg_crc32(const uint8_t *data, uint32_t len)
 {
     uint32_t crc = 0xFFFFFFFFu;
@@ -105,7 +102,7 @@ static void cfg_set_defaults(luminol_cfg_t *c)
     c->focus_beep_mute    = 0u;
     c->menu_theme         = 0u;
     c->boot_diag_badge    = 1u;
-    c->persist_mode       = LUMINOL_PERSIST_SD_AUTO; /* default: SD + official RAM shadow (0 NAND) */
+    c->persist_mode       = LUMINOL_PERSIST_SD_AUTO; /* legacy field kept for v1 layout; storage is always SD */
     c->demo_flag          = 0u;
     c->menu_bg_enable     = 0u;
     c->menu_bg_opacity    = 0u; /* 25% */
@@ -129,9 +126,15 @@ static int cfg_validate(const luminol_cfg_t *c)
     return (calc == c->crc32);
 }
 
-static int cfg_load_from_eep(luminol_cfg_t *out)
+/* Legacy read-only migration path: older builds stored the same 64-byte record
+ * in the eep_ow RAM shadow.  We read it once (never write it) so upgrading does
+ * not lose the user's settings.  No NAND access happens here: the shadow is
+ * plain RAM that the firmware loaded from NAND at boot. */
+static int cfg_load_legacy_shadow(luminol_cfg_t *out)
 {
     luminol_cfg_t tmp;
+    if (*(const volatile uint16_t *)LUMINOL_EEP_SENTINEL_VA != LUMINOL_EEP_SENTINEL)
+        return 0;
     mem_copy(&tmp, (const void *)LUMINOL_EEP_SLOT_VA, sizeof(tmp));
     if (!cfg_validate(&tmp))
         return 0;
@@ -162,7 +165,7 @@ static int cfg_save_to_sd(const luminol_ctx_t *ctx, const luminol_cfg_t *c)
 {
     if (!ctx || !ctx->file_open || !ctx->file_write || !ctx->file_close || !c)
         return -1;
-    /* Ensure \LUMINOL directory exists on real SD before opening inside it. */
+    /* Ensure \LUMINOL exists on the card before creating a file inside it. */
     ui_sd_mkdir(ctx, "LUMINOL");
     s5_file_t f;
     if (ui_sd_open(ctx, &f, "LUMINOL\\LUMINOL.CFG", 1) < 0) {
@@ -174,117 +177,33 @@ static int cfg_save_to_sd(const luminol_ctx_t *ctx, const luminol_cfg_t *c)
     return (wr == sizeof(*c)) ? 0 : -2;
 }
 
-/* Boot-time loader: picks the newest valid v1 LMCF across SD and eep_ow RAM
- * shadow (higher save_count wins; ties prefer SD). Returns 2=SD, 1=EEP, 0=default. */
+/* Boot loader: SD first, then the legacy eep_ow shadow (read-only).
+ * Returns 2 = SD, 1 = legacy shadow, 0 = built-in defaults. */
 __attribute__((noinline))
 int cfg_load_best(const luminol_ctx_t *ctx, luminol_cfg_t *out)
 {
-    luminol_cfg_t sd_cfg, eep_cfg;
-    int has_sd  = cfg_load_from_sd(ctx, &sd_cfg);
-    int has_eep = cfg_load_from_eep(&eep_cfg);
-    int src = 0;
-
-    if (has_sd && has_eep) {
-        if (sd_cfg.save_count >= eep_cfg.save_count) {
-            mem_copy(out, &sd_cfg, sizeof(*out));
-            src = 2;
-        } else {
-            mem_copy(out, &eep_cfg, sizeof(*out));
-            src = 1;
-        }
-    } else if (has_sd) {
-        mem_copy(out, &sd_cfg, sizeof(*out));
-        src = 2;
-    } else if (has_eep) {
-        mem_copy(out, &eep_cfg, sizeof(*out));
-        src = 1;
-    } else {
-        cfg_set_defaults(out);
-        return 0;
-    }
-
-    if (out->persist_mode > LUMINOL_PERSIST_SD_AUTO)
-        out->persist_mode = LUMINOL_PERSIST_SD_AUTO;
-
-    /* Mirror SD-loaded config into RAM shadows so official shutdown stays in sync. */
-    if (src == 2 && *(const volatile uint16_t *)LUMINOL_EEP_SENTINEL_VA == LUMINOL_EEP_SENTINEL) {
-        mem_copy((void *)LUMINOL_EEP_SLOT_VA, out, sizeof(*out));
-        if (*(const volatile uint16_t *)LUMINOL_EEP_B_SENTINEL_VA == LUMINOL_EEP_SENTINEL)
-            mem_copy((void *)LUMINOL_EEP_B_SLOT_VA, out, sizeof(*out));
-    }
-    return src;
-}
-
-typedef int  (*ram_to_flash_fn)(const void *src_ram, uint32_t dst_ap, uint32_t len);
-typedef int  (*eep_mtx_fn)(uint32_t mtx);
-typedef uint32_t (*tx_mutex_get_fn)(uint32_t mtx, uint32_t wait_ticks);
-typedef void (*dcache_clean_fn)(uint32_t addr, uint32_t len);
-
-/* Safe 512 B commit-lite: writes ONLY eep_ow page 208 (+0x1A000, 512 B incl.
- * intact +0x1FE sentinel 0xDF19) to both NAND A (0x40DBA000) and B (0x40DDA000).
- * Never touches history (0x20A0000) or lens_hist (0x20E0000). */
-static int cfg_commit_lite_nand(void)
-{
-    if (*(const volatile uint16_t *)LUMINOL_EEP_SENTINEL_VA != LUMINOL_EEP_SENTINEL)
-        return -1;
-
-    dcache_clean_fn clean = (dcache_clean_fn)FN_DCACHE_CLEAN;
-    clean(LUMINOL_EEP_SLOT_VA, LUMINOL_EEP_SECTOR_SIZE);
-    __asm volatile("dsb sy" ::: "memory");
-
-    /* NON-BLOCKING take.  The official wrapper FN_EEP_MUTEX_LOCK passes
-     * wait = 0xFFFFFFFF (block forever); with the UI task suspended while a
-     * Luminol module runs, that can wait on an owner that never gets scheduled
-     * -> unrecoverable hang (seen once as a 45 s timeout inside cfg_save_to_eep).
-     * Call the underlying ThreadX mutex service with TX_NO_WAIT instead and skip
-     * the NAND half when it is busy: the new settings are already in the RAM
-     * shadow + SD file, so a skipped commit loses nothing durable. */
-    uint32_t mtx = *(const volatile uint32_t *)EEP_MUTEX_PTR_VA;
-    if (mtx < 1u || mtx > 0x7FFEu)
-        return -3;
-    uint32_t got = ((tx_mutex_get_fn)FN_TX_MUTEX_GET)(mtx, TX_NO_WAIT);
-    if (got != 0u)
-        return -3; /* busy (or invalid): NAND half skipped, RAM+SD kept */
-
-    ram_to_flash_fn wr = (ram_to_flash_fn)FN_RAM_TO_FLASH;
-    int rc_a = wr((const void *)LUMINOL_EEP_SLOT_VA,
-                  LUMINOL_EEP_A_FLASH_AP, LUMINOL_EEP_SECTOR_SIZE);
-    int rc_b = wr((const void *)LUMINOL_EEP_SLOT_VA,
-                  LUMINOL_EEP_B_FLASH_AP, LUMINOL_EEP_SECTOR_SIZE);
-
-    ((eep_mtx_fn)FN_EEP_MUTEX_UNLOCK)(mtx);
-
-    return (rc_a == 0 && rc_b == 0) ? 0 : -2;
-}
-
-__attribute__((noinline))
-int cfg_save_to_eep(luminol_cfg_t *c, int commit_nand)
-{
-    if (*(const volatile uint16_t *)LUMINOL_EEP_SENTINEL_VA != LUMINOL_EEP_SENTINEL)
-        return -1;
-
-    c->magic   = LUMINOL_CFG_MAGIC;
-    c->version = LUMINOL_CFG_VER;
-    c->size    = sizeof(luminol_cfg_t);
-    c->save_count++;
-    c->crc32   = cfg_crc32(((const uint8_t *)c) + 16u, sizeof(*c) - 16u);
-
-    mem_copy((void *)LUMINOL_EEP_SLOT_VA, c, sizeof(*c));
-    /* Keep RAM B shadow synchronized when its page-208 sentinel is valid. */
-    if (*(const volatile uint16_t *)LUMINOL_EEP_B_SENTINEL_VA == LUMINOL_EEP_SENTINEL)
-        mem_copy((void *)LUMINOL_EEP_B_SLOT_VA, c, sizeof(*c));
-
-    if (c->persist_mode == LUMINOL_PERSIST_SD_AUTO) {
-        /* Instant SD + RAM shadow persistence: ZERO direct NAND writes. */
-        return (cfg_save_to_sd(g_ctx, c) == 0) ? 0 : 1;
-    }
-    if (c->persist_mode == LUMINOL_PERSIST_EEP_LITE) {
-        /* Keep SD mirror in sync if available; only write 512 B NAND on explicit commit. */
-        (void)cfg_save_to_sd(g_ctx, c);
-        if (commit_nand)
-            return cfg_commit_lite_nand();
-    }
+    if (cfg_load_from_sd(ctx, out))
+        return 2;
+    if (cfg_load_legacy_shadow(out))
+        return 1;
+    cfg_set_defaults(out);
     return 0;
+}
+
+/* Persist to SD only.  Never writes NAND and never touches the eep_ow shadow.
+ * Returns 0 on success, >0 when no card is present (RAM copy kept), <0 on error. */
+__attribute__((noinline))
+int cfg_save_to_sd_store(luminol_cfg_t *c)
+{
+    if (!c)
+        return -1;
+    c->magic       = LUMINOL_CFG_MAGIC;
+    c->version     = LUMINOL_CFG_VER;
+    c->size        = sizeof(luminol_cfg_t);
+    c->persist_mode = LUMINOL_PERSIST_SD_AUTO; /* legacy field: storage is always SD */
+    c->save_count++;
+    c->crc32       = cfg_crc32(((const uint8_t *)c) + 16u, sizeof(*c) - 16u);
+    return (cfg_save_to_sd(g_ctx, c) == 0) ? 0 : 1;
 }
 
 /* ---- Live feature application & diagnostic mirror ---------------------- */
@@ -325,8 +244,8 @@ static void apply_settings(int is_boot)
     }
 }
 
-/* ---- Main Control Center Hub UI (8 rows; Row 0 = Focus Beep Mute, Row 7 = Save & Exit) */
-#define MENU_ITEM_COUNT 8
+/* ---- Main Control Center Hub UI (6 rows; BACK/电源开关 exits and saves) */
+#define MENU_ITEM_COUNT 6
 
 static const char *const k_hub_labels[MENU_ITEM_COUNT] = {
     "Focus Beep Mute",
@@ -334,9 +253,7 @@ static const char *const k_hub_labels[MENU_ITEM_COUNT] = {
     "\xE6\x8F\x90\xE7\xA4\xBA\xE9\x9F\xB3\xE8\x87\xAA\xE5\xAE\x9A\xE4\xB9\x89 / Custom SFX",
     "\xE6\x8B\x8D\xE6\x91\x84\xE8\xA7\x84\xE6\xA0\xBC\xE8\xA7\xA3\xE9\x94\x81 / Spec Unlocker",
     "LUT \xE7\x9B\xB4\xE5\x87\xBA / 3D LUT Direct",
-    "\xE5\x86\x85\xE5\xAD\x98\xE8\xAF\x8A\xE6\x96\xAD / Memory Diagnostics",
-    "Persistence Backend",
-    "Save Settings & Exit",
+    "\xE8\xAF\x8A\xE6\x96\xAD\xE6\x8A\xA5\x54\x4A / Debug Report",
 };
 
 #define HUB_ROW_Y(i)   (122u + (uint32_t)(i) * 55u)
@@ -373,22 +290,8 @@ static void hub_badge(int i, char *b, uint32_t cap, uint32_t *vcol)
         feat_lut_inspect(&lut_st);
         str_append(b, bend, lut_st.enabled ? (lut_st.mode ? "EXACT >" : "FAST  >") : "OFF   >");
         *vcol = lut_st.enabled ? COL_GREEN : COL_SLATE;
-    } else if (i == 5) {
-        str_append(b, bend, "8 MiB >");
-        *vcol = COL_ACCENT;
-    } else if (i == 6) {
-        if (g_cfg.persist_mode == LUMINOL_PERSIST_SD_AUTO) {
-            str_append(b, bend, "SD + AUTO");
-            *vcol = COL_GREEN;
-        } else if (g_cfg.persist_mode == LUMINOL_PERSIST_RAM_ONLY) {
-            str_append(b, bend, "RAM ONLY");
-            *vcol = COL_AMBER;
-        } else {
-            str_append(b, bend, "EEP LITE");
-            *vcol = COL_ACCENT;
-        }
     } else {
-        str_append(b, bend, "[ENTER]");
+        str_append(b, bend, "OPEN >");
         *vcol = COL_ACCENT;
     }
 }
@@ -409,12 +312,12 @@ static void hub_text_row(int i, int sel, const char *badge)
     ui_fdl_text(750, y + 12, 20, COL_BG, badge);
 }
 
-/* Header status strip ("eep_ow SAVES: N [UNSAVED]") and footer hint line. */
+/* Header status strip ("SD SAVES: N [UNSAVED]") and footer hint line. */
 static void hub_text_status(int dirty, const char *status_msg)
 {
     char num[12];
     u32_to_dec(g_cfg.save_count, num);
-    ui_fdl_text(124, 88, 21, COL_TXT_DIM, "eep_ow SAVES:");
+    ui_fdl_text(124, 88, 21, COL_TXT_DIM, "SD SAVES:");
     ui_fdl_text(286, 88, 21, COL_ACCENT, num);
     ui_fdl_text(350, 88, 21, dirty ? COL_AMBER : COL_GREEN, dirty ? "[UNSAVED]" : "[SYNCED]");
 
@@ -422,7 +325,7 @@ static void hub_text_status(int dirty, const char *status_msg)
         ui_fdl_text(32, (int32_t)LCD_H - 38, 22, COL_ACCENT, status_msg);
     } else {
         ui_fdl_text(32, (int32_t)LCD_H - 38, 20, COL_TXT_DIM,
-                    "UP/DN: Select   SET/RIGHT: Open/Toggle   BACK/Q: Exit");
+                    "UP/DN: Select   SET/RIGHT: Open   BACK/Q: Save & Exit");
     }
 }
 
@@ -598,53 +501,29 @@ static void luminol_menu_enter(int sel_arg __attribute__((unused)),
                 prev = ui_poll_buttons();
                 need_full = 1;
             } else if (sel == 5 && (edge & (BTN_SET | BTN_RIGHT))) {
-                feat_mem_diag_ui(g_ctx, &g_cfg);
+                feat_debug_report_ui(g_ctx, &g_cfg);
                 prev = ui_poll_buttons();
                 need_full = 1;
-            } else if (sel == 6) {
-                if (edge & BTN_LEFT)
-                    g_cfg.persist_mode = (uint8_t)((g_cfg.persist_mode + 1u) % 3u);
-                else
-                    g_cfg.persist_mode = (uint8_t)((g_cfg.persist_mode + 2u) % 3u);
-                dirty = 1;
-                apply_settings(0);
-            } else if (sel == 7 && (edge & BTN_SET)) {
-                uint8_t pm = g_cfg.persist_mode;
-                render_main_menu(sel, dirty,
-                    pm == LUMINOL_PERSIST_EEP_LITE ? "Saving 512B EEP LITE (+SD)..."
-                    : (pm == LUMINOL_PERSIST_SD_AUTO ? "Saving to SD + RAM (0 NAND)..."
-                                                     : "Saving to RAM shadow (0 NAND)..."),
-                    sel);
-                int rc = cfg_save_to_eep(&g_cfg, 1);
-                dirty = 0;
-                apply_settings(0);
-                const char *done_msg;
-                if (rc == -1) {
-                    done_msg = "eep_ow sentinel error!";
-                } else if (rc == -2) {
-                    done_msg = "EEP LITE write err (RAM+SD kept)!";
-                } else if (rc == -3) {
-                    done_msg = "eep busy: NAND skipped (RAM+SD kept)!";
-                } else if (pm == LUMINOL_PERSIST_SD_AUTO) {
-                    done_msg = (rc == 0) ? "Saved to SD + RAM (0 NAND)!"
-                                         : "Saved to RAM (SD absent; 0 NAND)!";
-                } else if (pm == LUMINOL_PERSIST_RAM_ONLY) {
-                    done_msg = "Saved to RAM only (0 NAND)!";
-                } else {
-                    done_msg = "Saved 512B EEP LITE! Returning...";
-                }
-                render_main_menu(sel, dirty, done_msg, sel);
-                ui_sleep_ticks(30u);
-                break;
             }
         } else if (edge & BTN_BACK) {
-            /* Never auto-write NAND on BACK. In SD + AUTO (default), persist
-             * instantly to SD + RAM shadow (0 NAND writes, like official menus);
-             * in RAM ONLY / EEP LITE, update RAM shadow only (commit_nand=0). */
+            /* Leaving the Hub IS the save point: the config goes to SD (never
+             * NAND, never the eep_ow shadow).  Stay silent on success; warn only
+             * when it did not reach the card, because that is when the change
+             * will not survive a power cycle. */
             if (dirty) {
-                (void)cfg_save_to_eep(&g_cfg, 0);
+                int rc = cfg_save_to_sd_store(&g_cfg);
                 dirty = 0;
                 apply_settings(0);
+                if (rc != 0) {
+                    render_main_menu(sel, 0,
+                        (rc > 0) ? "No SD card: this change is RAM-only!"
+                                 : "SD write error: this change is RAM-only!", sel);
+                    /* Bounded hold (~0.6 s) so the warning is readable but the
+                     * exit is never blocked: a long ui_sleep_ticks() here froze
+                     * the UI task and the official menu never repainted. */
+                    for (int i = 0; i < 30; i++)
+                        ui_sleep_ticks(2u);
+                }
             }
             break;
         }
@@ -652,6 +531,12 @@ static void luminol_menu_enter(int sel_arg __attribute__((unused)),
         render_main_menu(sel, dirty, msg, need_full ? -1 : last_sel);
         last_sel = sel;
         need_full = 0;
+    }
+
+    /* Any exit path (BACK, Q.MENU, power switch) persists to SD. */
+    if (dirty) {
+        (void)cfg_save_to_sd_store(&g_cfg);
+        dirty = 0;
     }
 
     /* Re-arm blending before the official menu repaint so the first

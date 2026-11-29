@@ -106,10 +106,10 @@ def _p5(out_dir: str) -> int:
             vm.open_official_menu("repro_mainmenu.png")
             vm.enter_luminol_hub("repro_highlight.png", "repro_cc.png")
 
-            # Hub row 0 -> row 7 "Save to eep_ow & Exit"
-            for _ in range(7):
-                vm.send_key("down", hold_ms=320, wait_s=0.9)
-            vm.send_key("ret", hold_ms=500, wait_s=3.5)
+            # Hub row 0: toggle Focus Beep Mute, then BACK -> saves to SD.
+            # (The "Save & Exit" row no longer exists; BACK is the save point.)
+            vm.send_key("ret", hold_ms=400, wait_s=1.0)
+            vm.send_key("backspace", hold_ms=500, wait_s=3.5)
             p5.wait_for_official_menu_frame(qmp_cmd, "p5_8d_repro.png")
 
             stats = support.image_stats(os.path.join(out_dir, "p5_8d_repro.png"))
