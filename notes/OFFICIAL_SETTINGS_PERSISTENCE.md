@@ -773,4 +773,37 @@ env PVC03V_FLASH_ALLOW_WRITE=1 PVC03V_FLASH_SAVE=/tmp/eepq2/saved.bin \
 
 - **Case 1 (`RAM ONLY`, `persist_mode=1`)**：`rc=0`，**`PROGRAM=0`, `ERASE=0`**，RAM A/B 均更新 `save_count=1`、CRC 合法、`0xDF19` 完整。**【已实测】**
 - **Case 2 (`EEP LITE`, `persist_mode=0`)**：`rc=0`，**精确 `PROGRAM=128`, `ERASE=2`**，擦除物理块仅 `page 10944`（`phys blk 171 = L=109 eep_ow_a @ 0x1FE0000`）与 `page 11072`（`phys blk 173 = L=110 eep_ow_b @ 0x2000000`）；FTL 对两个块各做一次 64 页 COW 搬移，**零触碰 `history`（`L=115..116`）、零触碰 `lens_hist`（`L=117..119`）、零触碰 `eep_act`、零进入 `0x073113EC`**。**【已实测】**
-- **QEMU `PVC03V_FLASH_ALLOW_WRITE=1` 已知限制**：`pvc03v` 伪造芯片 ID `0x98/0xD3`（8000 块级），而 `flash_full.bin` 仅 1024 块（65,536 页）；启动期开写会因 FTL 预擦 `page 65536` 越界触发 `st[+0x0A]=0x30`（开 `PVC03V_NAND_EXTEND=1` 则启动期遍历 7,500+ 块耗时过长）。因此 QEMU 侧以 `PVC03V_NAND_TRACE=1` 验证完整硬件控制器命令流，**真机仍须按 [`REAL_HARDWARE_TEST_PLAN.md`](REAL_HARDWARE_TEST_PLAN.md) 做单次 `EEP LITE` 冷启持久化复测**。**【已实测 / 待真机验证】**
+- **QEMU `PVC03V_FLASH_ALLOW_WRITE=1` 已知限制**：`pvc03v` 伪造芯片 ID `0x98/0xD3`（8000 块级），而 `flash_full.bin` 仅 1024 块（65,536 页）；启动期开写会因 FTL 预擦 `page 65536` 越界触发 `st[+0x0A]=0x30`（开 `PVC03V_NAND_EXTEND=1` 则启动期遍历 7,500+ 块耗时过长）。因此 QEMU 侧以 `PVC03V_NAND_TRACE=1` 验证完整硬件控制器命令流，**真机仍须按 [`REAL_HARDWARE_TEST_PLAN.md`](REAL_HARDWARE_TEST_PLAN.md) 做真机复测**。**【已实测 / 待真机验证】**
+
+---
+
+## 14. 官方菜单零写盘实证、SD VFS 缺陷修复与 `SD + AUTO` 优雅持久化（2026-11-29）
+
+### 14.1 四项闭环实证（解除 §10 U1/U4 关键未知）
+
+1. **QEMU 官方改设置零 NAND 写盘【已实测】**：在私有 flash + `PVC03V_NAND_TRACE=1` 下实测修改官方**时区**与**语言**并退出至 Live View 静置 5 s：
+   - 修改时区确认：`PROGRAM=0, ERASE=0`，仅更新 RAM `eep_ow` 影子第 73、80 两页；
+   - 修改语言确认 + 退出菜单静置 5 s：`PROGRAM=0, ERASE=0`，仅更新 RAM `eep_ow` 影子第 64、73、80、129 四页。
+   - **结论**：官方菜单保存之所以即时且不伤 NAND，核心正是**运行期只改 RAM 影子（0 ms、0 NAND 写）**，由独立电源管理任务在正常关机（`0x066BFE9A`）停掉录制/媒体/DMP 子系统后统一落盘一次。
+2. **FTL 写会话补齐整块真相【代码推导 + 已实测】**：反汇编 `0x06405F7C..0x064061E8` 证实，`0x06809784` 收尾阶段（`0x06406126..0x064061D2`）总会把当前逻辑块剩余页补齐至 64 页、擦除旧物理块并原子更新 `L2P[logical]`。因此**任何独立 512 B `0x06809784` 写入（含 `menu_save` `0x068C7602` 与 `commit-lite`）都会产生 64 页编程 + 1 次物理块擦除**；这也是 `commit-lite` 精确触发 `128 PROGRAM / 2 ERASE` 的硬件根因。
+3. **官方 SD VFS 完整家族与 `ui_sd_open()` 缺陷修复【代码推导】**：反汇编 `0x0685C660`（`file_open`）及全部 11 处官方调用点（含 `0x065C6B64` 写、`0x065C6B94` 追加、`0x065C6BD8` 读，及 `0x065C6CFC` `mkdir`、`0x065C6CD2` `unlink`、`0x065C6C68` `file_exists`、`0x065C6D46` `dir_exists`，均已核验 100% `prog == ram`）：
+   - `file_open(f, path, disp, mode)` 第 3 参数不是 `share`，而是 **`disp`（disposition）**：`2 = OPEN_EXISTING`（全部 8 处官方读调用均为 `(2, 0)`）、`1 = CREATE_ALWAYS`（全部官方新建/覆写调用均为 `(1, 1)`）、`3 = OPEN_ALWAYS`（追加 `(3, 1)`）。
+   - 修复前 `ui_sd_open()` 对写模式误传 `disp=2`，会导致新建 `MEM_DIAG.TXT` / `LUMINOL.CFG` 失败；现已修正为 `disp = (mode == 0) ? 2 : 1`，并新增 `ui_sd_mkdir(ctx, "LUMINOL")`（仅在 `ctx->drive <= 1` 时调用 `0x065C6CFD`）。
+4. **过往版本不可恢复校准数据安全审计【已实测 + 代码推导】**：逐分区对比真机 `output/s5_program_ram.bin` 与官方模板及 `luminol/` 全部历史提交：`eep_adj`（`13,273 B` 单机校准）、`eep_fix`（`32,017 B` 机身固定参数）、`ninsho_db`/`wifi_info`/`loader1..3`/`dram_sleep` 及 `eep_ow` 其余校准页**从未被任何历史版本触碰**；唯一发生过写入污染的 `lens_hist`（`0x20E0000`）在真机原本全 `0x00`、非校准数据且 100% 可恢复。
+
+### 14.2 最终落地的三档优雅持久化架构（`mod_luminol_menu.c`, `luminol_cfg.h`）
+
+保持 `sizeof(luminol_cfg_t) == 64`、`LUMINOL_CFG_VER == 1`、`0x062BA1FE == 0xDF19` 100% 向后兼容：
+
+| `persist_mode`（`+0x13`） | Hub 显示 | 行为（`Save Settings & Exit` 与 `BACK`） | 直接 NAND 写/擦 | 耗时 |
+| :---: | --- | --- | :---: | :---: |
+| **`2`（新默认）** | **`SD + AUTO`** | 即时写 64 B `LMCF` 到 SD（`\LUMINOL\LUMINOL.CFG`，降级 `\LUMINOL.CFG`）+ 同步官方 RAM 影子 A/B（`0x062BA000`/`0x062DA000`，正常关机亦由官方 `0x066BFE9A` 自动落盘）；**`BACK` 有改动即自动存 SD+RAM**，体验与官方菜单完全一致 | **0 / 0** | **即时（~2–10 ms）** |
+| **`1`** | **`RAM ONLY`** | 仅更新 RAM 影子 A/B（0 SD 写，0 NAND 写） | **0 / 0** | **0 ms** |
+| **`0`** | **`EEP LITE`** | 显式点第 7 行时执行 512 B `commit-lite`（仅写 A/B 页 208，同时镜像 SD）；**`BACK` 永不写 NAND** | 128 页 / 2 块（仅显式） | ~100–300 ms |
+
+- **开机合并加载 `cfg_load_best()`**：同时读取 SD `\LUMINOL\LUMINOL.CFG`（降级 `\LUMINOL.CFG`）与 `eep_ow` RAM 影子，校验 `LMCF` v1 + IEEE CRC32 后按 `save_count` 选新（相等优先 SD），坏 CRC 自动降级回退，选 SD 时自动镜像回 RAM 影子。
+- **QEMU Cortex-A7 实机指令级验证（`make test-commit-lite`，15.6 s）【已实测】**：
+  - Case 1（`SD + AUTO` 无 SD 卡）：`rc=1`, `PROGRAM=0, ERASE=0`, RAM A/B 同步、`0xDF19` 完好；
+  - Case 2（`SD + AUTO` 注入真 ARM Thumb 内存 VFS 桩）：`rc=0`, `PROGRAM=0, ERASE=0`, 实测 `ui_sd_open` 传参精确 `path='a:\LUMINOL\LUMINOL.CFG', disp=1, mode=1`，64 B 写入+关闭；同时验证 `cfg_load_best()` 三分支（SD 较新选 SD 并回写 RAM、`eep_ow` 较新选 EEP、SD 坏 CRC 拒绝并安全降级 EEP）；
+  - Case 3（`RAM ONLY`）：`rc=0, sd_writes=0, PROGRAM=0, ERASE=0`；
+  - Case 4（`EEP LITE`）：`rc=0`, 精确 `PROGRAM=128, ERASE=2` 严格限定 `L=109, 110`。

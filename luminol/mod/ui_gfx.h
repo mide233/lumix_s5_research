@@ -15,6 +15,7 @@
 #define FN_UI_REPAINT           0x0683291Du /* Thumb: trigger official DMP UI redraw */
 #define FN_SOUND_PLAY_WRAP      0x0647994Du /* Thumb: sound_play(id, arg) */
 #define FN_DCACHE_CLEAN         0x0640FF3Du /* Thumb: official 64B DCCMVAC + DMB */
+#define FN_SD_MKDIR             0x065C6CFDu /* Thumb: int(const char *path), prog==ram verified */
 
 /* Verified official OpenVG 1.1 & FDL vector font APIs (program + postboot1 V2.90) */
 #define FN_EGL_GET_CURR         0x065DAAB5u
@@ -153,7 +154,9 @@ int      ui_power_switch_is_off(void);
 uint32_t ui_poll_buttons(void);
 void     ui_wait_release(uint32_t mask);
 
-/* Official VFS helper: opens "<drive>:\<rel_path>" with automatic a:\ <-> b:\ fallback */
+/* Official VFS helpers: "<drive>:\<rel_path>" with automatic a:\ <-> b:\ fallback.
+ * ui_sd_open() maps mode==0 -> disp=2 (OPEN_EXISTING) and mode!=0 -> disp=1 (CREATE_ALWAYS). */
 int ui_sd_open(const luminol_ctx_t *ctx, s5_file_t *f, const char *rel_path, int mode);
+int ui_sd_mkdir(const luminol_ctx_t *ctx, const char *rel_dir);
 
 #endif /* LUMINOL_UI_GFX_H */

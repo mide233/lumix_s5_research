@@ -633,8 +633,26 @@ def main():
                             stderr=open(os.path.join(OUT_DIR, "qemu.err"), "wb"))
     q = None
     try:
-        time.sleep(22.0)
-        _, q = qmp_connect(QMP_SOCK, timeout=15.0)
+        _, q = qmp_connect(QMP_SOCK, timeout=20.0)
+        deadline = time.monotonic() + 55.0
+        ready_ppm = os.path.join(OUT_DIR, "_p6_ready.ppm")
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"QEMU exited early (rc={proc.returncode})")
+            try:
+                q({"execute": "screendump", "arguments": {"filename": ready_ppm}})
+                with Image.open(ready_ppm) as im:
+                    sz = im.size
+                if os.path.exists(ready_ppm):
+                    os.unlink(ready_ppm)
+                if sz == (960, 640):
+                    time.sleep(5.0)
+                    break
+            except Exception:
+                pass
+            time.sleep(0.8)
+        else:
+            raise RuntimeError("Timed out waiting for 960x640 DMP UI")
         svc = Service(path=SVC_SOCK, connect_timeout=5.0)
         print("QMP/SVC connected", flush=True)
 

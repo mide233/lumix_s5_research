@@ -373,6 +373,9 @@ int ui_sd_open(const luminol_ctx_t *ctx, s5_file_t *f, const char *rel_path, int
         drives[0] = 'a';
         drives[1] = 'b';
     }
+    /* Verified from official 0x0685C660 + 0x065C6B64/BD8 callers:
+     * disp=2 is OPEN_EXISTING (for read), disp=1 is CREATE_ALWAYS (for write). */
+    int disp = (mode == 0) ? 2 : 1;
     char path[96];
     for (int d = 0; d < 2; d++) {
         char *p = path;
@@ -383,9 +386,23 @@ int ui_sd_open(const luminol_ctx_t *ctx, s5_file_t *f, const char *rel_path, int
         *p = '\0';
         str_append(p, end, rel_path);
         mem_zero(f, sizeof(*f));
-        if (ctx->file_open(f, path, 2, mode) == 0u)
+        if (ctx->file_open(f, path, disp, mode) == 0u)
             return d;
-        /* For write mode, only try the primary drive unless it fails */
     }
     return -1;
+}
+
+int ui_sd_mkdir(const luminol_ctx_t *ctx, const char *rel_dir)
+{
+    if (!ctx || ctx->drive > 1u || !rel_dir || !rel_dir[0])
+        return -1;
+    char path[96];
+    char *p = path;
+    char *end = path + sizeof(path);
+    *p++ = (ctx->drive == 1u) ? 'b' : 'a';
+    *p++ = ':';
+    *p++ = '\\';
+    *p = '\0';
+    str_append(p, end, rel_dir);
+    return ((int (*)(const char *))FN_SD_MKDIR)(path);
 }

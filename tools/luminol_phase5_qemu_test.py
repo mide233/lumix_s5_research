@@ -363,11 +363,14 @@ def main() -> int:
             if highlighted:
                 break
         assert highlighted, "Could not highlight OnlineManual/Luminol row"
+        time.sleep(0.5)
 
-        for attempt in range(3):
-            send_key(qmp_cmd, "ret", hold_ms=500, wait_s=1.5)
+        for attempt in range(5):
+            send_key(qmp_cmd, "ret", hold_ms=420, wait_s=1.6)
             if read_diag(svc)["reserved"][4] != 0:
                 break
+        if read_diag(svc)["reserved"][4] < 1:
+            screendump_png(qmp_cmd, "p5_enter_fail.png")
         assert read_diag(svc)["reserved"][4] >= 1, "Failed to enter Luminol Control Center"
         screendump_png(qmp_cmd, "p5_0_hub.png")
 

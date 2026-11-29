@@ -478,17 +478,19 @@ set confirm off
 set architecture arm
 target remote 127.0.0.1:{port}
 thread 1
+si
 set scheduler-locking on
 set $saved_r0 = $r0
 set $saved_r1 = $r1
 set $saved_r2 = $r2
 set $saved_r3 = $r3
 set $saved_r4 = $r4
+set $saved_r12 = $r12
 set $saved_sp = $sp
 set $saved_lr = $lr
 set $saved_pc = $pc
 set $saved_cpsr = $cpsr
-set $cpsr = ($cpsr | 0xE0)
+set $cpsr = (($cpsr & ~0x0700FC00) | 0xE0)
 set *(unsigned short*)0x0F180000 = 0x47a0
 set *(unsigned short*)0x0F180002 = 0xe7fe
 hbreak *{brk:#x}
@@ -505,6 +507,7 @@ set $r1 = $saved_r1
 set $r2 = $saved_r2
 set $r3 = $saved_r3
 set $r4 = $saved_r4
+set $r12 = $saved_r12
 set $sp = $saved_sp
 set $lr = $saved_lr
 set $pc = $saved_pc
@@ -521,6 +524,11 @@ quit
             ["gdb-multiarch", "-q", "-batch", "-x", gdb_path],
             text=True, capture_output=True, timeout=timeout,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"GDB call to {fn_va:#x} timed out after {timeout}s:\n"
+            f"STDOUT:\n{exc.stdout or ''}\nSTDERR:\n{exc.stderr or ''}"
+        ) from exc
     finally:
         if os.path.exists(gdb_path):
             os.unlink(gdb_path)
@@ -777,8 +785,17 @@ class QemuSession:
         from PIL import Image
         svc = self.connect_svc()
         highlighted = False
-        for _ in range(4):
-            self.send_key("down", hold_ms=380, wait_s=1.0)
+        for _ in range(6):
+            p = self.screendump(hl_tag)
+            im = Image.open(p).convert("RGB")
+            r, g, b = im.getpixel((650, 520))
+            if r > 200 and g > 140 and b < 60:
+                highlighted = True
+                break
+            # If cursor wrapped onto top '卡/文件' sub-tab (blue icon at x=165..190, y=60..105), move UP!
+            cr, cg, cb = im.getpixel((177, 108))
+            key = "up" if (cb > 150 and cr < 80) else "down"
+            self.send_key(key, hold_ms=380, wait_s=1.2)
             for _poll in range(3):
                 p = self.screendump(hl_tag)
                 r, g, b = Image.open(p).convert("RGB").getpixel((650, 520))
@@ -790,8 +807,9 @@ class QemuSession:
                 break
         if not highlighted:
             raise RuntimeError("Could not highlight '在线使用手册 / 原神，启动!' row")
-        for _ in range(3):
-            self.send_key("ret", hold_ms=500, wait_s=1.5)
+        time.sleep(0.5)
+        for _ in range(5):
+            self.send_key("ret", hold_ms=420, wait_s=1.6)
             if read_diag(svc)["reserved"][4] != 0:
                 return self.screendump(hub_tag)
         raise RuntimeError(f"Luminol Control Center did not open: {read_diag(svc)['reserved']}")

@@ -1,14 +1,20 @@
-/* luminol_cfg.h — Persistent configuration schema stored in official eep_ow.
+/* luminol_cfg.h — Persistent configuration schema (SD + official eep_ow shadow).
  *
- * Uses official Panasonic A/B user-settings EEPROM sector +0x1A000 (page 208):
- *   - RAM A shadow: VA 0x062BA000..0x062BA1FD (510 usable B; +0x1FE = 0xDF19)
- *   - RAM B shadow: VA 0x062DA000..0x062DA1FD (510 usable B; +0x1FE = 0xDF19)
- *   - NAND A/B apertures: 0x40DBA000 / 0x40DDA000 (NAND 0x1FFA000 / 0x201A000)
+ * Primary graceful persistence (persist_mode == 2, "SD + AUTO", default):
+ *   - Writes 64 B v1 "LMCF" + IEEE CRC32 to SD card (\LUMINOL\LUMINOL.CFG,
+ *     fallback \LUMINOL.CFG) via official VFS (create_mode=1, rw_mode=1) AND
+ *     updates official eep_ow RAM shadows (A @ 0x062BA000, B @ 0x062DA000).
+ *   - Zero direct NAND writes/erases during runtime; official power-off
+ *     (0x066BFE9A) also persists the RAM shadow automatically, matching
+ *     Panasonic's native menu persistence model.
  *
- * Committed via 512 B single-sector commit-lite (FN_RAM_TO_FLASH 0x06809784)
- * writing ONLY page 208 to both A and B slots (1 KiB total), strictly avoiding
- * the 640 KiB official commit 0x068324CB (which overwrites lens_hist with
- * Luminol's .text/.bss window 0x06360000..0x063B0000).
+ * Optional explicit NAND mode (persist_mode == 0, "EEP LITE"):
+ *   - Writes ONLY the two 512 B page-208 sectors (A @ 0x40DBA000, B @ 0x40DDA000,
+ *     strictly preserving +0x1FE = 0xDF19) via official FN_RAM_TO_FLASH
+ *     (0x06809784), never calling 640 KiB 0x068324CB or touching history/lens_hist.
+ *
+ * Optional RAM-only mode (persist_mode == 1, "RAM ONLY"):
+ *   - Updates RAM shadows only (0 SD writes, 0 NAND writes).
  */
 #ifndef LUMINOL_CFG_H
 #define LUMINOL_CFG_H
@@ -25,6 +31,10 @@
 #define LUMINOL_EEP_SECTOR_SIZE   0x200u      /* 512 B sector */
 #define LUMINOL_EEP_SENTINEL      0xDF19u
 
+#define LUMINOL_PERSIST_EEP_LITE  0u          /* Explicit 512 B commit-lite (+ SD mirror) */
+#define LUMINOL_PERSIST_RAM_ONLY  1u          /* RAM shadow only (0 SD, 0 NAND) */
+#define LUMINOL_PERSIST_SD_AUTO   2u          /* Default: SD LUMINOL.CFG + RAM shadow (0 NAND) */
+
 #define LUMINOL_CFG_MAGIC       0x46434D4Cu /* "LMCF" */
 #define LUMINOL_CFG_VER         1u
 
@@ -39,7 +49,7 @@ typedef struct {
     uint8_t  focus_beep_mute;    /* +0x10: 0 = Stock, 1 = Mute focus/shutter beep */
     uint8_t  menu_theme;         /* +0x11: deprecated / ignored (kept for v1 LMCF layout & CRC compat) */
     uint8_t  boot_diag_badge;    /* +0x12: 0 = Off, 1 = On */
-    uint8_t  persist_mode;       /* +0x13: 0 = 512 B eep_ow commit-lite (A+B), 1 = RAM Only */
+    uint8_t  persist_mode;       /* +0x13: 2 = SD + AUTO (default, 0 NAND), 1 = RAM ONLY, 0 = 512 B EEP LITE */
     uint8_t  demo_flag;          /* +0x14: 0 = Off, 1 = On (reserved toggle for mods) */
 
     /* ---- Phase 5 feature settings (uses former reserved[43], keeps 64B v1 layout!) ---- */

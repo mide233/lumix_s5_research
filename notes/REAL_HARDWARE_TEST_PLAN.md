@@ -9,8 +9,8 @@
 - [ ] 电池电量 > 50%，准备备用电池。
 - [ ] 备份 SD 卡全部内容到电脑。
 - [ ] 确认官方 `official_firmware/S5___V29.bin` 可用的回滚方式（仅应急，不在本轮刷写）。
-- [ ] 使用当前仓库构建：`output/luminol/LUMINOL.BIN`（**34,348 B，CRC32 `0xbcb63544`**，含默认 `RAM ONLY`、512 B `EEP LITE` `commit-lite` 与壁纸按需 6/6 hook 恢复）。
-  - 不要使用旧文档中的 34,216 B / 33,848 B / 33,864 B；以当前产物为准。
+- [ ] 使用当前仓库构建：`output/luminol/LUMINOL.BIN`（**35,136 B，CRC32 `0xa59c4734`**，含默认 **`SD + AUTO`** 零 NAND 持久化、`RAM ONLY`、512 B `EEP LITE` `commit-lite`、已修复的 SD `CREATE_ALWAYS` VFS 写入、退出重入防抖与壁纸按需 6/6 hook 恢复）。
+  - 不要使用旧文档中的 34,348 B / 34,216 B / 33,848 B / 33,864 B；以当前产物为准。
 - [ ] SD 根目录放置 `LUMINOL.BIN`。
 - [ ] 准备素材目录：
   - `LUMINOL/MENU_BG.JPG`（或 `MENU_BG.BMP`）
@@ -35,17 +35,16 @@
 
 记录：是否进入 Hub、是否 8 行、标题版本、任何卡顿/花屏。
 
-### 1.2 Focus Beep 与 Save & Exit（两步持久化验证）
+### 1.2 Focus Beep 与持久化验证（优先默认 `SD + AUTO` 零 NAND 方案）
 
-1. **先测 `RAM ONLY`（默认，零 NAND 写）**：
-   - 确认 Hub 第 6 行显示 **`RAM ONLY`**（若 NAND 残留旧配置显示 `EEP LITE`，先切到 `RAM ONLY`）。
-   - 在 Hub 第 0 行切换 Focus Beep Mute → 第 7 行 Save & Exit 按 SET。
-   - 预期：提示 `Saved to RAM! Returning...`，顺利返回官方菜单，**无重启、无死机、无系统错误对话框**，本次开机内静音生效。
-2. **再测 `EEP LITE`（512 B `commit-lite`，仅写 A/B 页 208，零触碰 `lens_hist`）**：
-   - 在 `RAM ONLY` 确认完全干净后，切 Hub 第 6 行到 **`EEP LITE`**，第 0 行保持 Focus Beep Mute ON，按第 7 行 Save & Exit。
-   - 预期：提示 `Saved 512B to eep_ow! Returning...` 后正常返回官方菜单（不重启、不卡死）。
-   - 关机/拔电池冷启动，再次进入 Hub，确认 Focus Beep Mute 仍为 ON（证明 512 B `commit-lite` 在真机持久化成功）。
-   - 若 `EEP LITE` 出现重启或报错：立即记录屏幕提示与耗时，切回 `RAM ONLY` 继续后续功能测试。
+1. **先测默认 `SD + AUTO`（推荐日常模式，零直接 NAND 写）**：
+   - 确认 Hub 第 6 行显示 **`SD + AUTO`**（若 NAND 残留旧配置显示 `EEP LITE` / `RAM ONLY`，按右/SET 切至 `SD + AUTO`）。
+   - 在 Hub 第 0 行开启 Focus Beep Mute → 直接按 `BACK`（或第 7 行 `Save Settings & Exit` 按 SET）。
+   - 预期：即时保存（提示 `Saved to SD + RAM (0 NAND)!` 或按 `BACK` 静默即时返回），顺利返回官方菜单，**无重启、无死机、无系统错误**。
+   - **拔电池冷启动**（或正常关机重开），检查电脑/相机上 SD 卡是否生成 **`\LUMINOL\LUMINOL.CFG`**（64 B），再进 Hub 确认 Focus Beep Mute 仍为 **ON**（证明 SD 持久化在拔电池/冷启下 100% 生效且零 NAND 磨损）。
+2. **可选对比测试 `RAM ONLY` 与 `EEP LITE`**：
+   - `RAM ONLY`（0 SD 写、0 NAND 写）：切第 6 行至 `RAM ONLY` → 第 7 行保存，提示 `Saved to RAM only (0 NAND)!`。
+   - `EEP LITE`（512 B `commit-lite`，仅写 A/B 页 208，零触碰 `lens_hist`）：仅在需无 SD 配置直写 NAND 时测试，按第 7 行保存，预期提示 `Saved 512B EEP LITE! Returning...` 后正常返回。
 
 ### 1.3 原厂兜底
 

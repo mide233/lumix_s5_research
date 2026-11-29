@@ -58,7 +58,7 @@ typedef struct {
     uint32_t words[7];
 } s5_file_t;
 
-typedef uint32_t (*s5_file_open_fn)(s5_file_t *f, const char *path, int share, int mode);
+typedef uint32_t (*s5_file_open_fn)(s5_file_t *f, const char *path, int disp, int mode);
 typedef uint32_t (*s5_file_close_fn)(s5_file_t *f);
 typedef uint32_t (*s5_file_read_fn)(s5_file_t *f, void *buf, uint32_t len);
 typedef uint32_t (*s5_file_write_fn)(s5_file_t *f, const void *buf, uint32_t len);
@@ -93,7 +93,7 @@ typedef struct {
     void (*hook_thumb_ldr)(uint32_t va, uint32_t target_thumb_va);
 
     /* Official VFS file API (FAT32 + exFAT, a:\ and b:\) */
-    s5_file_open_fn   file_open;     /* 0x0685C661 (share=2, mode: 0=R, 1=W, 2=RW) */
+    s5_file_open_fn   file_open;     /* 0x0685C661 (disp: 2=OPEN_EXISTING(R), 1=CREATE_ALWAYS(W), 3=OPEN_ALWAYS; mode: 0=R, 1=W, 2=RW) */
     s5_file_close_fn  file_close;    /* 0x0685C813 */
     s5_file_read_fn   file_read;     /* 0x0685C821 */
     s5_file_write_fn  file_write;    /* 0x0685C851 */
