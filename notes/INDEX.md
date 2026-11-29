@@ -54,6 +54,10 @@
 | `notes/LUMINOL_LESSONS_LEARNED.md` | **Phase 5/6 经验教训与调试规范**：时间盒、决策树、常见反模式、提交前检查清单 —— 调试前必读 |
 | `notes/DC_S5_FIRMWARE_KNOWLEDGE_MAP.md` | **DC-S5 固件/RAM 知识地图**：启动链、内存所有权、11 个子系统、24 条常见误判、15 条可验证假设 —— 逆向与衍生项目共用 |
 | `notes/LUMINOL_DOCS_AUDIT_2026-11-29.md` | **2026-11-29 文档一致性审计**：过期状态、冲突表述、索引缺口与修复建议 |
+| `notes/EXP01_06320000_CONSUMERS.md` | **`0x06320000..0x06350400` 所有权实测**：`0x06320000..0x06320400` 是 `eep_act` A/B 影子（稳定 readers `0x066B941E/+0x02`、`0x066BAF22/+0x00`、postboot `0x0B26229E/+0x02`、updater `0x06832138`）；`0x06320400..0x06350400` 是 `history` DMA staging（updater `0x068321F4`，`0x30000` B）；不是通用 scratch |
+| `notes/EXP02_PAGE_COMPOSITOR_FB.md` | **page compositor / FB 所有权实测**：`surf+0x0E` 预测目标 FB（0→A `0x0DA0A800`，1→B `0x0DD0A800`；3/3、5/5）；post-`vgFinish` blend 可见；剩余严格菜单判据/hook 生命周期（`g_swap_blend_ok=1` vs `no=6/7`） |
+| `notes/EXP03_AUDIO_POOL_MAP.md` | **8 MiB 池音频映射实测**：官方 28 个 sound-table PCM 全在程序镜像 `0x06A82500..0x06BB8500`，QEMU 不写池；`0x8F200000` SFX first-fit canary 有效；`0x8F0E0000..0x8F1F0000` 非官方音频；录像音频未知 |
+| `notes/EXP04_SDHCI_MEDIA_TIMEOUT.md` | **QEMU media timeout 静态分析**：`0x067AFE58` 等 `0x08AB0EB4` 媒体事件对象（`+0x01` pending、`+0x09` done）、`0x657A476` consumer；QEMU 无 SDHCI 模型，`0x7C30A000` 不是 SDHCI；E1–E3 待做 |
 | `notes/PROGRAM_RAM_IMAGE_DELTA.md` | **`program.bin` 镜像 vs 真机 RAM 的 182 页差异实测**（5 个差异簇、官方 `0x068321B2` 装载器定位、Stub 洞真实下界 `0x06350400`、构建戳差异、待验证 D1–D6） |
 | `notes/CUSTOM_FW_AND_SD_EXPLORATION.md` | **定制固件（`Ver.2.7`→方案 B→官方菜单直刷 `Ver.2.8`）与零注入 SD 侧载完整实录**（含 QEMU 实拍、48 分区审计、真机全流程验收） |
 | `notes/SD_MODLOADER_PLAN.md` | **Luminol 常驻 SD 自定义二进制加载器（`LUMINOL.BIN` / `LMNL`）架构设计与实施计划**（Phase 0 实证地址总账、绿区挂载 Hook、VFS API、4 核清缓存与 `Q.MENU` 安全跳过键） |

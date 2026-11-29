@@ -1393,3 +1393,57 @@ sha256sum official_firmware/S5___V29.bin \
 
 **S5 的“代码真相”在 `program.bin`，“运行期真相”在 `s5_program_ram.bin`；`0x06320000..0x063B0000` 是官方运行期领土，`0x8F000000..0x8F800000` 是官方音频与 Luminol 共用的 8 MiB 池，`0x06380000` 是经验红线而不是自由空间。**  
 把这三句话当真，能省掉大部分 20 小时试错。
+
+---
+
+## 14. EXP-01..04 实验结果（2026-11-29）
+
+四条 P0 实验的详细报告分别在 [`EXP01_06320000_CONSUMERS.md`](EXP01_06320000_CONSUMERS.md)、[`EXP02_PAGE_COMPOSITOR_FB.md`](EXP02_PAGE_COMPOSITOR_FB.md)、[`EXP03_AUDIO_POOL_MAP.md`](EXP03_AUDIO_POOL_MAP.md)、[`EXP04_SDHCI_MEDIA_TIMEOUT.md`](EXP04_SDHCI_MEDIA_TIMEOUT.md)。本节只汇总对二次开发最直接的结论。
+
+### 14.1 EXP-01：`0x06320000..0x06350400` 不是对象表，也不是空闲区
+
+| 区间 | 实际用途 | 关键证据 | 二次开发含义 |
+|---|---|---|---|
+| `0x06320000..0x06320400`（1 KiB） | **`eep_act` A/B 运行期影子** | 稳定 CPU readers：`0x066B941E` 读 `+0x02`、`0x066BAF22` 读 `+0x00`、postboot1 `0x0B26229E` 读 `+0x02`；updater `0x06832138` 读 `+0x1FC/+0x1FE/+0x3FC/+0x3FE` | 禁止当 scratch；写入会影响 A/B 选择/更新逻辑 |
+| `0x06320400..0x06350400`（192 KiB） | **`history` 分区 DMA staging** | `0x068321F4` 从 `ap=0x40E60000` 搬 `0x30000` B 到 `dst=0x06320400`，经 `0x06809784`；只被 updater flash-write `0x06832340 → 0x068099B6` 复用 | 只在官方更新流程中安全，平时不能当通用 scratch |
+
+补充：QEMU 在 reset → UI → menu → playback 期间对 `0x06320400/0x06321000/0x06330000/0x06340000/0x0634C000/0x06350000` 的 CPU 读命中为 0；`0x06320400` 的写命中为 0，但数据出现，说明由 DMA 填充。`0x0634C000` 静态引用 0 次。`0x06380000` 红线不变。
+
+**结论**：`0x06320000..0x06350400` 必须继续列入“绝对禁止写”；Luminol 当前加载 `0x06374000`、BSS 止 `0x0637E1F3`，不受影响。
+
+### 14.2 EXP-02：`surf+0x0E` 是 compositor 目标 FB，不是 front-buffer 标志
+
+- 在 page compositor `0x072890D8` 入口读取 `surf+0x0E`：`0 → FB A (0x0DA0A800)`，`1 → FB B (0x0DD0A800)`；3/3 compositor 命中、5/5 marker 循环。它是 **back/target index**，无操作重绘时不变。
+- `orig()` + `vgFinish()` 之后写入的 pattern 可见，并保留到 `screendump`；post-`vgFinish` 是比 pre-composite 更可靠的可见合成点。pre-composite 会被 page fill/文字覆盖。
+- 产品路径 FB 选择正确，但 telemetry 显示 `g_swap_blend_ok=1`、`g_swap_blend_no=6/7`：显示中的菜单 buffer 仍未被 blend。脆弱点是**严格菜单判据 `is_official_main_menu_frame()` / hook 生命周期**，不是写错 FB。
+
+**结论**：壁纸/overlay 可以继续用 `surf+0x0E` 选目标 FB；下一步应放宽/修正菜单判据，并用 `g_swap_blend_ok/no` 定量评估，而不是继续换 hook 地址。
+
+### 14.3 EXP-03：官方音频 PCM 不在 8 MiB 池
+
+- 官方 28 个 sound-table 表项（`0x06E35100`）全部指向程序镜像 `0x06A82500..0x06BB8500`，**不在** `0x8F000000..0x8F800000` 池。
+- 两次真实播放捕获：id1 DMA `src=0x06AA3180, len=0x7100`；id5 `src=0x06B51F00, len=0x17380`。整个池保持全零。
+- QEMU boot/UI/media-timeout 不写池：121 次快照（0–24 s）、31 次（150 s，含 media-timeout 对话框）、20 次事件快照全部 `0x00`。
+- `0x8F200000` 作为 SFX first-fit 起点有效：4 KiB 440 Hz canary，slot 1，DMA 读取 `src=0x0F200000, len=0x1000`，捕获 WAV 字节一致；官方播放未覆盖。
+- `0x8F0E0000..0x8F1F0000` 不是官方音频；真机 `s5_scratch_8m.bin` 的 `0x55` 填充 + bit-flip 更像 DDR 测试/保持残留。
+- **未知**：录像/电影音频未测；需要真机 10 秒录像 canary（`0x8F200000`、`0x8F0E0000`、`0x8F700000`）。
+
+**结论**：SFX 从 `0x8F200000` 起在当前 QEMU 下合理；`0x8F0E0000..0x8F1F0000` 仍未登记、未证明录像时安全，不能直接交给分配器。
+
+### 14.4 EXP-04：QEMU media timeout 是媒体模型缺失
+
+- `0x067AFE58` 循环：`r5=0`、`r7=500`、`r8=7000`；500 次延时后调用 `0x657A476` 查询媒体事件。返回非零 → `0x067B0044` 正常路径；返回零 → `r2=0x201` → `0x067B0064` 错误对话框。
+- `0x08AB0EB4` 是媒体事件对象：`+0x01` pending、`+0x09` done、`+0x05` busy、`+0x28` 时间戳/计数、`+0x2C/+0x30/+0x34/+0x38` 回调指针。
+- `0x657A476` consumer：若 `[+1]!=0`，则 `[+9]=1`、`[+1]=0`、返回 1；否则返回 0。
+- `qemu/pvc03v.c` 没有 SDHCI 字符串、`0x7C304000` 或 `0x08AB0EB4` 字面量；`0x7C30A000` 是另一个外设寄存器块，不是 SDHCI。官方 SDHCI MMIO 基址尚未定位。
+- 待做：E1 对 `0x08AB0EB4+1` 设写观察点，捕获媒体初始化写入 PC/LR；E2 追踪 `0x647F626/0x653EFEA/0x67B787E` 调用图并搜 `0x7C2xxxxx/0x7C4xxxxx` MMIO 字面量；E3 在 `/tmp/exp04_qemu` 私有副本加最小 SDHCI 只读寄存器桩，验证无 Luminol guard 时是否仍弹 `0x067B0064`（不得改仓库 `qemu/pvc03v.c`）。
+
+**结论**：当前 Luminol 的 QEMU media-timeout guard 只能作为 `drive==0xFF` + `"QEMU"` magic 双门控的测试 workaround；要移除 guard，必须先补 SDHCI 状态模型或确认媒体事件源。
+
+### 14.5 对下一轮二次开发的优先级
+
+1. **EXP-02 后续**：修正 `is_official_main_menu_frame()`/hook 生命周期，提升 `g_swap_blend_ok` 比例，替代继续换 hook 地址。
+2. **EXP-01b**：`eep_act +0x00/+0x02` 语义、`history` 是否只在更新流程读取。
+3. **EXP-03 真机**：录像/电影音频 canary，确认 `0x8F0E0000..0x8F1F0000` 是否可交给 SFX。
+4. **EXP-04 E1–E3**：先定位 SDHCI MMIO，再决定是否补 QEMU 模型。
+5. 所有结论继续按本文 §1 的证据等级标注；不要把 QEMU 实测直接当成真机结论。
