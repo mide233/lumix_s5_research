@@ -4,7 +4,7 @@
 Verifies:
   1. Luminol Stub loads output/luminol/LUMINOL.BIN (mod_luminol_menu) via luminol_run_mem.
   2. OnlineManual_Enter (0x068A35A6) is hooked and opens the 960x640 FDL Control Center.
-  3. Navigating Hub UI toggles Focus Beep Mute (live sound table [0].size == 0).
+  3. Navigating Hub UI toggles Focus Beep Mute (slot 0 addr -> silent PCM, size kept).
   4. Save & Exit writes valid v1 LMCF + CRC32 into eep_ow @ 0x062BA000 while
      strictly preserving sentinel 0xDF19 @ 0x062BA1FE.
 """
@@ -84,17 +84,22 @@ def main() -> int:
             lm = support.decode_lmcf(read_bytes(svc, support.EEP_PA, 64))
             sent_after = support.read_u16(svc, support.EEP_SENTINEL_PA)
             beep0_sz = support.read_u32(svc, SOUND_TBL_PA + 0x14)
+            beep0_addr = support.read_u32(svc, SOUND_TBL_PA + 0x04)
             print(
                 f"  eep_ow @ 0x062BA000: magic={lm['magic']:#x} ver={lm['version']} "
                 f"sz={lm['size']} crc={lm['crc']:#x} (calc={lm['calc']:#x}) "
                 f"saves={lm['save_count']} mute={lm['focus_beep_mute']} "
-                f"pmode={lm['persist_mode']} sentinel={sent_after:#06x} beep0_sz={beep0_sz}",
+                f"pmode={lm['persist_mode']} sentinel={sent_after:#06x} "
+                f"beep0_addr={beep0_addr:#010x} beep0_sz={beep0_sz}",
                 flush=True,
             )
             assert sent_after == 0xDF19, f"SENTINEL CORRUPTED: {sent_after:#x}"
             assert lm["magic"] == 0x46434D4C and lm["crc_ok"] and lm["save_count"] >= 1
             assert lm["focus_beep_mute"] == 1 and lm["menu_theme"] == 0
-            assert beep0_sz == 0, f"Expected beep0_size==0, got {beep0_sz}"
+            # Muted entries must stay DMA-safe: size kept, addr -> silent PCM
+            # (clearing size/addr wedged the real camera; see DEBUG_CARDS C12).
+            assert beep0_addr == 0x0F1E0000, f"Expected beep0 addr=silence, got {beep0_addr:#x}"
+            assert beep0_sz == 24064, f"Expected beep0 size kept (24064), got {beep0_sz}"
 
             print("\n=== ALL LUMINOL MENU + OFFICIAL EEP_OW PERSISTENCE CHECKS PASSED ===")
             return 0

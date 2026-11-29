@@ -316,10 +316,13 @@ def main() -> int:
             assert d5["reserved"][4] == entered_before, "suppressed calls must not enter the Hub"
             assert d5["reserved"][7] & 0xFFFF == 2
 
-            # ---- Case 6: Focus Beep Mute never leaves a half-muted entry (real-HW freeze) ----
-            # Zeroing only size (addr valid) wedged the official sound task on hardware.
-            # Muted slots must read {addr=0,size=0}; unmute must restore bytes verbatim.
+            # ---- Case 6: Focus Beep Mute keeps the table DMA-safe (real-HW freeze x2) ----
+            # Hardware lesson: clearing size and/or addr wedges the audio task
+            # (zero-length DMA, or DMA from physical 0).  A muted entry must stay
+            # fully valid: same size, addr pointing at zero-filled PCM.
             tbl_pa = 0x86E35100
+            silence_va = 0x0F1E0000   # table entries hold VAs; SVC reads use the PA alias
+            silence_pa = 0x8F1E0000
             raw0 = read_bytes(svc, tbl_pa, 32 * 4)
             fn_mute = syms["feat_sfx_apply_mute"] | 1
             support.gdb_call(vm.gdb_port, fn_mute, (1,))
@@ -328,14 +331,18 @@ def main() -> int:
                 e0 = struct.unpack_from("<8I", raw0, 32 * i)
                 e1 = struct.unpack_from("<8I", raw1, 32 * i)
                 if i < 2:
-                    assert e1[1] == 0 and e1[5] == 0, f"slot {i} must be addr=0,size=0 when muted: {e1}"
-                    assert e1[0] == e0[0] and e1[2:5] == e0[2:5] and e1[6:] == e0[6:], f"slot {i} other fields changed"
+                    assert e1[1] == silence_va, f"slot {i} addr must point at silence: {e1[1]:#x}"
+                    assert e1[5] == e0[5] and e1[5] != 0, f"slot {i} must keep its size: {e1[5]}"
+                    assert e1[0] == e0[0] and e1[2:5] == e0[2:5] and e1[6:] == e0[6:]
                 else:
                     assert e1 == e0, f"slot {i} must be untouched by mute"
+            sil = read_bytes(svc, silence_pa, 4096)
+            assert sil == b"\x00" * 4096, "silence buffer must be zero-filled PCM"
             support.gdb_call(vm.gdb_port, fn_mute, (0,))
             raw2 = read_bytes(svc, tbl_pa, 32 * 4)
             assert raw2 == raw0, "unmute must restore the sound table byte-for-byte"
-            print("[Case 6 mute] slots 0/1 -> addr=0,size=0 ; unmute restored table byte-for-byte", flush=True)
+            print("[Case 6 mute] slots 0/1 -> addr=silence,size kept ; unmute restored byte-for-byte",
+                  flush=True)
 
             # ---- Case 4: Explicit EEP LITE 512 B (persist_mode=0) -> ONLY L=109, L=110 ----
             cfg = bytearray(read_bytes(svc, g_cfg_pa, 64))

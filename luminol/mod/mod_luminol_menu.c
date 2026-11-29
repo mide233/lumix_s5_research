@@ -217,6 +217,7 @@ int cfg_load_best(const luminol_ctx_t *ctx, luminol_cfg_t *out)
 
 typedef int  (*ram_to_flash_fn)(const void *src_ram, uint32_t dst_ap, uint32_t len);
 typedef int  (*eep_mtx_fn)(uint32_t mtx);
+typedef uint32_t (*tx_mutex_get_fn)(uint32_t mtx, uint32_t wait_ticks);
 typedef void (*dcache_clean_fn)(uint32_t addr, uint32_t len);
 
 /* Safe 512 B commit-lite: writes ONLY eep_ow page 208 (+0x1A000, 512 B incl.
@@ -231,10 +232,19 @@ static int cfg_commit_lite_nand(void)
     clean(LUMINOL_EEP_SLOT_VA, LUMINOL_EEP_SECTOR_SIZE);
     __asm volatile("dsb sy" ::: "memory");
 
+    /* NON-BLOCKING take.  The official wrapper FN_EEP_MUTEX_LOCK passes
+     * wait = 0xFFFFFFFF (block forever); with the UI task suspended while a
+     * Luminol module runs, that can wait on an owner that never gets scheduled
+     * -> unrecoverable hang (seen once as a 45 s timeout inside cfg_save_to_eep).
+     * Call the underlying ThreadX mutex service with TX_NO_WAIT instead and skip
+     * the NAND half when it is busy: the new settings are already in the RAM
+     * shadow + SD file, so a skipped commit loses nothing durable. */
     uint32_t mtx = *(const volatile uint32_t *)EEP_MUTEX_PTR_VA;
-    int locked = (mtx >= 1u && mtx <= 0x7FFEu);
-    if (locked)
-        ((eep_mtx_fn)FN_EEP_MUTEX_LOCK)(mtx);
+    if (mtx < 1u || mtx > 0x7FFEu)
+        return -3;
+    uint32_t got = ((tx_mutex_get_fn)FN_TX_MUTEX_GET)(mtx, TX_NO_WAIT);
+    if (got != 0u)
+        return -3; /* busy (or invalid): NAND half skipped, RAM+SD kept */
 
     ram_to_flash_fn wr = (ram_to_flash_fn)FN_RAM_TO_FLASH;
     int rc_a = wr((const void *)LUMINOL_EEP_SLOT_VA,
@@ -242,8 +252,7 @@ static int cfg_commit_lite_nand(void)
     int rc_b = wr((const void *)LUMINOL_EEP_SLOT_VA,
                   LUMINOL_EEP_B_FLASH_AP, LUMINOL_EEP_SECTOR_SIZE);
 
-    if (locked)
-        ((eep_mtx_fn)FN_EEP_MUTEX_UNLOCK)(mtx);
+    ((eep_mtx_fn)FN_EEP_MUTEX_UNLOCK)(mtx);
 
     return (rc_a == 0 && rc_b == 0) ? 0 : -2;
 }
@@ -614,6 +623,8 @@ static void luminol_menu_enter(int sel_arg __attribute__((unused)),
                     done_msg = "eep_ow sentinel error!";
                 } else if (rc == -2) {
                     done_msg = "EEP LITE write err (RAM+SD kept)!";
+                } else if (rc == -3) {
+                    done_msg = "eep busy: NAND skipped (RAM+SD kept)!";
                 } else if (pm == LUMINOL_PERSIST_SD_AUTO) {
                     done_msg = (rc == 0) ? "Saved to SD + RAM (0 NAND)!"
                                          : "Saved to RAM (SD absent; 0 NAND)!";

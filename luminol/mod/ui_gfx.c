@@ -62,6 +62,7 @@ void mem_zero(void *dst, uint32_t n)
 static const lmn_region_t k_lmn_regions[] = {
     { 0x8F0C0000u, 0x8F0D0000u }, /* LUT work table (feat_lut.c g_lut_work) */
     { 0x8F0D0000u, 0x8F0E0000u }, /* LUT slot snapshots (feat_lut.c g_slot_snap) */
+    { 0x8F1E0000u, 0x8F1F0000u }, /* silent PCM for Focus Beep Mute (feat_sfx.c) */
     { LMN_STACK_PHYS_START, LMN_STACK_PHYS_END },
     { LMN_DIAG_PHYS_START, LMN_DIAG_PHYS_END },
     { LMN_BG_PHYS_START, LMN_BG_PHYS_END },

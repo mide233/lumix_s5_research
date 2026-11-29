@@ -119,47 +119,70 @@ void feat_sfx_init(void)
 
 /* Focus Beep Mute.
  *
- * Real-hardware lesson (2026-11-29): zeroing ONLY entry.size while leaving a
- * valid entry.addr wedged the camera -- the official sound task (queue #17)
- * started a zero-length PCM DMA that never completed, and the UI froze on the
- * next return to the official menu (battery pull required).  The hardware-
- * accepted Phase 4 mute produced {addr = 0, size = 0}, which the sound path
- * treats as "nothing to play".  Keep exactly that invariant: a muted entry
- * always has BOTH addr and size cleared, and is never left half-muted.
- * Muted slots: 0 and 1 (the two slots Phase 4 silenced on real hardware).
- * The live addr/size (stock OR Luminol custom SFX) are saved on mute and put
- * back verbatim on unmute. */
+ * Real-hardware history (2026-11-29, twice):
+ *   1) Zeroing only entry.size left a valid entry.addr -> zero-length PCM DMA
+ *      that never completes -> UI froze on returning to the official menu.
+ *   2) Clearing addr AND size did not help: the official play wrapper
+ *      (0x0647994C) translates the table VA through the MMU (0x064A1F88) and
+ *      programs it straight into the audio DMA descriptor, so addr = 0 means
+ *      "DMA from physical 0" -- a bus fault, not silence.
+ *
+ * The only state that is always safe is a *fully valid* entry pointing at real
+ * silent PCM with its original length, so the DMA still runs a normal
+ * transaction and simply plays zeros.  Both muted slots share one 64 KiB
+ * zero-filled region (registered in k_lmn_regions, 0x8F1E0000..0x8F1F0000,
+ * directly below the Luminol stack); the largest beep is 28,928 B (ids 1..3
+ * are played at 2x their table length). */
+#define SFX_SILENCE_VA   0x0F1E0000u
+#define SFX_SILENCE_BYTES (64u * 1024u)
 #define MUTE_SLOTS 2u
+
 static uint32_t g_mute_addr[MUTE_SLOTS];
-static uint32_t g_mute_size[MUTE_SLOTS];
-static uint8_t  g_muted;
+static uint32_t g_muted;
+
+/* Data-only D-cache clean (no ICIALLUIS broadcast: doing that from the UI task
+ * trips the official system-error path).  The audio DMA reads physical memory,
+ * so the table words must be written back before the sound task can see them. */
+static void sfx_dcache_clean(uint32_t addr, uint32_t len)
+{
+    uint32_t p = addr & ~63u;
+    uint32_t end = addr + len;
+    while (p < end) {
+        __asm__ volatile("mcr p15, 0, %0, c7, c10, 1" :: "r"(p) : "memory");
+        p += 64u;
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+static void sfx_table_clean(uint32_t idx)
+{
+    sfx_dcache_clean((uint32_t)&((volatile s5_sound_entry_t *)SOUND_TABLE_VA)[idx],
+                     sizeof(s5_sound_entry_t));
+}
 
 void feat_sfx_apply_mute(int mute)
 {
     feat_sfx_init();
     volatile s5_sound_entry_t *tbl = (volatile s5_sound_entry_t *)SOUND_TABLE_VA;
     if (mute && !g_muted) {
+        volatile uint8_t *sil = (volatile uint8_t *)SFX_SILENCE_VA;
+        for (uint32_t i = 0u; i < SFX_SILENCE_BYTES; i++)
+            sil[i] = 0u;
+        sfx_dcache_clean(SFX_SILENCE_VA, SFX_SILENCE_BYTES);
         for (uint32_t i = 0u; i < MUTE_SLOTS; i++) {
+            /* Keep size: a zero length would wedge the completion timer. */
             g_mute_addr[i] = tbl[i].addr;
-            g_mute_size[i] = tbl[i].size;
+            tbl[i].addr = SFX_SILENCE_VA;
+            sfx_table_clean(i);
         }
-        /* Clear size first, then addr: the player never sees addr!=0 && size==0. */
-        for (uint32_t i = 0u; i < MUTE_SLOTS; i++)
-            tbl[i].size = 0u;
-        __asm volatile("dsb sy" ::: "memory");
-        for (uint32_t i = 0u; i < MUTE_SLOTS; i++)
-            tbl[i].addr = 0u;
         g_muted = 1u;
     } else if (!mute && g_muted) {
-        /* Restore addr first, then size: never addr==0 && size!=0, never addr!=0 && size==0. */
-        for (uint32_t i = 0u; i < MUTE_SLOTS; i++)
+        for (uint32_t i = 0u; i < MUTE_SLOTS; i++) {
             tbl[i].addr = g_mute_addr[i];
-        __asm volatile("dsb sy" ::: "memory");
-        for (uint32_t i = 0u; i < MUTE_SLOTS; i++)
-            tbl[i].size = g_mute_size[i];
+            sfx_table_clean(i);
+        }
         g_muted = 0u;
     }
-    __asm volatile("dsb sy" ::: "memory");
 }
 
 uint32_t feat_sfx_custom_count(void)

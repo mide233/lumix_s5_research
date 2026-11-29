@@ -809,3 +809,18 @@ env PVC03V_FLASH_ALLOW_WRITE=1 PVC03V_FLASH_SAVE=/tmp/eepq2/saved.bin \
   - Case 2（`SD + AUTO` 注入真 ARM Thumb 内存 VFS 桩）：`rc=0`, `PROGRAM=0, ERASE=0`, 实测 `ui_sd_open` 传参精确 `path='a:\LUMINOL\LUMINOL.CFG', disp=1, mode=1`，64 B 写入+关闭；同时验证 `cfg_load_best()` 三分支（SD 较新选 SD 并回写 RAM、`eep_ow` 较新选 EEP、SD 坏 CRC 拒绝并安全降级 EEP）；
   - Case 3（`RAM ONLY`）：`rc=0, sd_writes=0, PROGRAM=0, ERASE=0`；
   - Case 4（`EEP LITE`）：`rc=0`, 精确 `PROGRAM=128, ERASE=2` 严格限定 `L=109, 110`。
+
+## 15. `EEP LITE` 粘锁成因与改为非阻塞取锁（2026-11-29）
+
+**【代码推导 + 一次 QEMU 实测超时】** `cfg_commit_lite_nand()` 原来调用官方包装器 `0x066C23AC`：
+反汇编其为 `TX_MUTEX_GET(handle, wait = 0xFFFFFFFF)`，即**永久等待**。模块运行时 UI 任务处于被挂起状态，
+若锁的持有者是需要被调度的其它 RTOS 任务，等待就永远不会结束——实测表现为
+`make test-commit-lite` 的 Case 4 偶发卡死 45 s（同一用例单独重跑 2/2 通过，属时序相关）。
+
+- 官方真正的非阻塞入口是 **`0x0677BAE2`**：`int(mtx, wait_ticks)`，直接转 `0x0677B9C8`（`wait` 为
+  签名比较，负值会被拒为参数错误；`0` = `TX_NO_WAIT`）。锁被占用时返回 `0xFFFFFFE1`（`-31`）。
+- Luminol 现在改为 `FN_TX_MUTEX_GET(mtx, 0)`：
+  - 返回 0 → 拿到锁，照常写 A/B 两页 208，随后 `0x066C2558` 释放；
+  - 返回非 0（忙）→ **跳过 NAND 这一半**并返回 `-3`，界面提示 `eep busy: NAND skipped (RAM+SD kept)!`。
+- 丢掉的只是"本次立即落盘"，RAM 影子与 SD 文件都已写好，下次保存/关机再同步即可，
+  **绝不会为了写一次 512 B 而把相机卡死**。

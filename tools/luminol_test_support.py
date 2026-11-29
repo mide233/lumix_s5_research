@@ -706,10 +706,15 @@ class QemuSession:
         raise RuntimeError(f"SVC readiness timeout (last={last!r})")
 
     def wait_ui_ready(self, timeout: float = 90.0, settle_s: float = 2.0):
-        """Wait until DMP switches from 1024x720 pre-UI to 960x640 official UI."""
+        """Wait until DMP switches from 1024x720 pre-UI to 960x640 official UI.
+
+        On timeout, report what the screen actually did (size history) and the
+        tail of qemu.err: a stuck 1024x720 means the firmware never reached the
+        UI, which is a different failure from a slow boot."""
         from PIL import Image
         deadline = time.monotonic() + timeout
         ppm = os.path.join(self.out_dir, "_ui_ready_probe.ppm")
+        seen: list[str] = []
         while time.monotonic() < deadline:
             if self.proc is not None and self.proc.poll() is not None:
                 raise RuntimeError(f"QEMU exited early rc={self.proc.returncode}")
@@ -727,6 +732,9 @@ class QemuSession:
                     sz = im.size
                 if os.path.exists(ppm):
                     os.unlink(ppm)
+                tag = f"{sz[0]}x{sz[1]}"
+                if not seen or seen[-1] != tag:
+                    seen.append(tag)
                 if sz == (960, 640):
                     if settle_s > 0:
                         time.sleep(settle_s)
@@ -735,7 +743,18 @@ class QemuSession:
             except Exception:
                 pass
             time.sleep(0.8)
-        raise RuntimeError(f"Timed out waiting for 960x640 DMP UI after {timeout:.0f}s")
+        tail = ""
+        try:
+            with open(self.err_path, "rb") as f:
+                data = f.read()[-1500:]
+            tail = data.decode("utf-8", errors="replace").strip()
+        except Exception:
+            pass
+        raise RuntimeError(
+            f"Timed out waiting for 960x640 DMP UI after {timeout:.0f}s "
+            f"(screen sizes seen: {' -> '.join(seen) or 'none'}; "
+            f"qemu.err tail: {tail or '<empty>'})"
+        )
 
     def load_luminol(self, img_path: str = LUMINOL_BIN,
                      buf_pa: int = 0x8F010000, buf_va: int = 0x0F010000,
