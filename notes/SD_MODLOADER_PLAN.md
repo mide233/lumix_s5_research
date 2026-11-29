@@ -65,7 +65,7 @@
 
 ## 3. 容器规范（`LMNL` Header，64 字节）
 
-由 [`tools/mk_luminol.py`](../tools/mk_luminol.py) 自动封装，文件头定义在 [`luminol/luminol_api.h`](../luminol/luminol_api.h)：
+由 [`tools/mk_luminol.py`](../tools/mk_luminol.py) 自动封装，文件头定义在 [`luminol/include/luminol_api.h`](../luminol/include/luminol_api.h)：
 
 | 偏移 | 大小 | 字段 | 说明 |
 |---|---:|---|---|
@@ -111,7 +111,7 @@
 | 阶段 | 状态 | 交付物与门禁 |
 |---|---|---|
 | **Phase 0：定址与契约冻结** | ✅ 完成 | 锁定 `0x06351000` 56 KiB 零引用 ROM 洞、`0x0646F8DC`/`0x0646FE98` 绿区挂载 Hook、`0x0685C661..0x0685C905` 完整 VFS API、4 核清缓存与 `Q.MENU` GPIO。 |
-| **Phase 1：工具链与核心实现** | ✅ 完成 | [`luminol/luminol_api.h`](../luminol/luminol_api.h)、[`luminol/luminol_stub.c`](../luminol/luminol_stub.c)（**1,314 B**（Phase 4 升级至 1,382 B）, `data=0, bss=0`）、[`luminol/mod_hello.c`](../luminol/mod_hello.c)（`LUMINOL.BIN` 164 B, `min_ver=0x0200..0x0290`, CRC `0xd1910bd2`）、[`luminol/luminol_ram_dryrun.c`](../luminol/luminol_ram_dryrun.c)、[`tools/mk_luminol.py`](../tools/mk_luminol.py)、[`tools/mk_custom_upd.py`](../tools/mk_custom_upd.py) `--luminol`（产出初版安装包 `output/luminol/S5___V20_luminol.bin`：`N=2` `program`+`osdover`，机身 `Ver.2.0` / `0x0200`、外壳 `0x0281`、菜单项「`原神，启动!`」，CRC `0x1d63cf85`）。 |
+| **Phase 1：工具链与核心实现** | ✅ 完成 | [`luminol/include/luminol_api.h`](../luminol/include/luminol_api.h)、[`luminol/firmware/luminol_stub.c`](../luminol/firmware/luminol_stub.c)（**1,314 B**（Phase 4 升级至 1,382 B）, `data=0, bss=0`）、[`luminol/mod/mod_hello.c`](../luminol/mod/mod_hello.c)（`LUMINOL.BIN` 164 B, `min_ver=0x0200..0x0290`, CRC `0xd1910bd2`）、[`luminol/firmware/luminol_ram_dryrun.c`](../luminol/firmware/luminol_ram_dryrun.c)、[`tools/mk_luminol.py`](../tools/mk_luminol.py)、[`tools/mk_custom_upd.py`](../tools/mk_custom_upd.py) `--luminol`（产出初版安装包 `output/luminol/S5___V20_luminol.bin`：`N=2` `program`+`osdover`，机身 `Ver.2.0` / `0x0200`、外壳 `0x0281`、菜单项「`原神，启动!`」，CRC `0x1d63cf85`）。 |
 | **Phase 2：QEMU `pvc03v` 全链门禁** | ✅ 完成 | [`tools/luminol_qemu_test.py`](../tools/luminol_qemu_test.py) **全三道门禁 100% PASS**：红区零改动审计 PASS；Gate C Cortex-A7 实机指令级 7/7 用例 PASS（合法 `mod_hello` `LMOK`/BSS 清零/4 核清缓存、损坏 CRC 清零目标内存、错魔数、版本不匹配、红区越界拒绝、截断载荷、`Q.MENU` 安全跳过 `LSKP`）；Gate A 正常 UI 回归 0 像素差 PASS；Gate B 工厂 OSD 自检 2,949,120 B 字节一致 PASS。 |
 | **Phase 3：真机 RAM 预演 → 一次装机** | ✅ 完成（2026-11-27 真机全自动冷启 PASS！） | **Step 3A 零刷机 RAM 预演 PASS** + **Step 3B 一次性官方菜单装机 PASS**：真实 S5 已通过原厂菜单刷入 `output/luminol/S5___V20_luminol.bin`（`Ver.2.0 / 0x0200` + 菜单项「`原神，启动!`」+ Plan B + 1,314 B（Phase 4 升级至 1,382 B）Luminol 绿区常驻核）。随后在**零 USB 注入、零按快门、原厂纯净 focus hook（`f0b591b00d460446`）**条件下正常开机，**第 1 次 SD 挂载（`mounts=1`）即自动从 `a:\LUMINOL.BIN` 校验、清 BSS、4 核清缓存并执行 `luminol_main(&ctx)`**：`Status=0x4c4d4f4b (LMOK)`、`Module RC=0x20261127`、`body_ver=0x0200`、`name='luminol_hello'`、`Mod Diag=['0x314f4c48' ("HLO1"), '0x10200', '0x1' (bss_ok=1), '0xcafebabe']`；后续 5 次挂载（`mount_calls=6`）均由 `once_flag` 自动去重零重复执行。至此 **Luminol SD 热加载底座正式闭环，彻底告别反复刷写 NAND！** |
 | **Phase 4：控制中心与实用功能生态** | ✅ 控制中心真机验收通过 | **4A（`main @ 104d994` 真机验收 PASS）**：`luminol/` 拆分为 `firmware/`、`include/`、`mod/`；Stub 升级至 **1,382 B**（`once_flag @ 0x06351FF0` 修复完全下电/`dram_sleep` 锁存问题，`S5___V20_luminol.bin` `CRC32=0x3d402b2f`）；实现 `mod_luminol_menu.c`（3,640 B，`0xRRGGBBAA` 顶向下渲染 + 真机 BACK/电源开关 + 官方 `eep_ow` A/B 双槽持久化 `0x062BA000` / `0x068324CB`），真机冷启与配置持久化全通过。 |

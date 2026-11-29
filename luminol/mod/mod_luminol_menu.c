@@ -1,17 +1,21 @@
-/* mod_luminol_menu.c — Luminol Control Center (Phase 5 Multi-Page Hub) + eep_ow Persistence.
+/* mod_luminol_menu.c — Luminol Control Center (Phase 5/6 Multi-Page Hub) + 512 B commit-lite.
  *
  * Hooks the official Main Menu entry "原神，启动!" (Online Manual @ 0x068A35A6,
  * inside Setup -> Other, right below Version Display) to open the 960x640
- * FDL-vector-font Luminol Control Center with 4 Phase 5 feature modules:
+ * FDL-vector-font Luminol Control Center with 5 feature modules:
  *   1. Official Main Menu Translucent Photo Wallpaper (feat_menu_bg.c)
  *   2. 28-Slot Custom WAV Camera Sound Effects Manager (feat_sfx.c)
  *   3. Camera Photo/Video Spec Unlocker: 6K 3:2 / 5.9K 16:9 + Unlimited Rec (feat_spec_unlock.c)
- *   4. On-Camera 8 MiB Scratch RAM Memory Diagnostics Viewer (feat_mem_diag.c)
+ *   4. In-Camera Real-Time 3D LUT Direct Output (feat_lut.c)
+ *   5. On-Camera 8 MiB Scratch RAM Memory Diagnostics Viewer (feat_mem_diag.c)
  *
  * Persistence:
- *   - 64-byte v1 "LMCF" + IEEE CRC32 in official eep_ow sector +0x1A000
+ *   - 64-byte v1 "LMCF" + IEEE CRC32 in official eep_ow sector +0x1A000 (page 208)
  *     (0x062BA000..0x062BA1FD, strictly preserving sentinel 0xDF19 @ 0x062BA1FE).
- *   - Committed via official s5_eep_ow_commit_save() (VA 0x068324CB).
+ *   - Default mode is RAM ONLY (persist_mode=1). Explicit EEP LITE mode (persist_mode=0)
+ *     writes ONLY the two 512 B page-208 sectors (A @ 0x40DBA000 & B @ 0x40DDA000) via
+ *     official FN_RAM_TO_FLASH (0x06809784) under the eep mutex, avoiding the 640 KiB
+ *     official commit 0x068324CB and zero-touching history/lens_hist.
  */
 #include <stddef.h>
 #include "luminol_api.h"
@@ -62,8 +66,6 @@ static void qemu_media_timeout_workaround(const luminol_ctx_t *ctx)
     if (ctx->diag)
         ctx->diag->reserved[6] = 0x514D4544u | (patched << 16); /* "QMED" */
 }
-
-typedef void (*void_fn)(void);
 
 static const luminol_ctx_t *g_ctx;
 static luminol_cfg_t        g_cfg;
@@ -121,9 +123,43 @@ static int cfg_load_from_eep(luminol_cfg_t *out)
     return 1;
 }
 
-static int cfg_save_to_eep(luminol_cfg_t *c, int commit_nand)
+typedef int  (*ram_to_flash_fn)(const void *src_ram, uint32_t dst_ap, uint32_t len);
+typedef int  (*eep_mtx_fn)(uint32_t mtx);
+typedef void (*dcache_clean_fn)(uint32_t addr, uint32_t len);
+
+/* Safe 512 B commit-lite: writes ONLY eep_ow page 208 (+0x1A000, 512 B incl.
+ * intact +0x1FE sentinel 0xDF19) to both NAND A (0x40DBA000) and B (0x40DDA000).
+ * Never touches history (0x20A0000) or lens_hist (0x20E0000). */
+static int cfg_commit_lite_nand(void)
 {
-    if (*(volatile uint16_t *)LUMINOL_EEP_SENTINEL_VA != LUMINOL_EEP_SENTINEL)
+    if (*(const volatile uint16_t *)LUMINOL_EEP_SENTINEL_VA != LUMINOL_EEP_SENTINEL)
+        return -1;
+
+    dcache_clean_fn clean = (dcache_clean_fn)FN_DCACHE_CLEAN;
+    clean(LUMINOL_EEP_SLOT_VA, LUMINOL_EEP_SECTOR_SIZE);
+    __asm volatile("dsb sy" ::: "memory");
+
+    uint32_t mtx = *(const volatile uint32_t *)EEP_MUTEX_PTR_VA;
+    int locked = (mtx >= 1u && mtx <= 0x7FFEu);
+    if (locked)
+        ((eep_mtx_fn)FN_EEP_MUTEX_LOCK)(mtx);
+
+    ram_to_flash_fn wr = (ram_to_flash_fn)FN_RAM_TO_FLASH;
+    int rc_a = wr((const void *)LUMINOL_EEP_SLOT_VA,
+                  LUMINOL_EEP_A_FLASH_AP, LUMINOL_EEP_SECTOR_SIZE);
+    int rc_b = wr((const void *)LUMINOL_EEP_SLOT_VA,
+                  LUMINOL_EEP_B_FLASH_AP, LUMINOL_EEP_SECTOR_SIZE);
+
+    if (locked)
+        ((eep_mtx_fn)FN_EEP_MUTEX_UNLOCK)(mtx);
+
+    return (rc_a == 0 && rc_b == 0) ? 0 : -2;
+}
+
+__attribute__((noinline))
+int cfg_save_to_eep(luminol_cfg_t *c, int commit_nand)
+{
+    if (*(const volatile uint16_t *)LUMINOL_EEP_SENTINEL_VA != LUMINOL_EEP_SENTINEL)
         return -1;
 
     c->magic   = LUMINOL_CFG_MAGIC;
@@ -133,11 +169,12 @@ static int cfg_save_to_eep(luminol_cfg_t *c, int commit_nand)
     c->crc32   = cfg_crc32(((const uint8_t *)c) + 16u, sizeof(*c) - 16u);
 
     mem_copy((void *)LUMINOL_EEP_SLOT_VA, c, sizeof(*c));
+    /* Keep RAM B shadow synchronized when its page-208 sentinel is valid. */
+    if (*(const volatile uint16_t *)LUMINOL_EEP_B_SENTINEL_VA == LUMINOL_EEP_SENTINEL)
+        mem_copy((void *)LUMINOL_EEP_B_SLOT_VA, c, sizeof(*c));
 
-    if (commit_nand && c->persist_mode == 0u) {
-        void_fn commit = (void_fn)FN_EEP_OW_COMMIT_SAVE;
-        commit();
-    }
+    if (commit_nand && c->persist_mode == 0u)
+        return cfg_commit_lite_nand();
     return 0;
 }
 
@@ -148,8 +185,10 @@ static void apply_settings(int is_boot)
     feat_menu_bg_sync_cfg(&g_cfg);
 
     if (is_boot) {
-        if (g_cfg.menu_bg_enable)
+        if (g_cfg.menu_bg_enable) {
+            feat_menu_bg_install_hook(g_ctx);
             feat_menu_bg_load_sd(g_ctx);
+        }
         if (g_cfg.sfx_enable)
             feat_sfx_apply_boot(g_ctx, &g_cfg);
         if (g_cfg.spec_unlock_enable)
@@ -239,7 +278,7 @@ static void render_main_menu(int sel, int dirty, const char *status_msg)
             str_append(b, bend, "8 MiB >");
             vcol = COL_ACCENT;
         } else if (i == 6) {
-            str_append(b, bend, (g_cfg.persist_mode == 0u) ? "EEP_OW A/B" : "RAM ONLY");
+            str_append(b, bend, (g_cfg.persist_mode == 0u) ? "EEP LITE" : "RAM ONLY");
             vcol = (g_cfg.persist_mode == 0u) ? COL_GREEN : COL_AMBER;
         } else {
             str_append(b, bend, "[ENTER]");
@@ -358,14 +397,16 @@ static void luminol_menu_enter(int sel_arg __attribute__((unused)),
             } else if (sel == 7 && (edge & BTN_SET)) {
                 int commit_nand = (g_cfg.persist_mode == 0u);
                 render_main_menu(sel, dirty, commit_nand
-                    ? "Saving to official eep_ow A/B NAND..."
+                    ? "Saving 512B commit-lite to eep_ow A+B..."
                     : "Saving to RAM shadow (no NAND write)...");
                 int rc = cfg_save_to_eep(&g_cfg, 1);
                 dirty = 0;
                 apply_settings(0);
-                render_main_menu(sel, dirty, rc != 0 ? "eep_ow sentinel error!"
-                    : (commit_nand ? "Saved to eep_ow! Returning..."
-                                   : "Saved to RAM! Returning..."));
+                render_main_menu(sel, dirty,
+                    rc == -1 ? "eep_ow sentinel error!"
+                    : (rc != 0 ? "eep_ow write error (RAM kept)!"
+                    : (commit_nand ? "Saved 512B to eep_ow! Returning..."
+                                   : "Saved to RAM! Returning...")));
                 ui_sleep_ticks(30u);
                 break;
             }
@@ -410,13 +451,10 @@ int luminol_main(const luminol_ctx_t *ctx)
     if (!loaded)
         cfg_set_defaults(&g_cfg);
 
-    /* 3. Install postboot1 pre-swap hook (0x0728A3AC) for Official Menu Wallpaper */
-    feat_menu_bg_install_hook(ctx);
-
-    /* 4. Apply boot-time settings (mute, wallpaper, custom WAV SFX, OpenGate unlock) */
+    /* 3. Apply boot-time settings (mute, wallpaper+hooks, custom WAV SFX, OpenGate, LUT) */
     apply_settings(1);
 
-    /* 5. Hook Setup -> Other -> "原神，启动!" (OnlineManual_Enter @ 0x068A35A6) */
+    /* 4. Hook Setup -> Other -> "原神，启动!" (OnlineManual_Enter @ 0x068A35A6) */
     if (ctx->hook_thumb_ldr) {
         ctx->hook_thumb_ldr(FN_ONLINE_MANUAL_ENTER, (uint32_t)luminol_menu_enter);
     }

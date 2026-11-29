@@ -26,6 +26,9 @@ SECTIONS {
         __bss_end = .;
     } > MOD_RAM
 
+    ASSERT(__bss_end <= 0x06380000,
+           "Luminol module crossed 0x06380000 firmware runtime overlay red line!")
+
     /DISCARD/ : {
         *(.ARM.exidx*)
         *(.ARM.extab*)

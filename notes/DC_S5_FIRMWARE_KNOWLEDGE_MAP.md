@@ -1430,7 +1430,7 @@ wallpaper hook restore → eep_ow 真机 A/B → 块级虚拟 SD → media event
 
 ## 14. EXP-01..04 实验结果（2026-11-29）
 
-四条 P0 实验的详细报告分别在 [`EXP01_06320000_CONSUMERS.md`](EXP01_06320000_CONSUMERS.md)、[`EXP02_PAGE_COMPOSITOR_FB.md`](EXP02_PAGE_COMPOSITOR_FB.md)、[`EXP03_AUDIO_POOL_MAP.md`](EXP03_AUDIO_POOL_MAP.md)、[`EXP04_SDHCI_MEDIA_TIMEOUT.md`](EXP04_SDHCI_MEDIA_TIMEOUT.md)。本节只汇总对二次开发最直接的结论。
+四条 P0 实验的详细报告分别已归档在 [`archive/EXP01_06320000_CONSUMERS.md`](archive/EXP01_06320000_CONSUMERS.md)、[`archive/EXP02_PAGE_COMPOSITOR_FB.md`](archive/EXP02_PAGE_COMPOSITOR_FB.md)、[`archive/EXP03_AUDIO_POOL_MAP.md`](archive/EXP03_AUDIO_POOL_MAP.md)、[`archive/EXP04_SDHCI_MEDIA_TIMEOUT.md`](archive/EXP04_SDHCI_MEDIA_TIMEOUT.md)。本节只汇总对二次开发最直接的结论。
 
 ### 14.1 EXP-01：`0x06320000..0x06350400` 不是对象表，也不是空闲区
 

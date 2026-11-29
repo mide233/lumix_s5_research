@@ -1,7 +1,8 @@
 /* luminol_api.h — Public ABI & container format for Luminol (LUMIX DC-S5 Modloader).
  *
- * All addresses verified byte-identical between decrypted V2.90 program.bin and
- * live installed RAM dump (s5_program_ram.bin).
+ * Code layout matches decrypted V2.90 program.bin and live installed RAM dump
+ * (s5_program_ram.bin); see notes/PROGRAM_RAM_IMAGE_DELTA.md for the 182
+ * runtime/data page deltas (eep shadows, history, lens_hist, build stamp).
  */
 #ifndef LUMINOL_API_H
 #define LUMINOL_API_H
@@ -14,14 +15,14 @@
 #define LUMINOL_API_VER        1u
 
 /* Allowed executable RAM windows for LUMINOL.BIN payload + BSS */
-#define LUMINOL_STUB_BASE       0x06351000u /* 56 KiB immutable 0xFF ROM cave */
+#define LUMINOL_STUB_BASE       0x06351000u /* Inside 63 KiB 0xFF cave 0x06350400..0x06360000 */
 #define LUMINOL_BOOT_LATCH_BASE 0x06351FF0u /* Boot-local once_flag/mounts inside NAND-reloaded .text */
 #define LUMINOL_STATE_BASE      0x06370000u /* 4 KiB runtime ctx page (preserved by dram_sleep!) */
-#define LUMINOL_WIN0_BASE      0x06371000u /* Primary 252 KiB RWX window */
+#define LUMINOL_WIN0_BASE      0x06371000u /* Stub-accepted 252 KiB window (mod links @ 0x06374000; red line 0x06380000!) */
 #define LUMINOL_WIN0_END       0x063B0000u
-#define LUMINOL_WIN1_BASE      0x0F000000u /* Extended 1,984 KiB RWX window */
+#define LUMINOL_WIN1_BASE      0x0F000000u /* Low alias of PA 0x8F000000 8 MiB scratch/audio pool (NOT separate RAM!) */
 #define LUMINOL_WIN1_END       0x0F1F0000u
-#define LUMINOL_STACK_TOP      0x0F200000u /* 64 KiB dedicated safe stack */
+#define LUMINOL_STACK_TOP      0x0F200000u /* 64 KiB dedicated safe stack (PA 0x8F1F0000..0x8F200000) */
 
 /* Uncached diagnostic area (128 bytes, readable via Service USB / QEMU SVC) */
 #define LUMINOL_DIAG_BASE      0x8F300000u
@@ -82,7 +83,7 @@ typedef struct {
 typedef struct {
     uint32_t          api_ver;       /* LUMINOL_API_VER (1) */
     uint16_t          body_ver;      /* *(uint16_t*)0x063B0000 */
-    uint16_t          drive;         /* 0 = a:\, 1 = b:\, 0xFFFF = memory test */
+    uint16_t          drive;         /* 0 = a:\, 1 = b:\, 0xFF = memory test (luminol_run_mem) */
     volatile luminol_diag_t *diag;   /* 0x8F300000 */
 
     /* 4-core ARMv7 cache sync & safe hot-patch helpers */

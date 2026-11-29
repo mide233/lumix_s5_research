@@ -749,4 +749,28 @@ env PVC03V_FLASH_ALLOW_WRITE=1 PVC03V_FLASH_SAVE=/tmp/eepq2/saved.bin \
 
 ## 12. 一句话交接
 
-> 官方不是“每次设置都写 128 KiB”，而是“RAM 先改、异步 eep 任务延迟整页提交 + menu_save 512 B 追加日志 + A/B/198 字校验 + FTL 写时复制”；`0x068324CB` 是关机/整机保存级的 640 KiB 原语，不是 64 B 配置 API。它还会把 `0x06360000..0x063B0000` 原样写进 lens_hist，而 Luminol 的 `.text/.bss` 正在 `0x06374000..0x0637E083`——每次 Save & Exit 都会把 ~41 KB 代码写进镜头历史分区。Luminol 应停止在 BACK 自动调用它，改为脏标记/显式保存，并优先用单扇区写或 menu_save 追加，最保守是把非关键配置放 SD。
+> 官方不是“每次设置都写 128 KiB”，而是“RAM 先改、异步 eep 任务延迟整页提交 + menu_save 512 B 追加日志 + A/B/198 字校验 + FTL 写时复制”；`0x068324CB` 是关机/整机保存级的 640 KiB 原语，不是 64 B 配置 API。它还会把 `0x06360000..0x063B0000` 原样写进 lens_hist，而 Luminol 的 `.text/.bss` 正在 `0x06374000..0x0637E277`——每次 Save & Exit 都会把 ~41 KB 代码写进镜头历史分区。
+
+---
+
+## 13. 落地实现与 QEMU 实测记录（2026-11-29）
+
+### 13.1 真机 Save & Exit 重启/死机根因摘要（整合自 `archive/REAL_HW_SAVE_EXIT_INVESTIGATION.md`）
+
+- `0x068324CA` 本体及可见调用者均无主动 CPU/PMIC 复位代码；真机重启/偶发死机最可能源于在 UI 任务内同步执行 640 KiB（+ `postboot5` `0x073113EC` 带 `0xEA60` 重试环）阻塞写导致看门狗/MCU 超时或与关机任务争抢 `0x06F492E0` 互斥锁，叠加 `lens_hist` 污染（将 Luminol `.text/.bss` 写入 `0x20F4000..`）。**【代码推导 + 真机现象】**
+
+### 13.2 已实现的 512 B `commit-lite`（`luminol/mod/mod_luminol_menu.c`）
+
+- **彻底移除对 `0x068324CB` 的调用**：Luminol 任何路径都不再调用 640 KiB 官方提交。
+- **安全默认**：`cfg_set_defaults()` 保持 `persist_mode = 1`（`RAM ONLY`，0 次 NAND 操作）；`BTN_BACK` 永不自动保存。
+- **显式 `EEP LITE`（`persist_mode = 0`）**：`cfg_save_to_eep()` 先校 `0x062BA1FE == 0xDF19`，同步写 RAM A 影子（`0x062BA000`）与 RAM B 影子（`0x062DA000`，当 `0x062DA1FE == 0xDF19` 时），然后调用 `cfg_commit_lite_nand()`：
+  1. `FN_DCACHE_CLEAN(0x062BA000, 0x200)` + `dsb sy`；
+  2. 获取官方 eep 互斥锁 `*(uint32_t *)0x06F492E0`（`0x066C23AD`，有效范围 `1..0x7FFE`）；
+  3. 调用 `FN_RAM_TO_FLASH`（`0x06809784`）仅写入两个 512 B 页 208 扇区：`0x40DBA000`（`eep_ow` A）与 `0x40DDA000`（`eep_ow` B），两份均含完整 `+0x1FE = 0xDF19` 哨兵；
+  4. 释放互斥锁（`0x066C2559`），返回 `0`（成功）或 `-2`（写失败，RAM 仍保留）。
+
+### 13.3 QEMU 实测结果（`make test-commit-lite` / `tools/luminol_commit_lite_qemu_test.py`）
+
+- **Case 1 (`RAM ONLY`, `persist_mode=1`)**：`rc=0`，**`PROGRAM=0`, `ERASE=0`**，RAM A/B 均更新 `save_count=1`、CRC 合法、`0xDF19` 完整。**【已实测】**
+- **Case 2 (`EEP LITE`, `persist_mode=0`)**：`rc=0`，**精确 `PROGRAM=128`, `ERASE=2`**，擦除物理块仅 `page 10944`（`phys blk 171 = L=109 eep_ow_a @ 0x1FE0000`）与 `page 11072`（`phys blk 173 = L=110 eep_ow_b @ 0x2000000`）；FTL 对两个块各做一次 64 页 COW 搬移，**零触碰 `history`（`L=115..116`）、零触碰 `lens_hist`（`L=117..119`）、零触碰 `eep_act`、零进入 `0x073113EC`**。**【已实测】**
+- **QEMU `PVC03V_FLASH_ALLOW_WRITE=1` 已知限制**：`pvc03v` 伪造芯片 ID `0x98/0xD3`（8000 块级），而 `flash_full.bin` 仅 1024 块（65,536 页）；启动期开写会因 FTL 预擦 `page 65536` 越界触发 `st[+0x0A]=0x30`（开 `PVC03V_NAND_EXTEND=1` 则启动期遍历 7,500+ 块耗时过长）。因此 QEMU 侧以 `PVC03V_NAND_TRACE=1` 验证完整硬件控制器命令流，**真机仍须按 [`REAL_HARDWARE_TEST_PLAN.md`](REAL_HARDWARE_TEST_PLAN.md) 做单次 `EEP LITE` 冷启持久化复测**。**【已实测 / 待真机验证】**

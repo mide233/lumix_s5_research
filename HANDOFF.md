@@ -24,7 +24,7 @@
   - Verified all 3 crypto cases in QEMU (`strict=1, skip_sw=0`), installed Plan B via staged Service-USB
     payloads (`payloads/s5_upd_{dryrun,flash}.c`, `tools/s5_stage_ctrl.py`, high-DDR window `0x28000000`),
     and verified official-menu zero-USB flashing (`S5___V28.bin` → `S5___V20_luminol.bin`).
-  - Current real S5 state: permanently running **Luminol `Ver.2.0` (`0x0200`) + Plan B + menu marker `原神，启动!` + 1,382 B resident SD Modloader (`CRC32=0x3d402b2f`, `once_flag` latch at NAND-reloaded `0x06351FF0` surviving `dram_sleep`/full power-off)** + **Phase 4 Control Center（真机当前安装版：`mod_luminol_menu.c`，3,640 B `LUMINOL.BIN`；仓库 HEAD 已到 Phase 6 34,216 B，见下文）**,
+  - Current real S5 state: permanently running **Luminol `Ver.2.0` (`0x0200`) + Plan B + menu marker `原神，启动!` + 1,382 B resident SD Modloader (`CRC32=0x3d402b2f`, `once_flag` latch at NAND-reloaded `0x06351FF0` surviving `dram_sleep`/full power-off)** + **Phase 4 Control Center（真机当前安装版：`mod_luminol_menu.c`，3,640 B `LUMINOL.BIN`；仓库 HEAD 已到 Phase 6+ 34,348 B，含 512 B `commit-lite` 与壁纸 6/6 hook 恢复，见下文）**,
     focus hook clean (`f0b591b00d460446`), boot chain (`loader1/2/3`, `image3`) and EEPROM (`eep_*`) 100% untouched,
     instant rollback via stock `official_firmware/S5___V29.bin` intact.
 - **Recovery, Unbrick & Official Hidden Boot Matrix (`notes/RECOVERY_AND_SAFETY.md`) — ALL 4 CHANNELS REAL-HARDWARE VERIFIED**:
@@ -41,14 +41,31 @@
     - **Phase 4 Control Center（Phase 4 历史值，非仓库 HEAD；`luminol/mod/mod_luminol_menu.c`, 3,640 B `LUMINOL.BIN`, CRC32 `0x7f225f4c`）**: Hooks `OnlineManual_Enter` (`0x068A35A6`), renders crisp **960×640 `0xRRGGBBAA` top-down** UI directly to DMP double buffers (`0x8DA0A800`/`0x8DD0A800`), supports real S5 D-pad, `MENU/SET`, `Block 1 ch 6` `BACK`, and `0x7F081000` Power Switch immediate exit, applies live `Focus Beep Mute` (`0x06E35100`), and persists `luminol_cfg_t` (`"LMCF"` + IEEE CRC32) into unused official `eep_ow` sector `+0x1A000` (`0x062BA000..0x062BA1FD`, strictly preserving sentinel `0xDF19` at `0x062BA1FE`) via official `s5_eep_ow_commit_save()` (`0x068324CB` A/B NAND ping-pong).
     - **Verified end-to-end both in QEMU (`tools/luminol_menu_qemu_test.py` + `tools/luminol_qemu_test.py`) AND on real S5 hardware** (including full power-off / battery-pull cold boot reloading `LUMINOL.BIN` and retaining `eep_ow` settings). Post-merge QEMU smoke test PASS: `status=0x4c4d4f4b`, `mod_rc=0x20261127`, `eep_ow` CRC OK, sentinel `0xDF19`. Hold `Q.MENU` or remove SD card for instant stock behavior.
 
-### ✅ Completed: Luminol Phase 6 — Real-Time 3D LUT Direct Output (2026-11-29)
-- **Start here**: [`notes/LUMINOL_PHASE6_HANDOFF.md`](notes/LUMINOL_PHASE6_HANDOFF.md) (final state, verification evidence, remaining hardware-only risks) and the user-approved plan [`notes/LUMINOL_PHASE6_LUT_PLAN.md`](notes/LUMINOL_PHASE6_LUT_PLAN.md).
-- Final build: `output/luminol/LUMINOL.BIN` = **34,216 B** (payload 34,152 B + BSS 7,307 B, load `0x06374000`, `CRC32=0x03f3209e`, `__bss_end=0x0637E1F3 < 0x06380000`), zero warnings. `luminol_cfg_t` remains 64 B v1 with `lut_enable/lut_mode/lut_playback_fix` at `+0x20..+0x22`; sentinel `0x062BA1FE == 0xDF19` preserved.
-- Implemented: `.cube`/`.VLT` → 2,920 B `0x0001BEEF` packing; Fast 9×9×33 YUV, Lossless 9³ RGB and B&W NV16 engines; `0x068243C0` Thumb-2 `B.W` hook + trampoline returning to `0x068243C5`; `0x066AE770` playback fix; per-slot snapshot/restore; 8-row Hub LUT sub-page; eep_ow persistence.
-- Verified in QEMU: `tools/luminol_phase6_lut_qemu_test.py` → **`PHASE6_LUT_TEST_PASS`** (byte-exact `.BEEF`, exact Fast/Lossless/BW pixels vs Python oracle, all skip conditions, thumbnail de-dup, playback-fix toggle, UI screenshots, eep CRC/sentinel).
-- Full regression PASS: Phase 5 canonical **3/3** (p5_8d mean 61.68/61.70/64.19, wallpaper visible on p5_8d and p5_9, Live View clean, no system-error dialog); menu test PASS; 45 s UI PASS; `PVC03V_OSD_SELFTEST=1` Plane A byte-identical (`cmp=0`); `qemu/pvc03v.c` byte-identical to `tools_re` (`cmp=0`).
-- Important fixes discovered during verification: BSS/scratch overlap at `0x06380000`; JPEG decoder static state pushed `.bss` over `0x06380000` (decoder state moved to stack); 2.4 MiB cache-clean starvation (chunked D-cache clean with yields); MemDiag live-SFX reads and 2-bit stack map; page-compositor/present wallpaper hook (`orig()` → `vgFinish()` → blend; eglSwap pass-through); QEMU-only media-timeout guard at `0x067B0064`.
-- Non-blocking harness note: the fixed 22 s boot wait can be marginal on a cold first fresh-flash boot; three subsequent fresh-flash runs passed without changing it. Note: `p5_8d` also has a bounded 3 s/150 ms readiness poll; “fresh-flash” still requires manually clearing `/tmp/p5_verify` because the script uses conditional copy.
+### ✅ Completed: Luminol Phase 6+ — 3D LUT Direct, 512 B `commit-lite` & Wallpaper Hook Restore (2026-11-29)
+- **Current build**: `output/luminol/LUMINOL.BIN` = **34,348 B** (payload 34,284 B + BSS 7,307 B, load `0x06374000`, `CRC32=0xbcb63544`, `__bss_end=0x0637E277 < 0x06380000`, margin **7,561 B**), zero warnings (`make doctor`: 23 PASS, 1 SKIP `opencode.json`, 0 FAIL). `luminol_cfg_t` remains 64 B v1 (`+0x20..+0x22` LUT fields); sentinel `0x062BA1FE == 0xDF19` preserved.
+- **P0 #1 Fixed — 512 B `commit-lite` Persistence (`mod_luminol_menu.c`, `luminol_cfg.h`, `ui_gfx.h`)**:
+  - Eliminated all calls to the 640 KiB official `0x068324CB` commit (which wrote `history` + `lens_hist @ 0x06360000..0x063B0000`, leaking Luminol `.text/.bss` into NAND `lens_hist`, and triggered real-HW reboots/freezes).
+  - Default `persist_mode = 1` (**`RAM ONLY`** — 0 NAND ops); `BTN_BACK` never auto-saves.
+  - Explicit **`EEP LITE`** (`persist_mode = 0`) runs `cfg_commit_lite_nand()`: cleans D-cache (`0x0640FF3D`), locks official eep mutex `*(uint32_t*)0x06F492E0` (`0x066C23AD`/`0x066C2559`), and calls `FN_RAM_TO_FLASH` (`0x06809784`) for ONLY the two 512 B page-208 sectors (`0x40DBA000` slot A and `0x40DDA000` slot B, preserving `0xDF19` at `+0x1FE`), while syncing both RAM A (`0x062BA000`) and RAM B (`0x062DA000`) shadows.
+  - Verified in QEMU (`make test-commit-lite` → **`COMMIT_LITE_QEMU_TEST_PASS`**): `RAM ONLY` = 0 PROGRAM / 0 ERASE; `EEP LITE` = exact 128 PROGRAM / 2 ERASE on ONLY `L=109 eep_ow_a` (phys blk 171) and `L=110 eep_ow_b` (phys blk 173), zero `history`/`lens_hist`/`0x073113EC` touch. Details in [`notes/OFFICIAL_SETTINGS_PERSISTENCE.md`](notes/OFFICIAL_SETTINGS_PERSISTENCE.md).
+- **P0 #2 Fixed — On-Demand Wallpaper Hooks & Complete 6-Site Restore (`feat_menu_bg.c/.h`, `mod_luminol_menu.c`)**:
+  - Wallpaper hooks (`0x072895F8`, `0x0728962E`, `0x0728A3B8`, `0x07290378`, `0x07299282`, `0x072994D4`) are **no longer patched at boot when wallpaper is OFF**; all 6 postboot1 sites remain 100% stock until enabled/reloaded.
+  - Added `feat_menu_bg_restore_hook(ctx)` restoring all 6 sites back to exact stock Thumb-2 halfwords on disable (and fixed the UI status text `PageComp (6/6 OK)`).
+- **Phase 6 3D LUT Direct** ([`notes/LUMINOL_PHASE6_LUT_PLAN.md`](notes/LUMINOL_PHASE6_LUT_PLAN.md)): `.cube`/`.VLT` → 2,920 B `0x0001BEEF`; Fast 9×9×33 YUV, Lossless 9³ RGB, and B&W NV16 engines; `0x068243C0` `B.W` CDU hook + `0x066AE770` playback fix; per-slot snapshot/restore; 8-row Hub LUT sub-page.
+- **P1 Fixed — Phase 2 Gate C (`tools/luminol_qemu_test.py`)**: Dynamically derives `mod_hello.elf` load address (`0x06374000`) and BSS size (`16 B`) and packs in memory so Gate C 7/7 passes without overwriting `output/luminol/LUMINOL.BIN`.
+- **Workspace cleanup (2026-11-29)**: Archived 13 point-in-time experiment logs, closed audits, and superseded handoffs into [`notes/archive/`](notes/archive/README.md); consolidated operational workflow into [`notes/LUMINOL_DEV_HARNESS_AND_ASSETS.md`](notes/LUMINOL_DEV_HARNESS_AND_ASSETS.md); freed ~37 GB of stale `/tmp` probe files.
+- **QEMU Verification Matrix (2026-11-29)**:
+  - `make doctor`: **23 PASS / 1 SKIP / 0 FAIL** (`qemu/pvc03v.c` byte-identical to `tools_re`).
+  - `make repro` (P6 minimal): **`MINIMAL_REPRO_PASS phase=p6`**.
+  - `make test-commit-lite`: **`COMMIT_LITE_QEMU_TEST_PASS`** (RAM ONLY 0/0; EEP LITE 128 PROGRAM / 2 ERASE on `L=109/110` only).
+  - `make test-phase5`: **PASS** (6/6 stock at boot → 6/6 patched on BG ON → wallpaper visible, Live View `(22,25,30)` clean → `feat_menu_bg_restore_hook()` returned 6 and verified 6/6 exact stock bytes).
+  - `make test-menu`: **PASS** (FDL header 2,850 cyan px, eep CRC/sentinel `0xDF19`, live mute).
+  - `make test-phase6`: **`PHASE6_LUT_TEST_PASS`** (byte-exact `.BEEF`, Fast/Lossless/BW pixel-exact vs oracle, skip conditions, thumb dedup, playback fix, all 5 slot sentinels + `0xDF19`, clean hook restore).
+  - Phase 2 Gate C (`luminol_qemu_test.py`): **7/7 PASS** (note: Gate A diffs only on the `(825..946, 565..636)` button flipped right-side-up by `fa9b5a9` vs pre-flip `ui_normal_boot.png`).
+- **Next steps (real hardware & P1/P2)**:
+  1. Copy `output/luminol/LUMINOL.BIN` (34,348 B / `CRC32=0xbcb63544`) to SD root and run [`notes/REAL_HARDWARE_TEST_PLAN.md`](notes/REAL_HARDWARE_TEST_PLAN.md): verify Batch 1 `RAM ONLY` Save & Exit first, then single `EEP LITE` 512 B Save & Exit + cold reboot persistence check.
+  2. Real-HW Batch 2/3 feature validation (wallpaper toggle ON/OFF, SFX, Spec Unlocker, MemDiag, 24 MP LUT timing).
+  3. Optional P1/P2: block-level virtual SD in QEMU; real-HW NAND chip ID (`0x08AA6E33/34`) and remaining NAND unknowns in [`notes/NAND_CONTROLLER_AND_LAYOUT.md`](notes/NAND_CONTROLLER_AND_LAYOUT.md).
 
 ### Branch & workspace status (2026-11-27)
 - `main` is the active product line; the official-style native-menu-tab experiment was abandoned.

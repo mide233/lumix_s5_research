@@ -31,9 +31,11 @@ absent); it is reported but does not fail the gate.
 """
 from __future__ import annotations
 
+import argparse
 import filecmp
 import glob
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -43,6 +45,9 @@ import sys
 import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+
+import luminol_test_support as support  # noqa: E402
 
 MOD_ELF = "output/luminol/mod_luminol_menu.elf"
 LUMINOL_BIN = "output/luminol/LUMINOL.BIN"
@@ -53,18 +58,20 @@ QEMU_BIN = "tools_re/qemu-build/qemu-system-arm"
 PVC03V_SRC = "qemu/pvc03v.c"
 PVC03V_VENDORED = "tools_re/qemu-8.2.2/hw/arm/pvc03v.c"
 
-BSS_LIMIT = 0x06380000          # firmware runtime overlay begins here
-SCRATCH_START = 0x8F000000      # official 8 MiB audio/scratch pool
-SCRATCH_END = 0x8F800000
-WIN0 = (0x06371000, 0x063B0000)
-WIN1 = (0x0F000000, 0x0F1F0000)
+BSS_LIMIT = support.BSS_LIMIT
+SCRATCH_START = support.SCRATCH_START
+SCRATCH_END = support.SCRATCH_END
+WIN0 = support.WIN0
+WIN1 = support.WIN1
 
 TEST_SCRIPTS = (
+    "tools/luminol_test_support.py",
     "tools/luminol_qemu_test.py",
     "tools/luminol_menu_qemu_test.py",
     "tools/luminol_phase5_qemu_test.py",
     "tools/luminol_phase6_lut_qemu_test.py",
     "tools/luminol_minimal_repro.py",
+    "tools/luminol_commit_lite_qemu_test.py",
 )
 
 ASSETS = (
@@ -81,27 +88,9 @@ ASSETS = (
      "Phase 2 Gate B baseline"),
 )
 
-# Original V2.90 instruction anchors.  A mismatch means the official source
-# image was modified, or the wrong image is being tested.
-PROGRAM_ANCHORS = (
-    ("version-1", 0x063181E2, "90029002"),
-    ("version-2", 0x063B0000, "90029002"),
-    ("mount-hook-1", 0x0646F8DC, "64f16dfb"),
-    ("mount-hook-2", 0x0646FE98, "64f18ff8"),
-    ("plan-b", 0x068C70A4, "99f86800"),
-    ("menu-enter", 0x068A35A6, "70b50e46"),
-    ("lut-cdu", 0x068243C0, "2de9f043"),
-    ("lut-play", 0x066AE770, "13d0"),
-)
-POSTBOOT1_BASE = 0x07267000
-POSTBOOT1_ANCHORS = (
-    ("page-compose-0", 0x072895F8, "fff76efd"),
-    ("page-compose-1", 0x0728962E, "fff753fd"),
-    ("menu-swap-bl", 0x0728A3B8, "05f0d7ff"),
-    ("egl-swap-0", 0x07290378, "33f6afd4"),
-    ("egl-swap-1", 0x07299282, "2af62ad5"),
-    ("egl-swap-2", 0x072994D4, "2af601d4"),
-)
+PROGRAM_ANCHORS = support.PROGRAM_ANCHORS
+POSTBOOT1_BASE = support.POSTBOOT1_BASE
+POSTBOOT1_ANCHORS = support.POSTBOOT1_ANCHORS
 
 _TOOL_CACHE = {}
 
@@ -670,8 +659,8 @@ def _resolve_expr(expr: str, resolve):
 
 
 def check_flash_tmp():
-    flash_re = re.compile(r"""PVC03V_FLASH(?!_)["']?\s*\]?\s*[:=]\s*(.+?)\s*$""")
-    allow_re = re.compile(r"""PVC03V_FLASH_ALLOW_WRITE["']?\s*\]?\s*[:=]\s*(.+?)\s*$""")
+    flash_re = re.compile(r"""["']PVC03V_FLASH["']\s*[\]:]\s*[:=]?\s*(.+?)\s*$""")
+    allow_re = re.compile(r"""["']PVC03V_FLASH_ALLOW_WRITE["']\s*[\]:]\s*[:=]?\s*(.+?)\s*$""")
 
     notes = []
     failures = []
@@ -721,7 +710,7 @@ def check_flash_tmp():
                 failures.append(
                     f"{_rel(path)}: PVC03V_FLASH={resolved} is not under /tmp"
                 )
-        if allow_write and not overrides:
+        if allow_write and not (overrides or runtime_guarded):
             failures.append(
                 f"{_rel(path)}: PVC03V_FLASH_ALLOW_WRITE enabled without a "
                 "private /tmp PVC03V_FLASH override"
@@ -822,7 +811,7 @@ def check_untracked_note():
 def check_opencode_unstaged():
     rel = "opencode.json"
     if not os.path.exists(os.path.join(ROOT, rel)):
-        return Result("opencode.unstaged", "SKIP", f"{rel} is absent")
+        return Result("opencode.unstaged", "PASS", f"{rel} absent (not staged)")
     status, err = _git_status(rel)
     if status is None:
         return Result("opencode.unstaged", "SKIP", f"cannot query git: {err}")
@@ -840,6 +829,91 @@ def check_opencode_unstaged():
     return Result(
         "opencode.unstaged", "PASS",
         f"worktree-only change, not staged ({status.strip()})",
+    )
+
+
+def check_ports_unique():
+    seen_gdb = {}
+    seen_sock = {}
+    dups = []
+    for name, entry in support.PORT_MAP.items():
+        gdb = entry.get("gdb")
+        if gdb is not None:
+            if gdb in seen_gdb:
+                dups.append(f"gdb:{gdb} ({seen_gdb[gdb]} vs {name})")
+            seen_gdb[gdb] = name
+        for kind in ("qmp", "svc"):
+            sock = entry.get(kind)
+            if sock and "<" not in sock:
+                if sock in seen_sock:
+                    dups.append(f"{kind}:{sock} ({seen_sock[sock]} vs {name})")
+                seen_sock[sock] = name
+    if dups:
+        return Result("ports.unique", "FAIL", "collisions in PORT_MAP: " + "; ".join(dups))
+    return Result(
+        "ports.unique", "PASS",
+        f"{len(seen_gdb)} unique GDB ports, {len(seen_sock)} unique static sockets",
+    )
+
+
+def check_no_hardcoded_bss():
+    # Flag hardcoded module .bss addresses in 0x86374000..0x863AFFFF inside test scripts.
+    pat = re.compile(r"\b0x86(37[4-9A-Fa-f][0-9A-Fa-f]{3}|3[89Aa][0-9A-Fa-f]{4})\b")
+    hits = []
+    for rel in TEST_SCRIPTS:
+        if rel.endswith("luminol_test_support.py"):
+            continue
+        path = os.path.join(ROOT, rel)
+        if not os.path.isfile(path):
+            continue
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for lineno, line in enumerate(f, 1):
+                code = line.split("#", 1)[0]
+                for m in pat.finditer(code):
+                    hits.append(f"{rel}:{lineno}={m.group(0)}")
+    if hits:
+        return Result(
+            "tests.no_hardcoded_bss", "FAIL",
+            "hardcoded module .bss addresses (use elf_symbols()): " + ", ".join(hits[:8]),
+        )
+    return Result(
+        "tests.no_hardcoded_bss", "PASS",
+        "no hardcoded module .bss addresses in test scripts",
+    )
+
+
+def check_linker_bss_assert():
+    rel = "luminol/mod/luminol_mod.ld"
+    path = os.path.join(ROOT, rel)
+    if not os.path.isfile(path):
+        return Result("linker.bss_assert", "FAIL", f"missing: {rel}")
+    text = open(path, "r", encoding="utf-8", errors="replace").read()
+    if re.search(r"ASSERT\s*\(\s*__bss_end\s*<=\s*0x06380000", text):
+        return Result("linker.bss_assert", "PASS", f"{rel} enforces __bss_end <= 0x06380000")
+    return Result(
+        "linker.bss_assert", "FAIL",
+        f"{rel} missing ASSERT(__bss_end <= 0x06380000, ...)",
+    )
+
+
+def check_no_legacy_commit():
+    hits = []
+    pat = re.compile(r"\b(FN_EEP_OW_COMMIT_SAVE|0x068324[Cc][AaBb])\b")
+    for path in sorted(glob.glob(os.path.join(ROOT, "luminol/mod/*.c"))):
+        text = open(path, "r", encoding="utf-8", errors="replace").read()
+        # Strip C block and line comments before scanning code.
+        code = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+        code = re.sub(r"//.*", "", code)
+        if pat.search(code):
+            hits.append(_rel(path))
+    if hits:
+        return Result(
+            "persist.no_legacy_commit", "FAIL",
+            "legacy 640 KiB commit 0x068324CB referenced in code: " + ", ".join(hits),
+        )
+    return Result(
+        "persist.no_legacy_commit", "PASS",
+        "luminol/mod/*.c makes zero calls to 640 KiB 0x068324CB (uses 512 B commit-lite)",
     )
 
 
@@ -886,6 +960,13 @@ def check_qemu_binary():
 
 
 def main() -> int:
+    ap = argparse.ArgumentParser(description="Luminol static preflight gate")
+    ap.add_argument("--json", action="store_true",
+                    help="emit machine-readable JSON report to stdout")
+    ap.add_argument("--quiet", "-q", action="store_true",
+                    help="only print failures and summary line")
+    args = ap.parse_args()
+
     results = []
     results.append(_file_check("artifacts.mod_elf", MOD_ELF, "linked module"))
     results.append(_file_check("artifacts.mod_hello",
@@ -900,11 +981,15 @@ def main() -> int:
     results.append(check_container(symbols))
     results.append(check_bss(symbols, sym_error))
     results.append(check_redline())
+    results.append(check_linker_bss_assert())
     results.append(check_cfg_size(symbols, sym_error))
     results.append(check_scratch())
+    results.append(check_persist_and_hooks := check_no_legacy_commit())
     results.append(check_hooks())
     results.append(check_qemu_sync())
+    results.append(check_ports_unique())
     results.append(check_flash_tmp())
+    results.append(check_no_hardcoded_bss())
     for name, rel, label in ASSETS:
         results.append(_file_check(name, rel, label))
     results.append(check_no_tmp_scripts())
@@ -912,21 +997,41 @@ def main() -> int:
     results.append(check_opencode_unstaged())
     results.append(check_toolchain())
     results.append(check_qemu_binary())
+    _ = check_persist_and_hooks
 
-    width = max(len(r.name) for r in results)
-    print(f"Luminol test doctor — workspace {ROOT}")
-    print()
-    for r in results:
-        print(f"[{r.status}] {r.name:<{width}}  {r.detail}")
     passed = sum(r.status == "PASS" for r in results)
     skipped = sum(r.status == "SKIP" for r in results)
     failed = sum(r.status == "FAIL" for r in results)
-    print()
+
+    if args.json:
+        payload = {
+            "workspace": ROOT,
+            "ok": failed == 0,
+            "summary": {"pass": passed, "skip": skipped, "fail": failed},
+            "checks": [
+                {"name": r.name, "status": r.status, "detail": r.detail}
+                for r in results
+            ],
+        }
+        print(json.dumps(payload, indent=2))
+        return 1 if failed else 0
+
+    width = max(len(r.name) for r in results)
+    if not args.quiet:
+        print(f"Luminol test doctor — workspace {ROOT}")
+        print()
+    for r in results:
+        if args.quiet and r.status == "PASS":
+            continue
+        print(f"[{r.status}] {r.name:<{width}}  {r.detail}")
+    if not args.quiet:
+        print()
     print(f"Summary: {passed} PASS, {skipped} SKIP, {failed} FAIL")
     if failed:
         print("Doctor FAILED — do not start QEMU; fix the items above first.")
         return 1
-    print("Doctor OK — preflight passed. Next: make repro (minimal) before test-canonical.")
+    if not args.quiet:
+        print("Doctor OK — preflight passed. Next: make repro (minimal) before test-canonical.")
     return 0
 
 

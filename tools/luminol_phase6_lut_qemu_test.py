@@ -40,12 +40,13 @@ from luminol_qemu_test import (  # noqa: E402
 )
 from s5_qemu_run import BASE_ENV, QEMU  # noqa: E402
 from s5svc_qemu import Service, read_bytes, write_bytes  # noqa: E402
+import luminol_test_support as support  # noqa: E402
 from luminol_test_support import prepare_private_flash  # noqa: E402
 
 OUT_DIR = "/tmp/p6_lut_verify"
-QMP_SOCK = os.path.join(OUT_DIR, "qmp.sock")
-SVC_SOCK = os.path.join(OUT_DIR, "svc.sock")
-GDB_PORT = 12381
+QMP_SOCK = support.PORT_MAP["phase6"]["qmp"]
+SVC_SOCK = support.PORT_MAP["phase6"]["svc"]
+GDB_PORT = support.PORT_MAP["phase6"]["gdb"]
 
 LUT_HOOK_VA = 0x068243C0
 LUT_PLAY_VA = 0x066AE770
@@ -154,14 +155,7 @@ def u16(svc, va):
 
 
 def nm_symbols(elf):
-    out = subprocess.check_output(
-        ["arm-none-eabi-nm", elf], text=True, errors="replace")
-    syms = {}
-    for line in out.splitlines():
-        parts = line.split()
-        if len(parts) >= 3:
-            syms[parts[2]] = int(parts[0], 16)
-    return syms
+    return support.elf_symbols(elf)
 
 
 def gdb_call(func, args=(), stop_pc=0x0F180002, timeout=35, reads=()):
@@ -876,16 +870,24 @@ def main():
             print(f"menu {attempt} sidebar=({r},{g},{b})", flush=True)
             if r < 10 and g < 10 and b < 10:
                 menu = True
+                time.sleep(0.8)
                 break
         assert menu
 
+        highlighted = False
         for attempt in range(4):
-            send_key(q, "down", 550, 1.4)
-            png = shot(q, f"12_hook_{attempt}")
-            r, g, b = Image.open(png).convert("RGB").getpixel((650, 520))
-            print(f"hook row {attempt} highlight=({r},{g},{b})", flush=True)
-            if r > 200 and g > 140 and b < 60:
+            send_key(q, "down", 380, 1.0)
+            for poll in range(3):
+                png = shot(q, f"12_hook_{attempt}")
+                r, g, b = Image.open(png).convert("RGB").getpixel((650, 520))
+                print(f"hook row {attempt}.{poll} highlight=({r},{g},{b})", flush=True)
+                if r > 200 and g > 140 and b < 60:
+                    highlighted = True
+                    break
+                time.sleep(0.5)
+            if highlighted:
                 break
+        assert highlighted
 
         entered = False
         for attempt in range(3):
@@ -895,21 +897,20 @@ def main():
                 break
         assert entered
         shot(q, "13_hub")
-        for _ in range(4):
-            send_key(q, "down", 320, 0.85)
+        hub_probe = os.path.join(OUT_DIR, "_hub_probe.ppm")
+        support.hub_select_row(q, 4, hub_probe)
         shot(q, "14_hub_lut")
-        send_key(q, "ret", 400, 1.4)
+        send_key(q, "ret", 400, 1.5)
         shot(q, "15_lut_page")
         for _ in range(4):
-            send_key(q, "down", 320, 0.85)
+            send_key(q, "down", 360, 0.9)
         shot(q, "16_lut_rows")
-        send_key(q, "ret", 400, 1.4)  # load LUT action (SD/CINEWARM/...)
+        send_key(q, "ret", 400, 1.5)  # load LUT action (SD/CINEWARM/...)
         shot(q, "17_lut_action")
 
-        # back to Hub row4, then row7 Save & Exit
-        send_key(q, "esc", 400, 1.2)
-        for _ in range(3):
-            send_key(q, "down", 320, 0.85)
+        # back to Hub -> row 7 Save & Exit
+        send_key(q, "esc", 400, 1.4)
+        support.hub_select_row(q, 7, hub_probe)
         set_cfg(svc, g_cfg, enable=1, mode=1, play_fix=0)
         send_key(q, "ret", 500, 2.0)
         shot(q, "18_after_save")
@@ -953,7 +954,7 @@ def main():
             pass
         if q is not None:
             try:
-                q.cmd({"execute": "quit"})
+                q({"execute": "quit"})
             except Exception:
                 pass
         try:

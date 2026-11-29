@@ -1037,6 +1037,35 @@ void feat_menu_bg_install_hook(const luminol_ctx_t *ctx)
     g_hook_installed = n;
 }
 
+static int restore_thumb2_bl(const luminol_ctx_t *ctx, uint32_t site,
+                             uint16_t orig_h1, uint16_t orig_h2)
+{
+    if (*(const volatile uint16_t *)site == orig_h1 &&
+        *(const volatile uint16_t *)(site + 2u) == orig_h2) {
+        return 0;
+    }
+    ctx->patch_u16(site, orig_h1);
+    ctx->patch_u16(site + 2u, orig_h2);
+    return 1;
+}
+
+int feat_menu_bg_restore_hook(const luminol_ctx_t *ctx)
+{
+    g_bg_enabled = 0u;
+    if (!ctx || !ctx->patch_u16)
+        return 0;
+
+    int restored = 0;
+    restored += restore_thumb2_bl(ctx, SITE_PAGE_COMPOSE_0, 0xF7FFu, 0xFD6Eu);
+    restored += restore_thumb2_bl(ctx, SITE_PAGE_COMPOSE_1, 0xF7FFu, 0xFD53u);
+    restored += restore_thumb2_bl(ctx, SITE_MENU_SWAP_BL,   0xF005u, 0xFFD7u);
+    restored += restore_thumb2_bl(ctx, SITE_EGL_SWAP_0,     0xF633u, 0xD4AFu);
+    restored += restore_thumb2_bl(ctx, SITE_EGL_SWAP_1,     0xF62Au, 0xD52Au);
+    restored += restore_thumb2_bl(ctx, SITE_EGL_SWAP_2,     0xF62Au, 0xD401u);
+    g_hook_installed = 0u;
+    return restored;
+}
+
 /* ---- Interactive Official Menu Wallpaper Settings UI ------------------- */
 static void render_bg_ui(const luminol_cfg_t *cfg, int sel, const char *msg)
 {
@@ -1102,11 +1131,11 @@ static void render_bg_ui(const luminol_cfg_t *cfg, int sel, const char *msg)
         }
         p = str_append(line, line + sizeof(line), "Hook: ");
         if (g_hook_installed) {
-            p = str_append(p, line + sizeof(line), "eglSwap (");
+            p = str_append(p, line + sizeof(line), "PageComp (");
             p = str_append_u32(p, line + sizeof(line), g_hook_installed);
-            p = str_append(p, line + sizeof(line), "/5 OK)");
+            p = str_append(p, line + sizeof(line), "/6 OK)");
         } else {
-            p = str_append(p, line + sizeof(line), "INACTIVE");
+            p = str_append(p, line + sizeof(line), "STOCK (OFF)");
         }
         p = str_append(p, line + sizeof(line), "   Menu frames blended: ");
         str_append_u32(p, line + sizeof(line), g_swap_hits);
@@ -1173,12 +1202,18 @@ int feat_menu_bg_ui(const luminol_ctx_t *ctx, luminol_cfg_t *cfg)
         } else if (edge & (BTN_LEFT | BTN_RIGHT | BTN_SET)) {
             if (sel == 0) {
                 cfg->menu_bg_enable ^= 1u;
-                if (cfg->menu_bg_enable && !g_bg_ready) {
-                    int rc = feat_menu_bg_load_sd(ctx);
-                    msg = (rc == 0) ? "Wallpaper loaded from SD & enabled!"
-                                    : "Enabled (put MENU_BG.JPG or MENU_BG.BMP in LUMINOL\\).";
+                if (cfg->menu_bg_enable) {
+                    feat_menu_bg_install_hook(ctx);
+                    if (!g_bg_ready) {
+                        int rc = feat_menu_bg_load_sd(ctx);
+                        msg = (rc == 0) ? "Wallpaper loaded from SD & enabled!"
+                                        : "Enabled (put MENU_BG.JPG or MENU_BG.BMP in LUMINOL\\).";
+                    } else {
+                        msg = "Menu Wallpaper: ON";
+                    }
                 } else {
-                    msg = cfg->menu_bg_enable ? "Menu Wallpaper: ON" : "Menu Wallpaper: OFF";
+                    feat_menu_bg_restore_hook(ctx);
+                    msg = "Menu Wallpaper: OFF (hooks restored to stock)";
                 }
                 feat_menu_bg_sync_cfg(cfg);
                 changed = 1;
@@ -1194,6 +1229,7 @@ int feat_menu_bg_ui(const luminol_ctx_t *ctx, luminol_cfg_t *cfg)
             } else if (sel == 3 && (edge & BTN_SET)) {
                 int rc = feat_menu_bg_load_sd(ctx);
                 if (rc == 0) {
+                    feat_menu_bg_install_hook(ctx);
                     cfg->menu_bg_enable = 1u;
                     feat_menu_bg_sync_cfg(cfg);
                     changed = 1;

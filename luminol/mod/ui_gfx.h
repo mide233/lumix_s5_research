@@ -6,7 +6,11 @@
 #include "luminol_api.h"
 
 /* Verified official firmware addresses (V2.90 prog == ram) */
-#define FN_EEP_OW_COMMIT_SAVE   0x068324CBu /* Thumb: official A/B eep_ow NAND commit */
+#define FN_EEP_OW_COMMIT_SAVE   0x068324CBu /* DO NOT CALL from UI: writes 640 KiB incl. lens_hist @ 0x06360000 */
+#define FN_RAM_TO_FLASH         0x06809785u /* Thumb: int(const void *src_ram, uint32_t dst_ap, uint32_t len) */
+#define EEP_MUTEX_PTR_VA        0x06F492E0u /* *(uint32_t*) = official eep mutex handle (1..0x7FFE) */
+#define FN_EEP_MUTEX_LOCK       0x066C23ADu /* Thumb: int(uint32_t mtx) */
+#define FN_EEP_MUTEX_UNLOCK     0x066C2559u /* Thumb: int(uint32_t mtx) */
 #define FN_SLEEP_MS             0x066C23E9u /* Thumb: RTOS task sleep (ticks, ~10ms/tick) */
 #define FN_UI_REPAINT           0x0683291Du /* Thumb: trigger official DMP UI redraw */
 #define FN_SOUND_PLAY_WRAP      0x0647994Du /* Thumb: sound_play(id, arg) */

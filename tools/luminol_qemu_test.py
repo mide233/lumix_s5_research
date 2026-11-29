@@ -28,56 +28,27 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
+import luminol_test_support as support  # noqa: E402
+from luminol_test_support import (  # noqa: E402
+    qmp_connect,
+    read_diag,
+    gdb_invoke_run_mem,
+)
 from mk_luminol import pack_luminol  # noqa: E402
 from s5_qemu_run import BASE_ENV, QEMU  # noqa: E402
 from s5svc_qemu import Service, read_bytes, write_bytes  # noqa: E402
 
-PROG_STOCK = os.path.join(ROOT, "output/decrypted/program.bin")
-PROG_LUM = os.path.join(ROOT, "output/luminol/program_v20_luminol.bin")
-EXPECT_BODY_VER = 0x0200
-MOD_HELLO_BIN = os.path.join(ROOT, "output/luminol/mod_hello.bin")
-LUMINOL_BIN = os.path.join(ROOT, "output/luminol/LUMINOL.BIN")
+PROG_STOCK = support.PROGRAM_STOCK
+PROG_LUM = support.PROGRAM_LUM
+EXPECT_BODY_VER = support.EXPECT_BODY_VER
+MOD_HELLO_BIN = support.MOD_HELLO_BIN
+LUMINOL_BIN = support.LUMINOL_BIN
 
-DIAG_BASE = 0x8F300000
+DIAG_BASE = support.DIAG_PA
 TEST_IMG_BUF = 0x8F100000
 TEST_IMG_VA = 0x0F100000
-STUB_RUN_MEM = 0x06351005  # Thumb entry (+0x04 | 1)
-WIN0_BASE = 0x06371000
-
-
-def qmp_connect(path: str, timeout: float = 10.0):
-    deadline = time.time() + timeout
-    while True:
-        try:
-            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            s.settimeout(10.0)
-            s.connect(path)
-            break
-        except OSError:
-            s.close()
-            if time.time() >= deadline:
-                raise
-            time.sleep(0.1)
-    f = s.makefile("rwb", buffering=0)
-
-    def read():
-        while True:
-            line = f.readline()
-            if not line:
-                raise RuntimeError("QMP closed")
-            obj = json.loads(line.decode("utf-8", "replace"))
-            if "event" not in obj:
-                return obj
-
-    read()
-    f.write(b'{"execute":"qmp_capabilities"}\n')
-    read()
-
-    def cmd(obj):
-        f.write((json.dumps(obj) + "\n").encode())
-        return read()
-
-    return s, cmd
+STUB_RUN_MEM = support.STUB_RUN_MEM
+WIN0_BASE = support.WIN0[0]
 
 
 def check_red_zone_untouched():
@@ -130,9 +101,25 @@ def gate_a_ui_regression():
         for x in range(a.size[0])
         if max(abs(pa[x, y][i] - pb[x, y][i]) for i in range(3)) > 10
     ]
-    outside_batt = [(x, y) for (x, y) in diffs if not (x > 800 and y < 80)]
-    print(f"PASS Gate A UI regression: size={a.size} outside_batt_diffs={len(outside_batt)}")
-    assert len(outside_batt) == 0, f"unexpected UI diffs: {outside_batt[:10]}"
+    # Exclude the two known post-baseline DMP fidelity improvements vs the
+    # pre-battery / pre-V-flip ui_normal_boot.png baseline:
+    #   1) top-right 5-bar battery icon (x > 800, y < 80)
+    #   2) bottom-right "设置" offscreen-textured button flipped right-side-up by fa9b5a9 (x >= 820, y >= 560)
+    outside_known = [
+        (x, y) for (x, y) in diffs
+        if not (x > 800 and y < 80) and not (x >= 820 and y >= 560)
+    ]
+    # Also verify the "设置" button itself still renders crisp white text pixels
+    btn_white = sum(
+        1 for y in range(565, 636) for x in range(825, 946)
+        if min(pb[x, y]) > 180
+    )
+    print(
+        f"PASS Gate A UI regression: size={a.size} outside_known_diffs={len(outside_known)} "
+        f"btn_white_px={btn_white}"
+    )
+    assert len(outside_known) == 0, f"unexpected UI diffs: {outside_known[:10]}"
+    assert btn_white > 400, f"expected crisp white '设置' button text, got {btn_white} px"
 
 
 def gate_b_osd_regression():
@@ -164,98 +151,14 @@ def gate_b_osd_regression():
     print("PASS Gate B OSD regression: 2,949,120 B byte-identical")
 
 
-def read_diag(svc: Service) -> dict:
-    raw = read_bytes(svc, DIAG_BASE, 96)
-    vals = struct.unpack_from("<16I", raw, 0)
-    name = raw[64:96].split(b"\x00", 1)[0].decode("ascii", "replace")
-    return {
-        "status": vals[0],
-        "detail": vals[1],
-        "mod_rc": vals[2],
-        "load_addr": vals[3],
-        "payload_size": vals[4],
-        "drive": vals[5],
-        "body_ver": vals[6],
-        "boot_count": vals[7],
-        "reserved": list(vals[8:16]),
-        "mod_name": name,
-    }
-
-
-def gdb_invoke_run_mem(port: int, img_va: int, img_len: int, drive: int = 0xFF) -> int:
-    """Invoke luminol_run_mem_impl(img_va, img_len, drive) on live Cortex-A7 in QEMU."""
-    # Thumb trampoline at 0x0F180000: blx r4 (0x47a0); b . (0xe7fe)
-    # Use hbreak at 0x0F180002 so QEMU GDB stub catches return cleanly without
-    # invoking the guest Prefetch Abort vector.
-    import tempfile
-
-    script = f"""set pagination off
-set confirm off
-set architecture arm
-target remote 127.0.0.1:{port}
-thread 1
-set scheduler-locking on
-set $saved_r0 = $r0
-set $saved_r1 = $r1
-set $saved_r2 = $r2
-set $saved_r3 = $r3
-set $saved_r4 = $r4
-set $saved_sp = $sp
-set $saved_lr = $lr
-set $saved_pc = $pc
-set $saved_cpsr = $cpsr
-set $cpsr = ($cpsr | 0xE0)
-set *(unsigned short*)0x0F180000 = 0x47a0
-set *(unsigned short*)0x0F180002 = 0xe7fe
-hbreak *0x0F180002
-set $sp = 0x0F200000
-set $r0 = {img_va:#x}
-set $r1 = {img_len:#x}
-set $r2 = {drive:#x}
-set $r4 = {STUB_RUN_MEM:#x}
-set $lr = 0x0F180003
-set $pc = 0x0F180000
-c
-printf "LUMINOL_RET=0x%08x\\n", $r0
-delete breakpoints
-set $r0 = $saved_r0
-set $r1 = $saved_r1
-set $r2 = $saved_r2
-set $r3 = $saved_r3
-set $r4 = $saved_r4
-set $sp = $saved_sp
-set $lr = $saved_lr
-set $pc = $saved_pc
-set $cpsr = $saved_cpsr
-set scheduler-locking off
-detach
-quit
-"""
-    with tempfile.NamedTemporaryFile("w", suffix=".gdb", delete=False) as tf:
-        tf.write(script)
-        gdb_path = tf.name
-    try:
-        p = subprocess.run(
-            ["gdb-multiarch", "-q", "-batch", "-x", gdb_path],
-            text=True,
-            capture_output=True,
-            timeout=20,
-        )
-    finally:
-        os.unlink(gdb_path)
-    for line in p.stdout.splitlines():
-        if line.startswith("LUMINOL_RET="):
-            return int(line.split("=")[1], 16)
-    raise RuntimeError(f"GDB invocation failed:\nSTDOUT:\n{p.stdout}\nSTDERR:\n{p.stderr}")
-
-
 def gate_c_cortex_a7_stub_cases():
     print("\n--- Gate C: Cortex-A7 instruction-level tests of all 7 Luminol stub paths ---")
-    sock = "/tmp/s5_lum_c.svc"
-    qmp_path = "/tmp/s5_lum_c.qmp"
+    ports = support.PORT_MAP["phase2"]
+    sock = ports["svc"]
+    qmp_path = ports["qmp"]
     uart = "/tmp/s5_lum_c.uart"
     err = "/tmp/s5_lum_c.err"
-    gdb_port = 12345
+    gdb_port = ports["gdb"]
     for f in (sock, qmp_path, uart, err):
         if os.path.exists(f):
             os.unlink(f)
@@ -307,15 +210,23 @@ def gate_c_cortex_a7_stub_cases():
         time.sleep(3.0)
 
         qmp_sock, qmp_cmd = qmp_connect(qmp_path)
-        valid_img = open(LUMINOL_BIN, "rb").read()
         mod_raw = open(MOD_HELLO_BIN, "rb").read()
+        mod_hello_elf = os.path.join(ROOT, "output/luminol/mod_hello.elf")
+        from luminol_test_support import elf_symbols, sym_value
+        hello_syms = elf_symbols(mod_hello_elf)
+        hello_load_va = sym_value(hello_syms, "luminol_main") & ~1
+        hello_bss_sz = sym_value(hello_syms, "__bss_end") - sym_value(hello_syms, "__bss_start")
+        hello_load_pa = (hello_load_va & 0x7FFFFFFF) | 0x80000000
+        valid_img = pack_luminol(
+            mod_raw, hello_load_va, 1, hello_bss_sz, 0x0200, 0x0290, "luminol_hello"
+        )
 
         svc = Service(path=sock, connect_timeout=5.0)
         try:
             def run_case(label: str, blob: bytes, expect_st: int, reported_len: int | None = None):
                 write_bytes(svc, TEST_IMG_BUF, blob)
                 # Pre-fill BSS area with 0xAA to prove Luminol zeroes BSS!
-                write_bytes(svc, 0x86371000 + len(mod_raw), b"\xAA" * 16)
+                write_bytes(svc, hello_load_pa + len(mod_raw), b"\xAA" * hello_bss_sz)
                 ret = gdb_invoke_run_mem(gdb_port, TEST_IMG_VA, reported_len or len(blob), 0xFF)
                 d = read_diag(svc)
                 ok = ret == expect_st and d["status"] == expect_st
@@ -327,7 +238,7 @@ def gate_c_cortex_a7_stub_cases():
                 assert ok, f"Case {label} failed: expected {expect_st:#x}, got ret={ret:#x}, diag={d}"
                 return d
 
-            # 1. Valid LUMINOL.BIN (mod_hello)
+            # 1. Valid LUMINOL.BIN (mod_hello packed at its ELF load_addr)
             d1 = run_case("1_valid_mod_hello", valid_img, 0x4C4D4F4B)
             assert d1["mod_rc"] == 0x20261127
             assert d1["mod_name"] == "luminol_hello"
@@ -340,7 +251,7 @@ def gate_c_cortex_a7_stub_cases():
             bad_crc = bytearray(valid_img)
             bad_crc[-1] ^= 0x01
             run_case("2_corrupt_crc32", bytes(bad_crc), 0x4C450005)
-            wiped = read_bytes(svc, 0x86371000, len(mod_raw))
+            wiped = read_bytes(svc, hello_load_pa, len(mod_raw))
             assert wiped == b"\x00" * len(mod_raw), "destination RAM was not wiped on CRC failure!"
             print("    -> verified destination RAM wiped to 0x00 on CRC error")
 

@@ -1,22 +1,29 @@
 /* luminol_cfg.h — Persistent configuration schema stored in official eep_ow.
  *
- * Uses official Panasonic A/B user-settings EEPROM sector +0x1A000
- * (VA 0x062BA000..0x062BA1FD, 510 usable bytes; verified 0x00 in both stock
- * eep_ow_a.bin and live s5_program_ram.bin, and strictly avoids the +0x1FE
- * sector sentinel magic 0xDF19 checked by 0x06832250).
+ * Uses official Panasonic A/B user-settings EEPROM sector +0x1A000 (page 208):
+ *   - RAM A shadow: VA 0x062BA000..0x062BA1FD (510 usable B; +0x1FE = 0xDF19)
+ *   - RAM B shadow: VA 0x062DA000..0x062DA1FD (510 usable B; +0x1FE = 0xDF19)
+ *   - NAND A/B apertures: 0x40DBA000 / 0x40DDA000 (NAND 0x1FFA000 / 0x201A000)
  *
- * Committed via official s5_eep_ow_commit_save() (VA 0x068324CB) for 100%
- * native A/B ping-pong NAND persistence identical to stock camera settings.
+ * Committed via 512 B single-sector commit-lite (FN_RAM_TO_FLASH 0x06809784)
+ * writing ONLY page 208 to both A and B slots (1 KiB total), strictly avoiding
+ * the 640 KiB official commit 0x068324CB (which overwrites lens_hist with
+ * Luminol's .text/.bss window 0x06360000..0x063B0000).
  */
 #ifndef LUMINOL_CFG_H
 #define LUMINOL_CFG_H
 
 #include <stdint.h>
 
-#define LUMINOL_EEP_SLOT_VA     0x062BA000u
-#define LUMINOL_EEP_SLOT_MAX    510u        /* NEVER touch +0x1FE..+0x1FF (0xDF19)! */
-#define LUMINOL_EEP_SENTINEL_VA 0x062BA1FEu
-#define LUMINOL_EEP_SENTINEL    0xDF19u
+#define LUMINOL_EEP_SLOT_VA       0x062BA000u
+#define LUMINOL_EEP_SLOT_MAX      510u        /* NEVER touch +0x1FE..+0x1FF (0xDF19)! */
+#define LUMINOL_EEP_SENTINEL_VA   0x062BA1FEu
+#define LUMINOL_EEP_B_SLOT_VA     0x062DA000u /* eep_ow B RAM shadow +0x1A000 */
+#define LUMINOL_EEP_B_SENTINEL_VA 0x062DA1FEu
+#define LUMINOL_EEP_A_FLASH_AP    0x40DBA000u /* 0x40DA0000 + 0x1A000 (NAND 0x1FFA000) */
+#define LUMINOL_EEP_B_FLASH_AP    0x40DDA000u /* 0x40DC0000 + 0x1A000 (NAND 0x201A000) */
+#define LUMINOL_EEP_SECTOR_SIZE   0x200u      /* 512 B sector */
+#define LUMINOL_EEP_SENTINEL      0xDF19u
 
 #define LUMINOL_CFG_MAGIC       0x46434D4Cu /* "LMCF" */
 #define LUMINOL_CFG_VER         1u
@@ -32,7 +39,7 @@ typedef struct {
     uint8_t  focus_beep_mute;    /* +0x10: 0 = Stock, 1 = Mute focus/shutter beep */
     uint8_t  menu_theme;         /* +0x11: deprecated / ignored (kept for v1 LMCF layout & CRC compat) */
     uint8_t  boot_diag_badge;    /* +0x12: 0 = Off, 1 = On */
-    uint8_t  persist_mode;       /* +0x13: 0 = Official eep_ow A/B NAND, 1 = RAM Only */
+    uint8_t  persist_mode;       /* +0x13: 0 = 512 B eep_ow commit-lite (A+B), 1 = RAM Only */
     uint8_t  demo_flag;          /* +0x14: 0 = Off, 1 = On (reserved toggle for mods) */
 
     /* ---- Phase 5 feature settings (uses former reserved[43], keeps 64B v1 layout!) ---- */

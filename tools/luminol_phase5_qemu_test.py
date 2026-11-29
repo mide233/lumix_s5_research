@@ -36,7 +36,12 @@ from luminol_qemu_test import (  # noqa: E402
 )
 from s5_qemu_run import BASE_ENV, QEMU  # noqa: E402
 from s5svc_qemu import Service, read_bytes, write_bytes  # noqa: E402
-from luminol_test_support import prepare_private_flash  # noqa: E402
+import luminol_test_support as support  # noqa: E402
+from luminol_test_support import (  # noqa: E402
+    prepare_private_flash,
+    read_u16,
+    elf_symbols as nm_symbols,
+)
 
 EEP_SLOT_PA = 0x862BA000
 EEP_SENTINEL_PA = 0x862BA1FE
@@ -215,26 +220,15 @@ def wait_for_official_menu_frame(qmp_cmd, name: str, timeout_s: float = 3.0,
     return final_path
 
 
-def read_u16(svc: Service, va: int) -> int:
-    pa = (va & 0x7FFFFFFF) | 0x80000000
-    return struct.unpack("<H", read_bytes(svc, pa, 2))[0]
-
-
-def nm_symbols(elf: str) -> dict:
-    """Resolve .bss statics from the ELF; hardcoded addresses go stale on rebuild."""
-    out = subprocess.check_output(["arm-none-eabi-nm", elf], text=True, errors="replace")
-    syms = {}
-    for line in out.splitlines():
-        parts = line.split()
-        if len(parts) >= 3:
-            syms[parts[2]] = int(parts[0], 16)
-    return syms
+def gdb_invoke_call1(port: int, fn_thumb_va: int, arg0: int) -> int:
+    return support.gdb_call(port, fn_thumb_va, (arg0,))
 
 
 def main() -> int:
-    qmp_sock = "/tmp/s5_p5.qmp"
-    svc_sock = "/tmp/s5_p5.svc"
-    gdb_port = 12379
+    ports = support.PORT_MAP["phase5"]
+    qmp_sock = ports["qmp"]
+    svc_sock = ports["svc"]
+    gdb_port = ports["gdb"]
     for p in (qmp_sock, svc_sock):
         if os.path.exists(p):
             os.unlink(p)
@@ -273,8 +267,27 @@ def main() -> int:
         cmd, env=env, cwd="/tmp", stdout=subprocess.DEVNULL, stderr=open(err_log, "wb")
     )
     try:
-        time.sleep(22.0)
-        qmp_s, qmp_cmd = qmp_connect(qmp_sock, timeout=15.0)
+        # Bounded UI readiness poll: wait until DMP switches from 1024x720 to 960x640
+        qmp_s, qmp_cmd = qmp_connect(qmp_sock, timeout=20.0)
+        deadline = time.monotonic() + 55.0
+        probe_ppm = os.path.join(OUT_DIR, "_p5_ready.ppm")
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"QEMU exited early (rc={proc.returncode})")
+            try:
+                qmp_cmd({"execute": "screendump", "arguments": {"filename": probe_ppm}})
+                with Image.open(probe_ppm) as im:
+                    sz = im.size
+                if os.path.exists(probe_ppm):
+                    os.unlink(probe_ppm)
+                if sz == (960, 640):
+                    time.sleep(5.0)
+                    break
+            except Exception:
+                pass
+            time.sleep(0.8)
+        else:
+            raise RuntimeError("Timed out waiting for 960x640 DMP UI")
         svc = Service(path=svc_sock, connect_timeout=5.0)
 
         # Stage WAV + Baseline JPEG + QEMU staging descriptor (uncached 0x8F7xxxxx pointers!)
@@ -298,10 +311,19 @@ def main() -> int:
         d = read_diag(svc)
         assert rc == 0x4C4D4F4B and d["status"] == 0x4C4D4F4B, f"Load failed: {d}"
         assert d["reserved"][0] == 0x554E4D4C, f"Expected LMNU: {d}"
-        for site_va, orig_hex in [(0x07290378, "33f6afd4"), (0x07299282, "2af62ad5"), (0x072994D4, "2af601d4")]:
+        POSTBOOT_BG_SITES = [
+            (0x072895F8, "fff76efd"),  # page-compose-0
+            (0x0728962E, "fff753fd"),  # page-compose-1
+            (0x0728A3B8, "05f0d7ff"),  # menu-swap-bl
+            (0x07290378, "33f6afd4"),  # egl-swap-0
+            (0x07299282, "2af62ad5"),  # egl-swap-1
+            (0x072994D4, "2af601d4"),  # egl-swap-2
+        ]
+        # Wallpaper defaults OFF at boot -> all 6 postboot1 sites must stay stock!
+        for site_va, orig_hex in POSTBOOT_BG_SITES:
             b = read_bytes(svc, (site_va & 0x7FFFFFFF) | 0x80000000, 4)
-            print(f"  eglSwap BL site {site_va:#010x} patched bytes: {b.hex()} (orig={orig_hex})")
-            assert b.hex() != orig_hex, f"BL site {site_va:#x} was not patched!"
+            print(f"  boot (BG OFF) site {site_va:#010x} bytes: {b.hex()} (stock={orig_hex})")
+            assert b.hex() == orig_hex, f"Site {site_va:#x} unexpectedly patched while BG OFF!"
 
         # Snapshot stock SOUND_TABLE[1] before custom SFX test
         stock_slot1 = struct.unpack("<8I", read_bytes(svc, SOUND_TBL_PA + 1 * 32, 32))
@@ -328,12 +350,19 @@ def main() -> int:
                 break
         assert menu_opened, "Official Main Menu did not open"
 
+        highlighted = False
         for attempt in range(4):
-            send_key(qmp_cmd, "down", hold_ms=550, wait_s=1.4)
-            p = screendump_png(qmp_cmd, "p5_hl0.png")
-            r, g, b = Image.open(p).convert("RGB").getpixel((650, 520))
-            if r > 200 and g > 140 and b < 60:
+            send_key(qmp_cmd, "down", hold_ms=380, wait_s=1.0)
+            for _poll in range(3):
+                p = screendump_png(qmp_cmd, "p5_hl0.png")
+                r, g, b = Image.open(p).convert("RGB").getpixel((650, 520))
+                if r > 200 and g > 140 and b < 60:
+                    highlighted = True
+                    break
+                time.sleep(0.5)
+            if highlighted:
                 break
+        assert highlighted, "Could not highlight OnlineManual/Luminol row"
 
         for attempt in range(3):
             send_key(qmp_cmd, "ret", hold_ms=500, wait_s=1.5)
@@ -342,26 +371,26 @@ def main() -> int:
         assert read_diag(svc)["reserved"][4] >= 1, "Failed to enter Luminol Control Center"
         screendump_png(qmp_cmd, "p5_0_hub.png")
 
+        hub_probe = os.path.join(OUT_DIR, "_hub_probe.ppm")
+
         # =====================================================================
         # FEATURE #4: Memory Diagnostics Viewer (Row 5)
         # =====================================================================
         print("\n[Feature #4] Testing Memory Diagnostics Viewer...")
-        for _ in range(5):
-            send_key(qmp_cmd, "down", hold_ms=300, wait_s=0.75)
-        send_key(qmp_cmd, "ret", hold_ms=320, wait_s=1.4)
+        support.hub_select_row(qmp_cmd, 5, hub_probe)
+        send_key(qmp_cmd, "ret", hold_ms=360, wait_s=1.5)
         screendump_png(qmp_cmd, "p5_1_mem_tab0.png")
-        send_key(qmp_cmd, "right", hold_ms=300, wait_s=1.1)
+        send_key(qmp_cmd, "right", hold_ms=340, wait_s=1.1)
         screendump_png(qmp_cmd, "p5_2_mem_tab1.png")
-        send_key(qmp_cmd, "down", hold_ms=300, wait_s=0.8)
-        send_key(qmp_cmd, "esc", hold_ms=350, wait_s=1.4)
+        send_key(qmp_cmd, "down", hold_ms=340, wait_s=0.8)
+        send_key(qmp_cmd, "esc", hold_ms=380, wait_s=1.5)
 
         # =====================================================================
         # FEATURE #3: Camera Spec Unlocker (Row 3)
         # =====================================================================
         print("\n[Feature #3] Testing Camera Spec Unlocker (6K 3:2 / 5.9K 16:9 + Unlimited Rec)...")
-        for _ in range(2):
-            send_key(qmp_cmd, "up", hold_ms=300, wait_s=0.85)
-        send_key(qmp_cmd, "ret", hold_ms=320, wait_s=1.4)
+        support.hub_select_row(qmp_cmd, 3, hub_probe)
+        send_key(qmp_cmd, "ret", hold_ms=360, wait_s=1.5)
         screendump_png(qmp_cmd, "p5_3_spec_stock.png")
 
         # Determine if live UI table (0x08A6844C) is currently in MOV mode (0x00CE) or MP4 mode
@@ -370,7 +399,7 @@ def main() -> int:
         print(f"  Live Rec Format mode: {'NTSC MOV (19 patches)' if live_mov else 'MP4/Default (13 ROM+MOV template patches)'}")
 
         # Unlock (Row 0 -> SET)
-        send_key(qmp_cmd, "ret", hold_ms=320, wait_s=1.4)
+        send_key(qmp_cmd, "ret", hold_ms=360, wait_s=1.5)
         screendump_png(qmp_cmd, "p5_4_spec_unlocked.png")
         mismatches = []
         for va, want_u, _want_s in active_patches:
@@ -381,7 +410,7 @@ def main() -> int:
         assert not mismatches, f"Spec unlock mismatches: {mismatches}"
 
         # Restore Stock (Row 0 -> SET again)
-        send_key(qmp_cmd, "ret", hold_ms=320, wait_s=1.4)
+        send_key(qmp_cmd, "ret", hold_ms=360, wait_s=1.5)
         rest_mismatches = []
         for va, _want_u, want_s in active_patches:
             got = read_u16(svc, va)
@@ -391,20 +420,20 @@ def main() -> int:
         assert not rest_mismatches, f"Spec restore mismatches: {rest_mismatches}"
 
         # Re-enable so persistence in eep_ow is also verified
-        send_key(qmp_cmd, "ret", hold_ms=320, wait_s=1.2)
+        send_key(qmp_cmd, "ret", hold_ms=360, wait_s=1.3)
         assert read_u16(svc, 0x068261B6) == 0x2000, "Re-unlock failed"
-        send_key(qmp_cmd, "esc", hold_ms=350, wait_s=1.4)
+        send_key(qmp_cmd, "esc", hold_ms=380, wait_s=1.5)
 
         # =====================================================================
         # FEATURE #2: Custom Camera Sound Effects (Row 2)
         # =====================================================================
         print("\n[Feature #2] Testing Custom WAV Sound Effects (playground/focfx.wav -> Slot #1)...")
-        send_key(qmp_cmd, "up", hold_ms=300, wait_s=0.85)
-        send_key(qmp_cmd, "ret", hold_ms=320, wait_s=1.4)
+        support.hub_select_row(qmp_cmd, 2, hub_probe)
+        send_key(qmp_cmd, "ret", hold_ms=360, wait_s=1.5)
         screendump_png(qmp_cmd, "p5_5_sfx_stock.png")
 
         # Cursor starts on #01 AF Beep 1 -> press SET to load/downmix/allocate focfx.wav!
-        send_key(qmp_cmd, "ret", hold_ms=320, wait_s=1.8)
+        send_key(qmp_cmd, "ret", hold_ms=360, wait_s=1.8)
         screendump_png(qmp_cmd, "p5_6_sfx_custom.png")
 
         cust_slot1 = struct.unpack("<8I", read_bytes(svc, SOUND_TBL_PA + 1 * 32, 32))
@@ -429,49 +458,89 @@ def main() -> int:
         print("  2,048-byte zero DMA silent tail verified OK!")
 
         # Trigger live preview via RIGHT (calls 0x0647994D)
-        send_key(qmp_cmd, "right", hold_ms=300, wait_s=1.0)
-        send_key(qmp_cmd, "esc", hold_ms=350, wait_s=1.4)
+        send_key(qmp_cmd, "right", hold_ms=340, wait_s=1.0)
+        send_key(qmp_cmd, "esc", hold_ms=380, wait_s=1.5)
 
         # Quick check that Memory Diagnostics now lists live custom Slot #1
-        for _ in range(3):
-            send_key(qmp_cmd, "down", hold_ms=300, wait_s=0.75)
+        support.hub_select_row(qmp_cmd, 5, hub_probe)
         # The scan yields every 256 KiB; allow it to finish and the UI task to
         # re-enter its event loop before sending ESC (otherwise the key is eaten).
-        send_key(qmp_cmd, "ret", hold_ms=320, wait_s=5.0)
+        send_key(qmp_cmd, "ret", hold_ms=360, wait_s=5.0)
         screendump_png(qmp_cmd, "p5_7_mem_after_sfx.png")
-        send_key(qmp_cmd, "esc", hold_ms=350, wait_s=1.4)
+        send_key(qmp_cmd, "esc", hold_ms=380, wait_s=1.5)
 
         # =====================================================================
         # FEATURE #1: Official Menu Translucent Photo Wallpaper (Row 1)
         # =====================================================================
         print("\n[Feature #1] Testing Official Main Menu Wallpaper (Baseline JPEG -> 0x8F400000)...")
-        for _ in range(4):
-            send_key(qmp_cmd, "up", hold_ms=340, wait_s=0.9)
-        send_key(qmp_cmd, "ret", hold_ms=340, wait_s=1.5)
+        support.hub_select_row(qmp_cmd, 1, hub_probe)
+        send_key(qmp_cmd, "ret", hold_ms=360, wait_s=1.5)
         screendump_png(qmp_cmd, "p5_8a_bg_enter.png")
 
-        # Go to Row 3 (Reload Photo from SD) and press SET
-        for _ in range(3):
-            send_key(qmp_cmd, "down", hold_ms=340, wait_s=0.9)
-        send_key(qmp_cmd, "ret", hold_ms=340, wait_s=3.0)
+        # Helper for 4-row Menu Wallpaper submenu (cyan bar at x=39, y=242+r*64+26)
+        def bg_select_row(target_row: int):
+            for _ in range(10):
+                qmp_cmd({"execute": "screendump", "arguments": {"filename": hub_probe}})
+                with Image.open(hub_probe) as raw:
+                    im = raw.convert("RGB")
+                if os.path.exists(hub_probe):
+                    os.unlink(hub_probe)
+                cur = None
+                for r_i in range(4):
+                    r, g, b = im.getpixel((39, 242 + r_i * 64 + 26))
+                    if r < 100 and g > 150 and b > 200:
+                        cur = r_i
+                        break
+                if cur == target_row:
+                    return
+                if cur is None:
+                    time.sleep(0.5)
+                    continue
+                down_d = (target_row - cur) % 4
+                up_d = (cur - target_row) % 4
+                send_key(qmp_cmd, "down" if down_d <= up_d else "up", hold_ms=380, wait_s=1.0)
+            raise RuntimeError(f"Failed to select Menu Wallpaper row {target_row}")
 
-        # Verify 0x8F400000 contains decoded RGBA pixels
+        def bg_opacity_crop() -> bytes:
+            qmp_cmd({"execute": "screendump", "arguments": {"filename": hub_probe}})
+            with Image.open(hub_probe) as raw:
+                crop = raw.convert("RGB").crop((730, 316, 815, 346)).tobytes()
+            if os.path.exists(hub_probe):
+                os.unlink(hub_probe)
+            return crop
+
+        # Go to Row 3 (Reload Photo from SD) and press SET
+        bg_select_row(3)
+        send_key(qmp_cmd, "ret", hold_ms=380, wait_s=3.0)
+
+        # Verify 0x8F400000 contains decoded RGBA pixels AND all 6 wallpaper hooks installed
         sample_bg = read_bytes(svc, BG_BUF_PA + (100 * 960 + 480) * 4, 16)
         print(f"  Decoded BG sample @ (480,100): {sample_bg.hex()}")
         assert any(b != 0 for b in sample_bg), "Wallpaper buffer 0x8F400000 is all zero!"
+        for site_va, orig_hex in POSTBOOT_BG_SITES:
+            b = read_bytes(svc, (site_va & 0x7FFFFFFF) | 0x80000000, 4)
+            print(f"  BG ON site {site_va:#010x} patched bytes: {b.hex()} (stock={orig_hex})")
+            assert b.hex() != orig_hex, f"Wallpaper site {site_va:#x} was not patched!"
 
-        # Set Opacity -> 35% (Row 1: default 0=25%, +2 -> 2=35%)
-        send_key(qmp_cmd, "up", hold_ms=300, wait_s=0.75)
-        send_key(qmp_cmd, "up", hold_ms=300, wait_s=0.75)
-        send_key(qmp_cmd, "right", hold_ms=300, wait_s=0.8)
-        send_key(qmp_cmd, "right", hold_ms=300, wait_s=0.9)
+        # Set Opacity -> 35% (Row 1: 0=25% -> 1=15% -> 2=35%, verify each badge change)
+        bg_select_row(1)
+        prev_badge = bg_opacity_crop()
+        for step in range(2):
+            changed = False
+            for _ in range(4):
+                send_key(qmp_cmd, "right", hold_ms=400, wait_s=1.0)
+                now_badge = bg_opacity_crop()
+                if now_badge != prev_badge:
+                    prev_badge = now_badge
+                    changed = True
+                    break
+            assert changed, f"Menu Wallpaper opacity did not change on step {step + 1}"
         screendump_png(qmp_cmd, "p5_8_bg_ui.png")
 
         # Return to Hub -> Row 7 (Save to eep_ow & Exit) -> SET
-        send_key(qmp_cmd, "esc", hold_ms=350, wait_s=1.4)
-        for _ in range(6):
-            send_key(qmp_cmd, "down", hold_ms=300, wait_s=0.75)
-        send_key(qmp_cmd, "ret", hold_ms=320, wait_s=3.5)
+        send_key(qmp_cmd, "esc", hold_ms=380, wait_s=1.5)
+        support.hub_select_row(qmp_cmd, 7, hub_probe)
+        send_key(qmp_cmd, "ret", hold_ms=360, wait_s=3.5)
         p8d = wait_for_official_menu_frame(qmp_cmd, "p5_8d_after_save.png")
         im8d = Image.open(p8d).convert("RGB")
         mean8d = sum(ImageStat.Stat(im8d).mean) / 3.0
@@ -510,17 +579,19 @@ def main() -> int:
             flush=True,
         )
 
-        # Trigger one D-pad movement in Official Main Menu so the pre-swap hook renders fresh frames
-        send_key(qmp_cmd, "up", hold_ms=400, wait_s=1.5)
-        p_wp = screendump_png(qmp_cmd, "p5_9_mainmenu_wallpaper.png")
-
-        # Verify wallpaper blended onto Official Main Menu!
-        wp_im = Image.open(p_wp).convert("RGB")
-        # Sample top-right menu area (820, 24) and sidebar (60, 355) — stock is pure (0..2, 0..2, 0..2)
-        p_top = wp_im.getpixel((820, 24))
-        p_side = wp_im.getpixel((60, 355))
-        p_row = wp_im.getpixel((650, 440))  # Yellow highlight bar on 版本显示
-        print(f"  Official Main Menu with wallpaper: top(820,24)={p_top} side(60,355)={p_side} yellow(650,440)={p_row}")
+        # Trigger D-pad movement in Official Main Menu so the compositor renders & swaps fresh frames
+        # (Use 550ms hold to cross official ~4Hz debounce; try both down & up in case cursor is at row 0.)
+        p_top = p_side = p_row = (0, 0, 0)
+        for nav_key in ("down", "up"):
+            send_key(qmp_cmd, nav_key, hold_ms=550, wait_s=1.6)
+            p_wp = screendump_png(qmp_cmd, "p5_9_mainmenu_wallpaper.png")
+            wp_im = Image.open(p_wp).convert("RGB")
+            p_top = wp_im.getpixel((820, 24))
+            p_side = wp_im.getpixel((60, 355))
+            p_row = wp_im.getpixel((650, 440))
+            print(f"  Official Main Menu after {nav_key}: top(820,24)={p_top} side(60,355)={p_side} row(650,440)={p_row}")
+            if sum(p_top) > 30 or sum(p_side) > 30:
+                break
         assert sum(p_top) > 30 or sum(p_side) > 30, f"Wallpaper NOT visible on Official Main Menu! top={p_top} side={p_side}"
 
         # Exit Official Main Menu -> Live View and verify ZERO wallpaper bleed!
@@ -550,7 +621,19 @@ def main() -> int:
         assert magic == 0x46434D4C and ver == 1 and sz == 64 and crc == calc_crc
         assert bg_en == 1 and bg_op == 2 and sfx_en == 1 and spec_en == 1 and (sfx_mask & 2) == 2
 
-        print("\n=== ALL 4 PHASE 5 FEATURES + PERSISTENCE + ZERO-BLEED VERIFIED IN QEMU ===")
+        # Verify feat_menu_bg_restore_hook() cleanly restores all 6 postboot1 sites to stock!
+        restore_va = syms["feat_menu_bg_restore_hook"] | 1
+        g_ctx_ptr_va = syms["g_ctx"]
+        ctx_va = struct.unpack("<I", read_bytes(svc, (g_ctx_ptr_va & 0x7FFFFFFF) | 0x80000000, 4))[0]
+        restored = gdb_invoke_call1(gdb_port, restore_va, ctx_va)
+        print(f"  feat_menu_bg_restore_hook({ctx_va:#x}) returned {restored}")
+        assert restored == 6, f"Expected 6 restored sites, got {restored}"
+        for site_va, orig_hex in POSTBOOT_BG_SITES:
+            b = read_bytes(svc, (site_va & 0x7FFFFFFF) | 0x80000000, 4)
+            print(f"  restored site {site_va:#010x}: {b.hex()} (stock={orig_hex})")
+            assert b.hex() == orig_hex, f"Site {site_va:#x} failed to restore to {orig_hex}: got {b.hex()}"
+
+        print("\n=== ALL 4 PHASE 5 FEATURES + HOOK RESTORE + PERSISTENCE + ZERO-BLEED VERIFIED IN QEMU ===")
         qmp_s.close()
         return 0
     finally:

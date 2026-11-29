@@ -59,9 +59,9 @@
 | `0x06360000..0x06370000` | 64 KiB | 官方 | 同上（是上一条的前 64 KiB，**不是**独立空洞） | ❌ | 【已实测】见上条 |
 | `0x06370000..0x06371000` | 4 KiB | Luminol 运行时 | `luminol_ctx_t`（`ctx` 实测在 `0x06370008`） | ❌ | 【已实测】Phase 6 日志 `ctx=0x6370008`；`luminol_api.h:19`。**禁止放跨 `dram_sleep` 锁存标志** |
 | `0x06371000..0x06374000` | 12 KiB | Luminol | WIN0 窗口头部（当前未使用，属预留） | ⚠️ 仅经预留表 | 【代码推导】`mk_luminol.py:31` `WIN0=(0x06371000, 0x063B0000)` |
-| `0x06374000..0x0637C568` | 34,152 B | Luminol 模块 | `.text` + `.data`（`PROGBITS @0x06374000 size 0x8568`） | ❌ | 【已实测】`arm-none-eabi-size output/luminol/mod_luminol_menu.elf`（final 1d6a67e） |
-| `0x0637C568..0x0637E1F3` | 7,307 B | Luminol 模块 | `.bss`（`NOBITS size 0x1C8B`） | ❌ | 【已实测】`nm`：`__bss_start=0x0637C568`、`__bss_end=0x0637E1F3` |
-| `0x0637E1F3..0x06380000` | 7,693 B | **空闲余量** | **安全垫（唯一可增长的 BSS 余量）** | ⚠️ | 【代码推导】`0x06380000 - 0x0637E1F3` |
+| `0x06374000..0x0637C5EC` | 34,284 B | Luminol 模块 | `.text` + `.data`（`PROGBITS @0x06374000 size 0x85EC`） | ❌ | 【已实测】`LUMINOL.BIN` 34,348 B = 64 B 头 + 34,284 B payload（Phase 6+） |
+| `0x0637C5EC..0x0637E277` | 7,307 B | Luminol 模块 | `.bss`（`NOBITS size 0x1C8B`） | ❌ | 【已实测】`nm`：`__bss_start=0x0637C5EC`、`__bss_end=0x0637E277` |
+| `0x0637E277..0x06380000` | 7,561 B | **空闲余量** | **安全垫（唯一可增长的 BSS 余量；已由 `luminol_mod.ld` `ASSERT` 锁定）** | ⚠️ | 【代码推导】`0x06380000 - 0x0637E277` |
 | `0x06380000..0x063B0000` | 192 KiB | **官方（共享）** | 运行时被官方读写；`program.bin` 全 `0xFF`，真机 RAM 全 `0x00` | ❌ **绝对禁止** | 【已实测】见 §1.2 |
 
 > **读法**：`0x06360000..0x063B0000` 的官方搬运是 boot 期事实；Luminol 只在 `0x06370000..0x06380000` 内落脚。`0x06380000` 以上仍是官方运行期区，不能因为“已经搬完”就占用。
@@ -314,17 +314,17 @@ I-3  ∀ i≠j: [start_i, end_i) ∩ [start_j, end_j) = ∅
 I-4  每个 patched 站点在 restore 后必须字节等于原始 (prog==ram)
 ```
 
-**现状检查点（已实测）**：
+**现状检查点（2026-11-29 已实测）**：
 
 | 站点 | 原字节 | 恢复后校验 |
 |---|---|---|
 | `0x068243C0` | `2de9 f043` | Phase 6 日志 `restored hook=['0xe92d','0x43f0']` ✅ |
 | `0x066AE770` | `13d0` | 同上 `play=0xd013` ✅ |
-| `0x072895F8`（page compositor 调用 0） | `f7ff fd6e` | ⚠️ 安装用 `patch_thumb2_bl`；**尚无 restore**，关闭壁纸时必须恢复原半字 |
-| `0x0728962E`（page compositor 调用 1） | `f7ff fd53` | ⚠️ 同上，**尚无 restore** |
-| `0x0728A3B8`（menu present 调用） | `f005 ffd7` | ⚠️ 同上，**尚无 restore**；这是 D-pad 重绘后壁纸可见的关键站点 |
-| `0x07290378/0x07299282/0x072994D4` | `f633d4af` / `f62ad52a` / `f62ad401` | final 1d6a67e 仅保留 patch/pass-through；**尚无 restore**，见 §5.7 |
-| `0x068A35A6`（菜单入口） | — | ⚠️ 通过 `hook_thumb_ldr` 8/10 字节覆写，**无 restore** |
+| `0x072895F8`（page compositor 调用 0） | `f7ff fd6e` | ✅ 按需安装 + `feat_menu_bg_restore_hook()` 恢复，Phase 5 验证 6/6 原字节读回一致 |
+| `0x0728962E`（page compositor 调用 1） | `f7ff fd53` | ✅ 同上（壁纸 OFF 时开机即保持原厂） |
+| `0x0728A3B8`（menu present 调用） | `f005 ffd7` | ✅ 同上 |
+| `0x07290378/0x07299282/0x072994D4` | `f633d4af` / `f62ad52a` / `f62ad401` | ✅ 同上（pass-through 且关闭壁纸即恢复原半字） |
+| `0x068A35A6`（菜单入口） | `70b5 0e46` | 模块常驻入口；拔 SD / 按 `Q.MENU` 重启即 100% 原厂 |
 
 ---
 
@@ -1364,37 +1364,34 @@ tools/_p5_nowall_tmp.py       # 本会话用于证明"关 wallpaper 仍报错"
 ## 12. 一页速查
 
 ```
-内存      WIN0 模块窗 0x06371000 .. 0x06380000   (硬边界；0x06380000..0x063B0000 是官方)
-          当前 __bss_end = 0x0637E1F3             (余量 7,693 B)
+内存      WIN0 模块窗 0x06371000 .. 0x06380000   (硬边界；0x06380000..0x063B0000 是官方 lens_hist 窗)
+          当前 __bss_end = 0x0637E277             (余量 7,561 B；luminol_mod.ld 已加 ASSERT)
           池     0x8F000000 .. 0x8F800000         (官方音频 + Luminol，须登记)
           别名   0x0Fxxxxxx == 0x8Fxxxxxx          (同一块 DRAM！)
-          禁区   0x06320000..0x06350400 (官方运行期装入)
-                 0x06360000..0x063B0000 (官方运行期清零)
+          禁区   0x06320000..0x06350400 (官方 eep_act + history)
+                 0x06360000..0x063B0000 (官方 lens_hist，严禁调 640K 0x068324CB)
                  0x8F1F0000..0x8F200000 / 0x8F300000..0x8F400000
           洞     0x06350400..0x06360000  双侧全 0xFF；Stub 从 0x06351000 起
 
-门禁      linker ASSERT -> mk_luminol 检查 -> 加载期拒绝 -> 运行期 self_check
-登记      lmn_region_t 表；range_conflicts() 首条；MemDiag 由表驱动
-测试      符号来自 ELF；导航按 sel；失败落盘；flash 私有 + 断言 > /tmp
-Save&Exit suspend -> 还原 -> cfg+CRC -> commit -> 哨兵复查 -> set_suspended(0) -> wait release -> sleep 30 -> return（仅 page/present hook）
-判据      带壁纸 clean mean≈61.7–64.2 / (480,300)≈(220,220,220)；无壁纸官方菜单≈26.7；错误 mean≈5.0
+门禁      linker ASSERT -> mk_luminol -> make doctor (28 PASS) -> make repro -> make test-qemu
+登记      lmn_region_t 表（ui_gfx.c）；SFX 从 0x8F200000 起；MemDiag 由表驱动
+测试      QemuSession + gdb_call + elf_symbols() + PORT_MAP + 无条件 /tmp flash + 失败 bundle
+Save&Exit 默认 RAM ONLY；BACK 不自动保存；EEP LITE 经 0x06809784 仅写 A/B 页 208 (ERASE=2/PROGRAM=128)
+Hook      壁纸 6 站点按需挂钩 + feat_menu_bg_restore_hook() 6/6 原半字恢复；LUT 2 站点完整恢复
+判据      带壁纸 clean mean≈61.7–64.5 / (480,300)≈(220,220,220)；无壁纸官方菜单≈25.5–26.7；错误 mean≈5.0
 
-铁律      ①BSS ②登记 ③别名 ④池 ⑤符号 ⑥可回滚
+铁律      ①BSS<=0x06380000 ②登记 ③别名 ④禁调 0x068324CB ⑤动态符号 ⑥Hook 完整可回滚
 ```
 
 ---
 
-> **本文的定位提醒**：§4.1 的 6 组对照实验只证明了"改写 `0x8F0E0000` 是充分原因"，**没有**证明"这是唯一的系统错误来源"。§11.2 的 E1/E2/E3/E5 未完成前，请把所有"唯一原因"类表述降级为"已定位的直接触发链"。
+## 最终交付状态（2026-11-29 Phase 6+ 加固版）
 
----
+> 本文 §1–§11 中标注【历史·Phase 5】的段落为早期诊断期留档；当前权威交付状态如下。
 
-## 最终交付状态（2026-11-29）
-
-> 本文 §1–§11 中明确标注【历史·Phase 5】的数值是诊断期历史；未标注的 §1/§2/§3 已按 final `1d6a67e` 更新。最终交付构建如下。
-
-- `LUMINOL.BIN` = **34,216 B**；payload 34,152 B + BSS 7,307 B；`__bss_end = 0x0637E1F3`（距 `0x06380000` 7,693 B）；CRC32 `0x03f3209e`；零警告。
-- Phase 6：`PHASE6_LUT_TEST_PASS`。
-- Phase 5 canonical：3/3 fresh-flash PASS；p5_8d mean 61.68 / 61.70 / 64.19；p5_9 壁纸可见；Live View `(22,25,30)`；无系统错误。
-- Menu、45 s UI、OSD Plane A、`qemu/pvc03v.c` 双份一致：全部 PASS。
-- 集成期新增的关键教训已并入本文：JPEG 解码器状态必须在栈上、2.4 MiB cache clean 必须分块 yield、MemDiag 不得读取 live SFX/DMA、壁纸必须在 DMP 取走 buffer 之前合成、QEMU media timeout 需要 `drive==0xFF` 门控。
-- 仍有真机未验证项：24 MP Fast/Lossless 实际耗时、长时间连拍、真实 SD 卡 `.cube` 读取性能。
+- `LUMINOL.BIN` = **34,348 B**（payload 34,284 B + BSS 7,307 B；`__bss_end = 0x0637E277`，距 `0x06380000` 余量 **7,561 B**；`CRC32 = 0xbcb63544`；`-Werror` 零警告；`luminol_mod.ld` 已加 `ASSERT(__bss_end <= 0x06380000)`）。
+- `make doctor`：**28 PASS / 0 SKIP / 0 FAIL**（含 `linker.bss_assert`、`persist.no_legacy_commit`、`ports.unique`、`tests.no_hardcoded_bss`、`--json`）。
+- 512 B `commit-lite`（`make test-commit-lite`）：**`COMMIT_LITE_QEMU_TEST_PASS`**（`RAM ONLY` 0/0；`EEP LITE` 精确 `ERASE=2 / PROGRAM=128`，仅命中 `L=109/110`，零触碰 `history`/`lens_hist`）。
+- 壁纸按需挂钩与 6/6 原半字恢复（`make test-phase5`）：**PASS**（开机 6/6 原厂 → 开启 6/6 挂钩 → 菜单可见 & Live View `(22,25,30)` 零渗透 → `feat_menu_bg_restore_hook()` 返回 6 且 6/6 恢复原厂字节）。
+- Phase 6（`make test-phase6`）、Menu（`make test-menu`）、Phase 2（`make test-phase2`）、`qemu/pvc03v.c` 双份一致：全部 PASS。
+- 真机待复测项见 [`REAL_HARDWARE_TEST_PLAN.md`](REAL_HARDWARE_TEST_PLAN.md)（`RAM ONLY` → 单次 `EEP LITE` 512 B 冷启持久化、壁纸开关、24 MP LUT 耗时）。

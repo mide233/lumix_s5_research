@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Unified Luminol QEMU test runner with automatic failure bundles.
 
-Layered workflow (see notes/LUMINOL_DEV_INFRA_AUDIT.md):
+Layered workflow (see notes/LUMINOL_DEV_HARNESS_AND_ASSETS.md):
   * ``--suite minimal``  fast, hypothesis-specific probe (default iteration)
   * ``--suite p6|p5|menu|phase2`` one canonical suite
   * ``--suite canonical`` all canonical suites, stop on first failure
@@ -45,6 +45,11 @@ SUITES = {
         "dirs": [],
         "label": "minimal repro (hypothesis-specific)",
     },
+    "commit-lite": {
+        "cmd": [os.path.join(TOOLS, "luminol_commit_lite_qemu_test.py")],
+        "dirs": ["/tmp/luminol_commit_lite_test"],
+        "label": "512 B eep_ow commit-lite vs RAM ONLY",
+    },
     "phase6": {
         "cmd": [os.path.join(TOOLS, "luminol_phase6_lut_qemu_test.py")],
         "dirs": ["/tmp/p6_lut_verify"],
@@ -66,12 +71,14 @@ SUITES = {
         "label": "Phase 2 3-gate canonical (UI + OSD + stub)",
     },
 }
-CANONICAL_ORDER = ("phase2", "menu", "phase5", "phase6")
+CANONICAL_ORDER = ("phase2", "commit-lite", "menu", "phase5", "phase6")
 ALIASES = {
     "p6": "phase6",
     "p5": "phase5",
     "p4": "menu",
     "p2": "phase2",
+    "cl": "commit-lite",
+    "commit_lite": "commit-lite",
     "canonical": "canonical",
     "all": "canonical",
     "test-qemu": "canonical",
@@ -180,29 +187,7 @@ def _copy_capped(src, dst, cap=8 << 20):
 
 
 def _image_stats(path):
-    try:
-        from PIL import Image, ImageStat
-    except Exception as exc:
-        return {"error": f"PIL unavailable: {exc}"}
-    try:
-        im = Image.open(path).convert("RGB")
-        w, h = im.size
-        mean = [round(v, 2) for v in ImageStat.Stat(im).mean]
-        colors = im.getcolors(maxcolors=w * h + 1)
-        key = {}
-        for x, y in ((480, 300), (60, 355), (820, 24), (650, 520),
-                     (650, 440), (480, 320), (120, 600)):
-            if 0 <= x < w and 0 <= y < h:
-                key[f"{x},{y}"] = list(im.getpixel((x, y)))
-        return {
-            "size": [w, h],
-            "mean": mean,
-            "mean_all": round(sum(mean) / 3.0, 2),
-            "unique_colors": len(colors) if colors is not None else None,
-            "key_pixels": key,
-        }
-    except Exception as exc:
-        return {"error": repr(exc)}
+    return support.image_stats(path)
 
 
 def _copy_images(bundle, suite, run_dir, start_time):
@@ -236,7 +221,6 @@ def _copy_images(bundle, suite, run_dir, start_time):
                     continue
             except OSError:
                 pass
-        seen.add(key)
         seen.add(key)
         base = os.path.basename(src)
         dst = os.path.join(img_dir, base)
@@ -309,7 +293,6 @@ def _copy_logs(bundle, suite, run_dir, start_time):
                 continue
         except OSError:
             pass
-        seen.add(key)
         seen.add(key)
         base = os.path.basename(src)
         dst = os.path.join(log_dir, base)
@@ -503,10 +486,13 @@ def run_suite(name, phase, bundle_dir, timeout, doctor_text):
     print(f"\n=== {SUITES[name]['label']} ===")
     print("$", " ".join(cmd), flush=True)
     start_time = time.time()
+    t0 = time.monotonic()
     rc, timed_out = _stream(cmd, log_path, timeout)
+    elapsed = time.monotonic() - t0
     if rc == 0 and not timed_out:
-        print(f"PASS {name} (log: {log_path})")
+        print(f"PASS {name} in {elapsed:.1f}s (log: {log_path})")
         return True
+    print(f"FAIL {name} after {elapsed:.1f}s (rc={rc}, timed_out={timed_out})")
     create_bundle(name, run_dir, log_path, rc, timed_out, doctor_text,
                   start_time)
     return False

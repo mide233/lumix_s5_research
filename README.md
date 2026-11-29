@@ -2,7 +2,7 @@
 
 End-to-end firmware research, QEMU emulation, and custom firmware platform for the **Panasonic LUMIX DC-S5** (SoC `panasonic,pvc03v`, 4× Cortex-A7, stock V2.90):
 
-- **Luminol Resident SD Modloader (`Ver.2.0`, real-hardware accepted @ `main 104d994`; current `main`)**: 1,382-byte green-zone resident stub (`0x06351000`, `data=0, bss=0`, NAND-reloaded `once_flag` latch at `0x06351FF0` surviving `dram_sleep`/full power-off) hooked into normal-mode SD mount (`0x0646F8DC` / `0x0646FE98`). Automatically loads & executes `a:\LUMINOL.BIN` (fallback `b:\LUMINOL.BIN`) on boot — **zero USB, zero re-flashing**. Includes the real-hardware-accepted Phase 4 Control Center (`mod_luminol_menu.c`, 3,640 B, official `eep_ow` A/B NAND persistence). Hold **`Q.MENU`** or remove the SD card for instant stock behavior. See [`luminol/README.md`](luminol/README.md) and [`notes/SD_MODLOADER_PLAN.md`](notes/SD_MODLOADER_PLAN.md).
+- **Luminol Resident SD Modloader (`Ver.2.0`, real-hardware accepted @ `main 104d994`; repo HEAD Phase 6+ hardened)**: 1,382-byte green-zone resident stub (`0x06351000`, `data=0, bss=0`, NAND-reloaded `once_flag` latch at `0x06351FF0` surviving `dram_sleep`/full power-off) hooked into normal-mode SD mount (`0x0646F8DC` / `0x0646FE98`). Automatically loads & executes `a:\LUMINOL.BIN` (fallback `b:\LUMINOL.BIN`) on boot — **zero USB, zero re-flashing**. Repo HEAD ships the 5-feature Phase 5+6 Control Center (`output/luminol/LUMINOL.BIN`, 34,348 B, `CRC32=0xbcb63544`: translucent menu wallpaper with on-demand 6-site hook restore, 28-slot custom WAV SFX, 6K/5.9K/unlimited spec unlocker, real-time 3D LUT direct output, 8 MiB memory diagnostics, safe `RAM ONLY` default + 512 B `EEP LITE` A/B commit-lite). Hold **`Q.MENU`** or remove the SD card for instant stock behavior. See [`luminol/README.md`](luminol/README.md) and [`notes/SD_MODLOADER_PLAN.md`](notes/SD_MODLOADER_PLAN.md).
 - **4-Channel Anti-Brick & Official Rollback Framework**: 4-byte Plan B official-menu update unlock (`0x068C70A4`, mandatory CRC32 + SHA-256), 100% stock `S5___V29.bin` ECDSA-P256 rollback, Service Mode USB (`Single + AF-ON + PLAY`), and real-hardware verified **Channel 4 early-boot emergency SD blind-flash** (`Self-Timer + AF-ON + PLAY + MC801.upd`). See [`notes/RECOVERY_AND_SAFETY.md`](notes/RECOVERY_AND_SAFETY.md).
 - **Full-System QEMU `pvc03v` Emulator**: Boots the unmodified official chain (`loader1 -> loader2 -> image3 -> program`) + 567 NAND resource blocks, DMP SMAPH-H OpenVG GPU rendering, hardware ADC/GPIO button matrix, real PL022 SSP + SSP3 RTC peer, five I2C error controllers, out-of-band service channel (`PVC03V_SVC=1`), audio DMA WAV capture, and NAND write/cold-boot support. See [`qemu/README.md`](qemu/README.md), [`notes/QEMU.md`](notes/QEMU.md) & [`notes/QEMU_COMPARISON.md`](notes/QEMU_COMPARISON.md).
 - **Complete V2.90 Decryption & Reconstructed Reference Source**: 5-round AES-128-CBC key recovered, all 48 partitions decrypted and SHA-verified, and 14-module reference C source tree in [`src/`](src/README.md).
@@ -16,14 +16,16 @@ End-to-end firmware research, QEMU emulation, and custom firmware platform for t
 make module                 # clean rebuild, zero warnings, BSS red line
 make doctor                 # static preflight; must PASS before QEMU
 make repro                  # minimal P6 hypothesis probe (default iteration)
+make test-commit-lite       # 512 B commit-lite vs RAM ONLY NAND trace proof
+make test-phase5            # canonical Phase 5 suite (+ wallpaper hook restore)
 make test-phase6            # canonical Phase 6 suite (after minimal repro)
 make test-qemu              # full canonical: phase2 -> menu -> phase5 -> phase6
 # Copy output/luminol/LUMINOL.BIN to SD card root -> cold boot S5 (pull/reinsert battery)
 ```
 `make test-qemu` is not an iteration loop; it stops on first failure and writes a
 failure bundle under `/tmp/luminol_failures/`. See
-[`notes/LUMINOL_DEV_INFRA_AUDIT.md`](notes/LUMINOL_DEV_INFRA_AUDIT.md) for the
-layered workflow, time budget, and real-hardware retest checklist.
+[`notes/LUMINOL_DEV_HARNESS_AND_ASSETS.md`](notes/LUMINOL_DEV_HARNESS_AND_ASSETS.md)
+for the layered workflow, time budget, harness protocols, and real-hardware retest checklist.
 
 ### 2. Build & Run QEMU `pvc03v`
 ```sh

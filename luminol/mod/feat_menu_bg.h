@@ -6,8 +6,12 @@
 #include "luminol_api.h"
 #include "luminol_cfg.h"
 
-/* Install the postboot1 pre-swap hook at 0x0728A3AC (once at boot). */
+/* Install the 6 postboot1 wallpaper hook sites (page-compose + present + eglSwap). */
 void feat_menu_bg_install_hook(const luminol_ctx_t *ctx);
+
+/* Restore all 6 postboot1 wallpaper hook sites back to stock Thumb-2 halfwords.
+ * Returns number of sites restored (6 when previously installed, 0 if already stock). */
+int  feat_menu_bg_restore_hook(const luminol_ctx_t *ctx);
 
 /* Suspend/resume overlay while Luminol's own Control Center UI is displayed. */
 void feat_menu_bg_set_suspended(int suspended);

@@ -18,9 +18,9 @@ luminol/
 │   └── luminol_ram_dryrun.c/.ld # Phase 3A 零刷机 RAM 预演触发器（0x06370800）
 └── mod/                     # SD 卡可热插拔模块开发（输出 output/luminol/LUMINOL.BIN）
     ├── Makefile             #   默认 MOD=mod_luminol_menu（多文件编译，可指定 MOD=mod_hello）
-    ├── luminol_mod.ld       #   模块链接脚本（基址 0x06374000；到官方运行期红线 0x06380000 仅 48 KiB，当前余量 7,693 B）
+    ├── luminol_mod.ld       #   模块链接脚本（基址 0x06374000；到官方运行期红线 0x06380000 仅 48 KiB，当前余量 7,561 B）
     ├── ui_gfx.c/.h          #   DMP 960x640 图元、原厂 FDL 矢量字体、按键/电源轮询与 VFS 封装
-    ├── feat_menu_bg.c/.h    #   Phase 5/6 功能 1：官方主菜单半透明写真壁纸（JPG/BMP；page-compositor/present Hook，eglSwap 站点 pass-through）
+    ├── feat_menu_bg.c/.h    #   Phase 5/6 功能 1：官方主菜单半透明写真壁纸（按需挂钩 + 6/6 原半字恢复）
     ├── feat_sfx.c/.h        #   Phase 5 功能 2：28 槽位自定义 WAV 提示音管理与 LMXTSLOT 分配器
     ├── feat_spec_unlock.c/.h#   Phase 5 功能 3：6K 3:2 片门全开 / 5.9K 16:9 / 不限时录制解锁
     ├── feat_mem_diag.c/.h   #   Phase 5 功能 4：8 MiB 暂存内存只读热力图诊断与 SD 导出
@@ -46,16 +46,20 @@ make -C luminol/firmware upd
 # 3. 检查任意 LUMINOL.BIN 头与 CRC32
 python3 tools/mk_luminol.py --inspect output/luminol/LUMINOL.BIN
 
-# 4. QEMU 端到端验证
-python3 tools/luminol_phase5_qemu_test.py # Phase 5：4 大扩展功能全链路 + 持久化 + 零污染验证
-python3 tools/luminol_phase6_lut_qemu_test.py # Phase 6：3D LUT 直出 + eep 哨兵
-python3 tools/luminol_menu_qemu_test.py   # Phase 4：控制中心菜单 Hook + 官方 eep_ow 持久化
-python3 tools/luminol_qemu_test.py        # Phase 2：红区审计 + Cortex-A7 7 用例 + UI/OSD 回归
+# 4. 静态门禁与 QEMU 端到端验证（推荐经根 Makefile 入口运行）
+make doctor                  # 静态门禁（BSS 红线、64 B g_cfg、scratch、hook、pvc03v 双份一致）
+make repro                   # 最小 P6 复现探针（默认迭代入口）
+make test-commit-lite        # 512 B commit-lite vs RAM ONLY NAND 写入验证
+make test-phase5             # Phase 5：4 大扩展功能 + 壁纸 6/6 hook 恢复 + 零渗透验证
+make test-phase6             # Phase 6：3D LUT 直出 + eep 哨兵
+make test-menu               # Phase 4：控制中心菜单 Hook + eep_ow 校验
+make test-phase2             # Phase 2：红区审计 + Cortex-A7 7 用例 + UI/OSD 回归
 ```
 
 ## Phase 5：多页 Luminol Control Center 四大运行时功能
 
-当前 `output/luminol/LUMINOL.BIN`（**34,216 B**，加载基址 `0x06374000`，纯 SD 卡热加载、**零 NAND 重刷**，保持 64 B v1 `LMCF` 布局与 `0x062BA1FE == 0xDF19` 哨兵兼容）提供 Phase 5 四项 + Phase 6 LUT 直出，共 5 个功能页（Phase 5 详述见 [`notes/LUMINOL_PHASE5_PLAN.md`](../notes/LUMINOL_PHASE5_PLAN.md)，Phase 6 见 [`notes/LUMINOL_PHASE6_HANDOFF.md`](../notes/LUMINOL_PHASE6_HANDOFF.md)）：
+当前 `output/luminol/LUMINOL.BIN`（**34,348 B**，payload 34,284 B + BSS 7,307 B，`__bss_end=0x0637E277`，距红线余量 7,561 B，`CRC32=0xbcb63544`，加载基址 `0x06374000`，纯 SD 卡热加载、**零 NAND 重刷**，保持 64 B v1 `LMCF` 布局与 `0x062BA1FE == 0xDF19` 哨兵兼容）提供 Phase 5 四项 + Phase 6 LUT 直出，共 5 个功能页（Phase 5 详述见 [`notes/LUMINOL_PHASE5_PLAN.md`](../notes/LUMINOL_PHASE5_PLAN.md)，Phase 6 见 [`notes/LUMINOL_PHASE6_LUT_PLAN.md`](../notes/LUMINOL_PHASE6_LUT_PLAN.md)，持久化安全改造见 [`notes/OFFICIAL_SETTINGS_PERSISTENCE.md`](../notes/OFFICIAL_SETTINGS_PERSISTENCE.md)）：
+- **持久化安全默认**：默认 `persist_mode = 1`（`RAM ONLY`，0 次 NAND 写），按 `BACK` 永不自动写 NAND；在 Hub 第 6 行切换至 `EEP LITE` 后，显式 `Save & Exit` 执行 **512 B `commit-lite`**（经 `0x06809784` 在 `0x06F492E0` 互斥锁保护下仅写 `eep_ow` A/B 页 208，零触碰 `history`/`lens_hist` 与 640 KiB `0x068324CB`）。
 
 1. **官方菜单美化（Menu Wallpaper）**：
    - 将任意基线 `.JPG`（或 24-bit `.BMP`）放入 SD 卡 **`\LUMINOL\MENU_BG.JPG`**（或 `MENU_BG.BMP`），在子页点击 **Reload** 并开启开关即可在官方主菜单叠加半透明照片（支持 15%/25%/35%/50% 透明度、默认 `BG-BLEND` 保留锐利文字与图标 / `UNIFORM` 全局半透两种模式，内置 150×100 实时预览缩略图；实时取景与回放零污染）。

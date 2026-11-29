@@ -9,8 +9,8 @@
 - [ ] 电池电量 > 50%，准备备用电池。
 - [ ] 备份 SD 卡全部内容到电脑。
 - [ ] 确认官方 `official_firmware/S5___V29.bin` 可用的回滚方式（仅应急，不在本轮刷写）。
-- [ ] 使用当前仓库构建：`output/luminol/LUMINOL.BIN`（**33,848 B，CRC32 `0xfc7c53f7`**，EXP-02B 后版本）。
-  - 不要使用 README 中旧的 34,216 B 数字；以当前产物为准。
+- [ ] 使用当前仓库构建：`output/luminol/LUMINOL.BIN`（**34,348 B，CRC32 `0xbcb63544`**，含默认 `RAM ONLY`、512 B `EEP LITE` `commit-lite` 与壁纸按需 6/6 hook 恢复）。
+  - 不要使用旧文档中的 34,216 B / 33,848 B / 33,864 B；以当前产物为准。
 - [ ] SD 根目录放置 `LUMINOL.BIN`。
 - [ ] 准备素材目录：
   - `LUMINOL/MENU_BG.JPG`（或 `MENU_BG.BMP`）
@@ -35,13 +35,17 @@
 
 记录：是否进入 Hub、是否 8 行、标题版本、任何卡顿/花屏。
 
-### 1.2 Focus Beep 与 Save & Exit
+### 1.2 Focus Beep 与 Save & Exit（两步持久化验证）
 
-1. 在 Hub 第 0 行切换 Focus Beep Mute。
-2. 进入第 7 行 Save & Exit，按 SET。
-3. 预期：显示保存状态，返回官方菜单；**不得出现系统错误对话框**。
-4. 关机/拔电池，重新开机，再次进入 Hub，确认静音设置保留。
-5. 记录 eep 是否持久化（设置是否保留、菜单是否正常）。
+1. **先测 `RAM ONLY`（默认，零 NAND 写）**：
+   - 确认 Hub 第 6 行显示 **`RAM ONLY`**（若 NAND 残留旧配置显示 `EEP LITE`，先切到 `RAM ONLY`）。
+   - 在 Hub 第 0 行切换 Focus Beep Mute → 第 7 行 Save & Exit 按 SET。
+   - 预期：提示 `Saved to RAM! Returning...`，顺利返回官方菜单，**无重启、无死机、无系统错误对话框**，本次开机内静音生效。
+2. **再测 `EEP LITE`（512 B `commit-lite`，仅写 A/B 页 208，零触碰 `lens_hist`）**：
+   - 在 `RAM ONLY` 确认完全干净后，切 Hub 第 6 行到 **`EEP LITE`**，第 0 行保持 Focus Beep Mute ON，按第 7 行 Save & Exit。
+   - 预期：提示 `Saved 512B to eep_ow! Returning...` 后正常返回官方菜单（不重启、不卡死）。
+   - 关机/拔电池冷启动，再次进入 Hub，确认 Focus Beep Mute 仍为 ON（证明 512 B `commit-lite` 在真机持久化成功）。
+   - 若 `EEP LITE` 出现重启或报错：立即记录屏幕提示与耗时，切回 `RAM ONLY` 继续后续功能测试。
 
 ### 1.3 原厂兜底
 
