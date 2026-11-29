@@ -15,7 +15,7 @@
 | **L0 构建** | `make module` | `-Werror` 零警告重建 `LUMINOL.BIN` + `mod_hello.bin`，链接器 `ASSERT(__bss_end <= 0x06380000)` 硬门禁 | 前置构建 | <5 s |
 | **L0 静态门禁** | `make doctor`（或 `make doctor-json`） | **29 项静态预检**（产物/LMNL/BSS/链接断言/64 B `g_cfg`/scratch/禁调 `0x068324CB`/anchor/`pvc03v.c` 双份/端口唯一/`/tmp` 私有 flash/无硬编码 `.bss`/资产/卫生） | **启动 QEMU 前必过** | <2 s |
 | **L1 最小复现** | `make repro` / `make repro PHASE=p5` | 单假设探针（P6 LUT hook+bake+restore；P5 Save & Exit 帧统计）；无条件 `/tmp` 私有 flash | **否（minimal only）** | 30–60 s |
-| **L2 规范回归** | `make test-commit-lite` / `test-phase2` / `test-menu` / `test-phase5` / `test-phase6` / `test-qemu` | 完整 QEMU 回归；失败即停并自动打包 `/tmp/luminol_failures/<ts>_<suite>_<rc>/` 现场包 | **仅 QEMU 层** | 25 s–数分钟 |
+| **L2 规范回归** | `make test-commit-lite` / `test-wallpaper` / `test-phase2` / `test-menu` / `test-phase5` / `test-phase6` / `test-qemu` | 完整 QEMU 回归；失败即停并自动打包 `/tmp/luminol_failures/<ts>_<suite>_<rc>/` 现场包 | **仅 QEMU 层** | 25 s–数分钟 |
 | **L3 真机验收** | 见 [`REAL_HARDWARE_TEST_PLAN.md`](REAL_HARDWARE_TEST_PLAN.md) | 真实 NAND/ECC/掉电/看门狗/面板/SD 卡实测 | **最终验收** | 人工 |
 
 ### 1.2 常用命令一页速查
@@ -26,6 +26,7 @@ make module                 # 重建 LUMINOL.BIN + mod_hello.bin（链接器强�
 make doctor                 # 29 项静态预检（0 FAIL 方可跑 QEMU）；make doctor-json 输出 JSON
 make repro                  # 默认 P6 最小复现；make repro PHASE=p5 测 Save & Exit 帧
 make test-commit-lite       # 512 B commit-lite vs RAM ONLY（PVC03V_NAND_TRACE 精确页/块证明）
+make test-wallpaper         # 壁纸解码器:JPEG 4:2:0/4:2:2/4:4:4/灰度 + BMP 逐像素对拍 + 拒绝用例
 make test-phase5            # Phase 5 四功能 + 6/6 壁纸按需挂钩与原半字恢复 + Live View 零渗透
 make test-phase6            # Phase 6 3D LUT 直出（Fast/Lossless/BW/跳过/回放修复/哨兵）
 make test-menu              # Phase 4 控制中心 FDL 矢量字 + eep_ow 校验
@@ -71,6 +72,7 @@ make clean-runs             # 清理 /tmp/luminol_runs、/tmp/luminol_failures�
 | `phase5` | `/tmp/s5_p5.qmp` | `/tmp/s5_p5.svc` | `12379` |
 | `phase6` | `/tmp/p6_lut_verify/qmp.sock` | `/tmp/p6_lut_verify/svc.sock` | `12381` |
 | `commit-lite` | `/tmp/luminol_commit_lite_test/cl.qmp` | `/tmp/luminol_commit_lite_test/cl.svc` | `12393` |
+| `wallpaper` | `/tmp/luminol_wallpaper_test/qmp.sock` | `/tmp/luminol_wallpaper_test/svc.sock` | `12391` |
 | `minimal-p6` | `<run-dir>/qmp.sock` | `<run-dir>/svc.sock` | `12397` |
 | `minimal-p5` | `<run-dir>/qmp.sock` | `<run-dir>/svc.sock` | `12398` |
 | `run_gdb`（人工） | `/tmp/s5_gdbx.qmp` | — | `1234` |
@@ -162,7 +164,7 @@ make clean-runs             # 清理 /tmp/luminol_runs、/tmp/luminol_failures�
 
 | 路径 | 当前规格 | 关键说明 |
 |---|---|---|
-| `output/luminol/LUMINOL.BIN` | **36,012 B**（64 B `LMNL` 头 + 35,948 B payload；BSS 7,343 B；`__bss_end=0x0637E91B`，距红线余量 **5,861 B**；`CRC32=0xfc82e89b`） | SD 卡根目录热加载模块（load `0x06374000`，`body_ver 0x0200..0x0290`） |
+| `output/luminol/LUMINOL.BIN` | **36,392 B**（64 B `LMNL` 头 + 36,328 B payload；BSS 7,343 B；`__bss_end=0x0637EA97`，距红线余量 **5,481 B**；`CRC32=0x9ef5fb8b`） | SD 卡根目录热加载模块（load `0x06374000`，`body_ver 0x0200..0x0290`） |
 | `output/luminol/mod_luminol_menu.elf` | 47,556 B | 供 `elf_symbols()` 动态解析 `.bss` 与函数地址 |
 | `output/luminol/mod_hello.bin` / `.elf` | 100 B / 4,848 B | Phase 2 Gate C 夹具（load `0x06374000`，BSS 16 B） |
 | `output/luminol/program_v20_luminol.bin` | 16,674,816 B（与 stock 等长） | **所有 Luminol QEMU 测试必须加载此文件，不能加载 `output/decrypted/program.bin`**（含版本 `0x0200`、方案 B、常驻 Stub、`原神，启动!` 与两处挂载 Hook） |

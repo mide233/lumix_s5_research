@@ -9,7 +9,7 @@
 - [ ] 电池电量 > 50%，准备备用电池。
 - [ ] 备份 SD 卡全部内容到电脑。
 - [ ] 确认官方 `official_firmware/S5___V29.bin` 可用的回滚方式（仅应急，不在本轮刷写）。
-- [ ] 使用当前仓库构建：`output/luminol/LUMINOL.BIN`（**36,012 B，CRC32 `0xfc82e89b`**，含默认 **`SD + AUTO`** 零 NAND 持久化、`RAM ONLY`、512 B `EEP LITE` `commit-lite`、已修复的 SD `CREATE_ALWAYS` VFS 写入、退出重入防抖与壁纸按需 6/6 hook 恢复）。
+- [ ] 使用当前仓库构建：`output/luminol/LUMINOL.BIN`（**36,392 B，CRC32 `0x9ef5fb8b`**，含默认 **`SD + AUTO`** 零 NAND 持久化、`RAM ONLY`、512 B `EEP LITE` `commit-lite`、已修复的 SD `CREATE_ALWAYS` VFS 写入、退出重入防抖与壁纸按需 6/6 hook 恢复）。
   - 不要使用旧文档中的 34,348 B / 34,216 B / 33,848 B / 33,864 B；以当前产物为准。
 - [ ] SD 根目录放置 `LUMINOL.BIN`。
 - [ ] 准备素材目录：

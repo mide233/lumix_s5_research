@@ -634,7 +634,7 @@ def main():
     q = None
     try:
         _, q = qmp_connect(QMP_SOCK, timeout=20.0)
-        deadline = time.monotonic() + 55.0
+        deadline = time.monotonic() + support.BOOT_WAIT_S
         ready_ppm = os.path.join(OUT_DIR, "_p6_ready.ppm")
         while time.monotonic() < deadline:
             if proc.poll() is not None:
@@ -652,7 +652,7 @@ def main():
                 pass
             time.sleep(0.8)
         else:
-            raise RuntimeError("Timed out waiting for 960x640 DMP UI")
+            raise RuntimeError(f"Timed out waiting for 960x640 DMP UI after {support.BOOT_WAIT_S:.0f}s")
         svc = Service(path=SVC_SOCK, connect_timeout=5.0)
         print("QMP/SVC connected", flush=True)
 

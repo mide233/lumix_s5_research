@@ -14,7 +14,7 @@
 | | 真机当前 | 仓库 HEAD |
 |---|---|---|
 | 固件 | `Ver.2.0` + 方案 B + 1,382 B 常驻 stub(`CRC32=0x3d402b2f`,`output/luminol/S5___V20_luminol.bin`) | 同(stub 未改,无需重刷) |
-| `LUMINOL.BIN`(SD 根目录) | **Phase 4**,3,640 B | **36,012 B**,`CRC32=0xfc82e89b`,5 功能 + SD+AUTO |
+| `LUMINOL.BIN`(SD 根目录) | **Phase 4**,3,640 B | **36,392 B**,`CRC32=0x9ef5fb8b`,5 功能 + SD+AUTO |
 | 持久化 | 旧版直调 `0x068324CB`(会污染 `lens_hist`,已弃用) | SD+AUTO / RAM ONLY / 512 B EEP LITE |
 
 > 换 `LUMINOL.BIN` 只需拷贝到 SD 卡根目录(无需刷机);按住 `Q.MENU` 或拔 SD 卡即回到原厂行为。
@@ -32,7 +32,7 @@
 
 | P | 事项 | 说明 |
 |---|---|---|
-| **P0** | **真机验证 SD+AUTO** | 按 [`REAL_HARDWARE_TEST_PLAN.md`](notes/REAL_HARDWARE_TEST_PLAN.md) Batch 1:拷 36,012 B `LUMINOL.BIN` → 保存一次看 SD 上是否生成 `\LUMINOL\LUMINOL.CFG`(失败应回退 `\LUMINOL.CFG`)→ 拔电池冷启动确认恢复 → 正常关机后再冷启动确认 `eep_ow` 同步。**这是唯一没被 QEMU 覆盖的主路径**(QEMU 无 SDHI,只有 VFS mock) |
+| **P0** | **真机验证 SD+AUTO** | 按 [`REAL_HARDWARE_TEST_PLAN.md`](notes/REAL_HARDWARE_TEST_PLAN.md) Batch 1:拷 36,392 B `LUMINOL.BIN` → 保存一次看 SD 上是否生成 `\LUMINOL\LUMINOL.CFG`(失败应回退 `\LUMINOL.CFG`)→ 拔电池冷启动确认恢复 → 正常关机后再冷启动确认 `eep_ow` 同步。**这是唯一没被 QEMU 覆盖的主路径**(QEMU 无 SDHI,只有 VFS mock) |
 | P1 | QEMU 虚拟 SD(块级 SDHI,`0x7C300000`) | 让 SD 路径、`MEM_DIAG.TXT`、壁纸/WAV/LUT 文件加载在 QEMU 中走真实 VFS,而非 mock |
 | P1 | 验证官方关机刷 RAM 影子 | QEMU 虚拟电源开关(`0x7F03E010=2`)在 `PVC03V_SKIP_PARK=1` 下不触发 `0x066BFE9A`;需另想办法观测关机路径是否把 `0x062A0000` 刷到 NAND |
 | P1 | 真机 Batch 2/3 | 壁纸开关、SFX、Spec Unlocker、MemDiag、24 MP LUT 耗时 |

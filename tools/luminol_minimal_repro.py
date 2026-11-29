@@ -98,7 +98,7 @@ def _p5(out_dir: str) -> int:
 
     with support.QemuSession(out_dir, gdb_port=gdb_port, serial_log=True) as vm:
         try:
-            qmp_cmd, _ = vm.wait_ui_ready(timeout=55.0, settle_s=2.0)
+            qmp_cmd, _ = vm.wait_ui_ready(timeout=90.0, settle_s=2.0)
             print(f"ready; private flash={vm.flash_path}", flush=True)
             vm.load_luminol()
 

@@ -38,7 +38,7 @@ def main() -> int:
     ) as vm:
         try:
             print("Launching QEMU pvc03v (program_v20_luminol.bin)...", flush=True)
-            _, svc = vm.wait_ui_ready(timeout=55.0, settle_s=2.0)
+            _, svc = vm.wait_ui_ready(timeout=90.0, settle_s=2.0)
 
             # 1. Load & execute LUMINOL.BIN
             d = vm.load_luminol()

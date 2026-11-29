@@ -239,6 +239,7 @@ typedef struct {
     int32_t        ht_maxcode[2][4][17];
     int32_t        ht_valptr[2][4][17];
     int16_t        dc_pred[3];
+    uint32_t       eof_hits;   /* bytes demanded past EOF (truncated file) */
 } jpeg_dec_t;
 
 
@@ -290,8 +291,10 @@ static void jpeg_build_huff(jpeg_dec_t *j, int tc, int th)
 
 static int jpeg_next_byte(jpeg_dec_t *j)
 {
-    if (j->pos >= j->len)
+    if (j->pos >= j->len) {
+        j->eof_hits++;
         return 0;
+    }
     uint8_t b = j->data[j->pos++];
     if (b == 0xFFu) {
         while (j->pos < j->len && j->data[j->pos] == 0xFFu)
@@ -446,15 +449,26 @@ static void jpeg_decode_block(jpeg_dec_t *j, int ci, uint8_t *out)
     idct_8x8(blk, out);
 }
 
+/* Sample component `c` at MCU-local pixel (lx, ly).  The ratio max/h is 1 or 2, so a
+ * shift is enough (no division in the per-pixel path). */
+static inline int32_t jpeg_sample(const jpeg_dec_t *j, uint8_t blk[3][4][64],
+                                  int c, uint32_t lx, uint32_t ly)
+{
+    uint32_t hc = j->h_samp[c], vc = j->v_samp[c];
+    uint32_t cx = (hc == j->max_h) ? lx : (lx >> 1);
+    uint32_t cy = (vc == j->max_v) ? ly : (ly >> 1);
+    return blk[c][(cy >> 3) * hc + (cx >> 3)][(cy & 7u) * 8u + (cx & 7u)];
+}
+
 static int decode_jpeg_mem(const uint8_t *data, uint32_t len)
 {
     if (len < 4u || data[0] != 0xFFu || data[1] != 0xD8u)
         return -1;
     jpeg_dec_t j_local;
     jpeg_dec_t *j = &j_local;
-    uint8_t jmcu_y[4][64];
-    uint8_t jmcu_cb[64];
-    uint8_t jmcu_cr[64];
+    /* Up to 2x2 blocks per component per MCU (any H/V in 1..2: ffmpeg's yuvj444p
+     * writes 1x2 for ALL components, cameras/phones write 2x2/1x1/1x1, etc.). */
+    uint8_t jblk[3][4][64];
     mem_zero(j, sizeof(*j));
     j->data = data;
     j->len  = len;
@@ -505,6 +519,16 @@ static int decode_jpeg_mem(const uint8_t *data, uint32_t len)
                 if (j->v_samp[c] > j->max_v) j->max_v = j->v_samp[c];
             }
             if (j->max_h > 2u || j->max_v > 2u) return -7;
+            for (int c = 0; c < j->ncomp; c++) {
+                if (j->h_samp[c] == 0u || j->v_samp[c] == 0u)
+                    return -7;
+            }
+            if (j->ncomp == 1u) {
+                /* Single-component scan: the MCU is exactly one 8x8 block whatever
+                 * the declared sampling factors say (JPEG spec A.2.2). */
+                j->h_samp[0] = j->v_samp[0] = 1u;
+                j->max_h = j->max_v = 1u;
+            }
             got_sof = 1;
         } else if (mk == 0xC2u) {
             return -8; /* Progressive JPEG not supported */
@@ -546,6 +570,11 @@ static int decode_jpeg_mem(const uint8_t *data, uint32_t len)
     if (!got_sof || !got_sos)
         return -11;
 
+    /* A truncated file leaves the entropy decoder consuming zero bits forever:
+     * fail fast instead of rendering a gray/partial image as if it were valid.
+     * (A few hits are legitimate because the last MCU may read padding bytes.) */
+#define JPEG_EOF_TOLERANCE 8u
+
     /* Prepare Cover-crop mapping from (j->width, j->height) -> (960, 640) */
     cover_map_t cm;
     cover_init(&cm, j->width, j->height);
@@ -581,13 +610,14 @@ static int decode_jpeg_mem(const uint8_t *data, uint32_t len)
             }
             mcu_cnt++;
 
-            /* Decode Y blocks (1..4) + Cb + Cr */
-            int ny = (int)j->h_samp[0] * (int)j->v_samp[0];
-            for (int b = 0; b < ny; b++)
-                jpeg_decode_block(j, 0, jmcu_y[b]);
-            if (j->ncomp == 3u) {
-                jpeg_decode_block(j, 1, jmcu_cb);
-                jpeg_decode_block(j, 2, jmcu_cr);
+            if (j->eof_hits > JPEG_EOF_TOLERANCE)
+                return -13; /* truncated: stop the scan instead of spinning to the end */
+
+            /* Decode every component's h*v blocks in scan order (interleaved MCU). */
+            for (int c = 0; c < (int)j->ncomp; c++) {
+                int nb = (int)j->h_samp[c] * (int)j->v_samp[c];
+                for (int b = 0; b < nb; b++)
+                    jpeg_decode_block(j, c, jblk[c][b]);
             }
 
             if (dy_start >= dy_end)
@@ -608,27 +638,20 @@ static int decode_jpeg_mem(const uint8_t *data, uint32_t len)
                 uint32_t sy = cm.crop_y + ((uint32_t)dy * cm.crop_h) / LCD_H;
                 if (sy < sy0 || sy >= sy1) continue;
                 uint32_t ly = sy - sy0;
-                uint32_t by = ly >> 3;
-                uint32_t py = ly & 7u;
-                uint32_t cy = (j->max_v == 2u) ? (ly >> 1) : ly;
                 uint32_t *drow = dst + (uint32_t)dy * LCD_W;
 
                 for (int32_t dx = dx_start; dx < dx_end; dx++) {
                     uint32_t sx = cm.crop_x + ((uint32_t)dx * cm.crop_w) / LCD_W;
                     if (sx < sx0 || sx >= sx1) continue;
                     uint32_t lx = sx - sx0;
-                    uint32_t bx = lx >> 3;
-                    uint32_t px = lx & 7u;
-                    uint32_t y_blk = by * j->h_samp[0] + bx;
-                    int32_t Y = jmcu_y[y_blk][py * 8u + px];
+                    int32_t Y = jpeg_sample(j, jblk, 0, lx, ly);
 
                     if (j->ncomp == 1u) {
                         uint8_t g = (uint8_t)Y;
                         drow[dx] = S5_RGB(g, g, g);
                     } else {
-                        uint32_t cx = (j->max_h == 2u) ? (lx >> 1) : lx;
-                        int32_t Cb = (int32_t)jmcu_cb[cy * 8u + cx] - 128;
-                        int32_t Cr = (int32_t)jmcu_cr[cy * 8u + cx] - 128;
+                        int32_t Cb = jpeg_sample(j, jblk, 1, lx, ly) - 128;
+                        int32_t Cr = jpeg_sample(j, jblk, 2, lx, ly) - 128;
                         uint8_t r = clamp_u8(Y + ((359 * Cr) >> 8));
                         uint8_t g = clamp_u8(Y - ((88 * Cb + 183 * Cr) >> 8));
                         uint8_t b = clamp_u8(Y + ((454 * Cb) >> 8));
@@ -638,6 +661,9 @@ static int decode_jpeg_mem(const uint8_t *data, uint32_t len)
             }
         }
     }
+
+    if (j->eof_hits > JPEG_EOF_TOLERANCE)
+        return -13; /* truncated / corrupt entropy data */
 
     g_src_w = j->width;
     g_src_h = j->height;
@@ -1237,9 +1263,13 @@ int feat_menu_bg_ui(const luminol_ctx_t *ctx, luminol_cfg_t *cfg)
                 } else if (rc == -10) {
                     msg = "Not found: LUMINOL\\MENU_BG.JPG or MENU_BG.BMP";
                 } else if (rc == -8) {
-                    msg = "Progressive JPEG unsupported (save as Baseline JPG or BMP).";
+                    msg = "Progressive JPEG unsupported. Re-save as Baseline JPG.";
+                } else if (rc == -11) {
+                    msg = "File too big (max 1600 KiB). Convert with the guide's ffmpeg command.";
+                } else if (rc == -12) {
+                    msg = "SD read error while loading the image.";
                 } else {
-                    msg = "Decode failed (check Baseline JPG or 24-bit BMP).";
+                    msg = "Decode failed. Use the guide's ffmpeg command (yuvj420p Baseline JPG).";
                 }
             }
         }

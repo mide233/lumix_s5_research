@@ -89,6 +89,8 @@ HOOK_READS = (
 )
 
 # Central QMP/SVC/GDB port map (doctor asserts uniqueness across entries).
+BOOT_WAIT_S = 90.0   # cold boot to 960x640 UI; generous but bounded (slow CI / after long suites)
+
 PORT_MAP = {
     "phase2": {
         "qmp": "/tmp/s5_lum_c.qmp",
@@ -109,6 +111,11 @@ PORT_MAP = {
         "qmp": "/tmp/p6_lut_verify/qmp.sock",
         "svc": "/tmp/p6_lut_verify/svc.sock",
         "gdb": 12381,
+    },
+    "wallpaper": {
+        "qmp": "/tmp/luminol_wallpaper_test/qmp.sock",
+        "svc": "/tmp/luminol_wallpaper_test/svc.sock",
+        "gdb": 12391,
     },
     "commit-lite": {
         "qmp": "/tmp/luminol_commit_lite_test/cl.qmp",
@@ -698,7 +705,7 @@ class QemuSession:
             time.sleep(0.4)
         raise RuntimeError(f"SVC readiness timeout (last={last!r})")
 
-    def wait_ui_ready(self, timeout: float = 55.0, settle_s: float = 2.0):
+    def wait_ui_ready(self, timeout: float = 90.0, settle_s: float = 2.0):
         """Wait until DMP switches from 1024x720 pre-UI to 960x640 official UI."""
         from PIL import Image
         deadline = time.monotonic() + timeout
@@ -728,7 +735,7 @@ class QemuSession:
             except Exception:
                 pass
             time.sleep(0.8)
-        raise RuntimeError("Timed out waiting for 960x640 DMP UI")
+        raise RuntimeError(f"Timed out waiting for 960x640 DMP UI after {timeout:.0f}s")
 
     def load_luminol(self, img_path: str = LUMINOL_BIN,
                      buf_pa: int = 0x8F010000, buf_va: int = 0x0F010000,

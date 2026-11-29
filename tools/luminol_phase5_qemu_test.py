@@ -269,7 +269,7 @@ def main() -> int:
     try:
         # Bounded UI readiness poll: wait until DMP switches from 1024x720 to 960x640
         qmp_s, qmp_cmd = qmp_connect(qmp_sock, timeout=20.0)
-        deadline = time.monotonic() + 55.0
+        deadline = time.monotonic() + support.BOOT_WAIT_S
         probe_ppm = os.path.join(OUT_DIR, "_p5_ready.ppm")
         while time.monotonic() < deadline:
             if proc.poll() is not None:
@@ -287,7 +287,7 @@ def main() -> int:
                 pass
             time.sleep(0.8)
         else:
-            raise RuntimeError("Timed out waiting for 960x640 DMP UI")
+            raise RuntimeError(f"Timed out waiting for 960x640 DMP UI after {support.BOOT_WAIT_S:.0f}s")
         svc = Service(path=svc_sock, connect_timeout=5.0)
 
         # Stage WAV + Baseline JPEG + QEMU staging descriptor (uncached 0x8F7xxxxx pointers!)

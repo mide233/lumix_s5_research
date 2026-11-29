@@ -50,6 +50,11 @@ SUITES = {
         "dirs": ["/tmp/luminol_commit_lite_test"],
         "label": "512 B eep_ow commit-lite vs RAM ONLY",
     },
+    "wallpaper": {
+        "cmd": [os.path.join(TOOLS, "luminol_wallpaper_qemu_test.py")],
+        "dirs": ["/tmp/luminol_wallpaper_test"],
+        "label": "Wallpaper decoder (JPEG 4:2:0/4:2:2/4:4:4/gray, BMP, rejects)",
+    },
     "phase6": {
         "cmd": [os.path.join(TOOLS, "luminol_phase6_lut_qemu_test.py")],
         "dirs": ["/tmp/p6_lut_verify"],
@@ -71,7 +76,7 @@ SUITES = {
         "label": "Phase 2 3-gate canonical (UI + OSD + stub)",
     },
 }
-CANONICAL_ORDER = ("phase2", "commit-lite", "menu", "phase5", "phase6")
+CANONICAL_ORDER = ("phase2", "commit-lite", "wallpaper", "menu", "phase5", "phase6")
 ALIASES = {
     "p6": "phase6",
     "p5": "phase5",

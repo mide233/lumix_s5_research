@@ -4,6 +4,7 @@
 #   make module            clean rebuild LUMINOL.BIN + mod_hello.bin (-Werror + BSS assert)
 #   make doctor            29-check static preflight; must PASS before QEMU
 #   make repro             minimal hypothesis probe (default p6; PHASE=p5 for Save & Exit)
+#   make test-wallpaper    wallpaper decoder: JPEG 4:2:0/4:2:2/4:4:4/gray + BMP + rejects
 #   make test-commit-lite  512 B eep_ow commit-lite vs RAM ONLY NAND trace proof
 #   make test-phase5       Phase 5 canonical (4 features + 6/6 wallpaper hook restore)
 #   make test-phase6       Phase 6 canonical (3D LUT direct output + sentinels)
@@ -17,7 +18,7 @@ PYTHON ?= python3
 PHASE  ?= p6
 
 .PHONY: help module mod doctor doctor-json repro ports clean-runs \
-        test-qemu test-canonical test-phase2 test-commit-lite \
+        test-qemu test-canonical test-phase2 test-commit-lite test-wallpaper \
         test-menu test-phase5 test-phase6 package check docs-check
 
 help:
@@ -27,6 +28,7 @@ help:
 	@echo "  make doctor-json        machine-readable JSON preflight report"
 	@echo "  make repro [PHASE=p6|p5] minimal hypothesis probe (default iteration)"
 	@echo "  make test-commit-lite   512 B commit-lite vs RAM ONLY NAND proof"
+	@echo "  make test-wallpaper     wallpaper decoder (JPEG sampling variants + BMP)"
 	@echo "  make test-phase2        Phase 2 3-gate canonical (UI + OSD + stub)"
 	@echo "  make test-menu          Phase 4 Control Center + eep_ow canonical"
 	@echo "  make test-phase5        Phase 5 4-feature + hook restore canonical"
@@ -70,6 +72,9 @@ test-phase2:
 
 test-commit-lite:
 	$(PYTHON) tools/luminol_test_runner.py --suite commit-lite
+
+test-wallpaper:
+	$(PYTHON) tools/luminol_test_runner.py --suite wallpaper
 
 test-menu:
 	$(PYTHON) tools/luminol_test_runner.py --suite menu

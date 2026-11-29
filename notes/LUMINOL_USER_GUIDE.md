@@ -22,7 +22,7 @@ SD 卡根目录(`a:\` 即卡槽 1;卡槽 2 为 `b:\`):
 \LUMINOL.BIN                      ← 模块本体(必需)
 \LUMINOL\                         ← 首次保存会自动创建
     LUMINOL.CFG                   ← 设置文件(自动生成,64 字节;不要手改)
-    MENU_BG.JPG  或  MENU_BG.BMP  ← 菜单壁纸(可选)
+    MENU_BG.JPG                   ← 菜单壁纸(可选,见 §4;BMP 请勿使用,超 1.6 MiB)
     MEM_DIAG.TXT                  ← 内存诊断导出(自动生成)
     SFX\00.WAV … 27.WAV           ← 自定义提示音,文件名 = 槽位编号(可选)
     SFX\CUSTOM.WAV                ← 通用回退音(某槽没有专属 WAV 时使用)
@@ -77,10 +77,23 @@ SD 卡根目录(`a:\` 即卡槽 1;卡槽 2 为 `b:\`):
 
 给官方主菜单加半透明照片背景;**只影响官方主菜单,不影响 Live View/回放/拍摄**。
 
-**准备图片**
-- 格式:**Baseline JPEG**(不支持 Progressive/渐进式)或 **24/32 位 BMP**。
-- 尺寸:建议 **960×640**(3:2);其它尺寸会自动**居中裁剪填满**,不会拉伸。
-- 命名并放到:`\LUMINOL\MENU_BG.JPG`(或 `.BMP`)。JPEG 优先。
+**准备图片(推荐:一条 ffmpeg 命令)**
+
+> **相机端解码器的硬限制**:文件必须 ≤ **1.6 MiB**;只支持 **Baseline JPEG**(SOF0)或 24/32 位 BMP;**不支持渐进式 JPEG**。ffmpeg 默认输出的 JPEG 是 `yuvj444p`(三个分量都是 1×2 采样),旧固件会解成乱码 —— 已修复,但仍建议按下面命令转,兼容性最好。
+
+```sh
+# 任意图片 -> 960x640、4:2:0 Baseline JPEG(覆盖方式居中裁剪,不拉伸)
+ffmpeg -y -i input.heic -vf "scale=960:640:force_original_aspect_ratio=increase,crop=960:640,format=yuvj420p" -q:v 3 MENU_BG.JPG
+```
+
+- `-q:v 3` 是质量(2 最好、31 最差);成品应只有几十到两百 KB,远低于 1.6 MiB。
+- 想保留更多画面就调大画布,例如 `scale=1440:960:...` 再 `crop=1440:960`(仍会自动 Cover 到 960×640,不会变形)。
+- 不喜欢裁剪、宁可留黑边:用 `scale=960:640:force_original_aspect_ratio=decrease,pad=960:640:(ow-iw)/2:(oh-ih)/2`。
+- HEIC/RAW/TIFF 等 ffmpeg 不认的格式,先用系统看图工具或 `convert input.heic input.png` 转成 PNG 再跑上面命令。
+- **验证转换结果**(可选):`ffprobe -v error -show_entries stream=pix_fmt,width,height -of csv=p=0 MENU_BG.JPG` 应输出 `960,640,yuvj420p`。
+- BMP 也可以,但 960×640 的 24 位 BMP 有 1.84 MB,**超过 1.6 MiB 上限**,所以基本不可用;请优先用 JPEG。
+
+放置:`\LUMINOL\MENU_BG.JPG`(或 `.BMP`,JPEG 优先)。
 
 **操作**
 1. 控制中心第 1 行 → 进入子页面。
