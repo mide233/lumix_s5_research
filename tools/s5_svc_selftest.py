@@ -21,7 +21,7 @@ import sys
 import tempfile
 import time
 
-ROOT = "/work"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 from s5_qemu_run import BASE_ENV, QEMU  # noqa: E402
 

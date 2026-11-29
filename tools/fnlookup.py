@@ -2,8 +2,9 @@
 """Look up functions in the decompiled index and optionally print bodies."""
 import csv, sys, os
 
-IDX = "/work/output/decompiled/program/_index.csv"
-DEC = "/work/output/decompiled/program"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+IDX = os.path.join(ROOT, "output/decompiled/program/_index.csv")
+DEC = os.path.join(ROOT, "output/decompiled/program")
 
 rows = []
 with open(IDX) as f:

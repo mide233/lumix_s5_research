@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Phase 2 QEMU pvc03v acceptance suite for Luminol (LUMIX DC-S5 Modloader).
 
-Runs three gates against output/luminol/program_v281_luminol.bin:
+Runs three gates against output/luminol/program_v20_luminol.bin:
   Gate A: Normal UI boot regression (0 pixel diffs >10 outside battery icon,
-          rc=0, body_ver=0x0281, red-zone 0x06280004..0x063C8C50 untouched).
+          rc=0, body_ver=0x0200, red-zone 0x06280004..0x063C8C50 untouched).
   Gate B: Factory OSD self-test regression (Plane A byte-identical to baseline).
   Gate C: Real Cortex-A7 instruction-level execution of all 7 Luminol stub
           validation/exec branches at 0x06351005 (luminol_run_mem):
@@ -310,7 +310,8 @@ def gate_c_cortex_a7_stub_cases():
         valid_img = open(LUMINOL_BIN, "rb").read()
         mod_raw = open(MOD_HELLO_BIN, "rb").read()
 
-        with Service(path=sock, connect_timeout=5.0) as svc:
+        svc = Service(path=sock, connect_timeout=5.0)
+        try:
             def run_case(label: str, blob: bytes, expect_st: int, reported_len: int | None = None):
                 write_bytes(svc, TEST_IMG_BUF, blob)
                 # Pre-fill BSS area with 0xAA to prove Luminol zeroes BSS!
@@ -380,6 +381,23 @@ def gate_c_cortex_a7_stub_cases():
                     },
                 }
             )
+
+        finally:
+            try:
+                from luminol_test_support import capture_guest_state, elf_symbols
+                capture_guest_state(
+                    locals().get("svc"),
+                    "/tmp/s5_lum_c/guest",
+                    elf_symbols(os.path.join(
+                        ROOT, "output/luminol/mod_luminol_menu.elf")),
+                    tag="phase2",
+                )
+            except Exception:
+                pass
+            try:
+                svc.close()
+            except Exception:
+                pass
 
         qmp_cmd({"execute": "quit"})
         qmp_sock.close()

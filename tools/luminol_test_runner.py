@@ -5,6 +5,12 @@ Layered workflow (see notes/LUMINOL_DEV_INFRA_AUDIT.md):
   * ``--suite minimal``  fast, hypothesis-specific probe (default iteration)
   * ``--suite p6|p5|menu|phase2`` one canonical suite
   * ``--suite canonical`` all canonical suites, stop on first failure
+  * ``--only phase6`` / ``--only menu,phase6`` selected canonical suites
+  * no arguments       full canonical sequence (same as --suite canonical)
+
+The QMP/SVC/GDB port map lives in ``luminol_test_support.PORT_MAP``; the
+selected entries are printed before launch, and ``--print-ports`` dumps the
+whole map without starting QEMU.
 
 Every run first executes ``tools/luminol_test_doctor.py``.  On failure the
 runner collects a self-contained bundle under ``/tmp/luminol_failures/``:
@@ -56,7 +62,7 @@ SUITES = {
     },
     "phase2": {
         "cmd": [os.path.join(TOOLS, "luminol_qemu_test.py")],
-        "dirs": [],
+        "dirs": ["/tmp/s5_lum_c"],
         "label": "Phase 2 3-gate canonical (UI + OSD + stub)",
     },
 }
@@ -70,6 +76,47 @@ ALIASES = {
     "all": "canonical",
     "test-qemu": "canonical",
 }
+
+
+def _resolve_only(text: str):
+    """Parse --only into canonical order; reject non-canonical suites."""
+    names = set()
+    for token in text.split(","):
+        token = token.strip()
+        if not token:
+            continue
+        name = ALIASES.get(token, token)
+        if name == "canonical":
+            names.update(CANONICAL_ORDER)
+        elif name == "minimal":
+            raise ValueError(
+                "--only accepts canonical suites; use --suite minimal "
+                "--phase p5|p6")
+        elif name in SUITES:
+            names.add(name)
+        else:
+            raise ValueError("unknown suite %r (want %s)" %
+                             (token, ", ".join(CANONICAL_ORDER)))
+    if not names:
+        raise ValueError("--only needs at least one canonical suite")
+    return [name for name in CANONICAL_ORDER if name in names]
+
+
+def _port_entry(name, phase):
+    key = "minimal-" + phase if name == "minimal" else name
+    return support.PORT_MAP.get(key, {})
+
+
+def _print_ports(names, phase):
+    print("QEMU ports (central map: tools/luminol_test_support.py PORT_MAP):")
+    for name in names:
+        entry = _port_entry(name, phase)
+        print("  %-8s qmp=%s svc=%s gdb=%s" % (
+            name,
+            entry.get("qmp", "n/a"),
+            entry.get("svc", "n/a"),
+            entry.get("gdb", "n/a"),
+        ))
 
 
 def _timestamp() -> str:
@@ -467,8 +514,12 @@ def run_suite(name, phase, bundle_dir, timeout, doctor_text):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--suite", required=True,
-                    choices=sorted(set(SUITES) | set(ALIASES)))
+    ap.add_argument("--suite", default=None,
+                    choices=sorted(set(SUITES) | set(ALIASES)),
+                    help="one suite, or canonical/all (default: canonical)")
+    ap.add_argument("--only", metavar="SUITE[,SUITE...]",
+                    help="selected canonical suites in canonical order, "
+                         "e.g. phase6 or menu,phase6")
     ap.add_argument("--phase", default="p6", choices=("p5", "p6"),
                     help="phase for --suite minimal (default p6)")
     ap.add_argument("--bundle-dir", default="/tmp/luminol_failures")
@@ -476,9 +527,39 @@ def main() -> int:
                     help="per-suite timeout seconds (default 3600)")
     ap.add_argument("--no-doctor", action="store_true",
                     help="skip the preflight gate (not recommended)")
+    ap.add_argument("--print-ports", action="store_true",
+                    help="print the central QMP/SVC/GDB map and exit")
     args = ap.parse_args()
 
-    suite = ALIASES.get(args.suite, args.suite)
+    if args.print_ports:
+        print("QEMU ports (central map: tools/luminol_test_support.py "
+              "PORT_MAP):")
+        for key, entry in support.PORT_MAP.items():
+            print("  %-16s qmp=%s svc=%s gdb=%s" % (
+                key, entry.get("qmp", "n/a"), entry.get("svc", "n/a"),
+                entry.get("gdb", "n/a")))
+        return 0
+
+    if args.suite and args.only:
+        ap.error("use either --suite or --only, not both")
+    if args.only:
+        try:
+            selected = _resolve_only(args.only)
+        except ValueError as exc:
+            ap.error(str(exc))
+    else:
+        suite = ALIASES.get(args.suite, args.suite) if args.suite else "canonical"
+        if suite == "canonical":
+            selected = list(CANONICAL_ORDER)
+        else:
+            selected = [suite]
+
+    try:
+        support.assert_private_flash(os.environ)
+    except RuntimeError as exc:
+        print("REFUSING to start QEMU: %s" % exc)
+        return 2
+
     doctor_text = ""
     if not args.no_doctor:
         rc, doctor_text = _run_doctor()
@@ -487,17 +568,16 @@ def main() -> int:
             print("REFUSING to start QEMU: doctor failed.")
             return 2
 
-    if suite == "canonical":
-        for name in CANONICAL_ORDER:
-            if not run_suite(name, args.phase, args.bundle_dir,
-                             args.timeout, doctor_text):
-                return 1
-        print("\nCANONICAL PASS: phase2, menu, phase5, phase6")
-        return 0
-
-    ok = run_suite(suite, args.phase, args.bundle_dir, args.timeout,
-                   doctor_text)
-    return 0 if ok else 1
+    _print_ports(selected, args.phase)
+    for name in selected:
+        if not run_suite(name, args.phase, args.bundle_dir,
+                         args.timeout, doctor_text):
+            return 1
+    if len(selected) > 1:
+        print("\nCANONICAL PASS: " + ", ".join(selected))
+    elif args.only:
+        print("\nCANONICAL SUBSET PASS: " + selected[0])
+    return 0
 
 
 if __name__ == "__main__":

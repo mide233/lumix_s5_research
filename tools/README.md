@@ -16,6 +16,8 @@ make test-phase5            # Phase 5 canonical
 make test-menu              # Phase 4 canonical
 make test-phase2            # Phase 2 3-gate canonical (UI + OSD + stub)
 make test-qemu              # canonical: phase2 -> menu -> phase5 -> phase6
+python3 tools/luminol_test_runner.py --only menu,phase6   # selected canonical subset
+python3 tools/luminol_test_runner.py --print-ports        # central QMP/SVC/GDB map
 make package                # resident stub + V2.0 UPD (no flashing)
 ```
 
@@ -40,9 +42,9 @@ P0/P1/P2 gaps are in
 | Tool | Purpose |
 |---|---|
 | `luminol_test_doctor.py` | Fast static preflight/governance: build artifacts, LMNL header/CRC, BSS `0x06380000` red line, 64 B `g_cfg`, scratch registry, hook instruction anchors, `pvc03v.c` dual-copy equality, private `/tmp` flash, assets SHA-256, temp-file/git hygiene. No QEMU boot. |
-| `luminol_test_runner.py` | Unified suite runner (`minimal`, `phase2`, `menu`, `phase5`, `phase6`, `canonical`) with doctor gate and automatic failure bundles. |
+| `luminol_test_runner.py` | Unified suite runner (`minimal`, `phase2`, `menu`, `phase5`, `phase6`, `canonical`), `--only` canonical subsets, `--print-ports`, doctor gate, and automatic failure bundles. |
 | `luminol_minimal_repro.py` | Minimal hypothesis probes: P6 hook/bake/restore with built-in CINEWARM; P5 Save & Exit frame stats. Unconditional private `/tmp` flash + readiness poll. |
-| `luminol_test_support.py` | Shared failure-forensics library: guest EEP/diag/cfg/hook snapshot, screenshot mean/unique/key pixels, hook-anchor snapshot, SHA-256. |
+| `luminol_test_support.py` | Shared failure-forensics library: guest EEP/diag/cfg/hook snapshot, screenshot mean/unique/key pixels, hook-anchor snapshot, SHA-256, central QMP/SVC/GDB `PORT_MAP`, and the writable-baseline flash guard. |
 | `s5_qemu_run.py` | Timed `pvc03v` QEMU run driver with QMP screendump (PNG), optional `--pmem` guest RAM capture, `--svc` service socket, `--program` / `--no-program-loader` NAND cold-boot, and UART/stderr logging. |
 | `s5svc_qemu.py` | QEMU Unix-socket backend (`S5_SVC_BACKEND=qemu`) API-compatible with `s5svc_linux.Service`, letting `s5_status.py` / `s5_load_program.py` target `pvc03v`. |
 | `s5_svc_selftest.py` | End-to-end acceptance test for `PVC03V_SVC=1` (`s5_status.py` + `s5_load_program.py` push/verify/restore + baseline flash SHA-256 check). |

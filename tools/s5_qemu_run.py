@@ -18,7 +18,9 @@ import subprocess
 import sys
 import time
 
-ROOT = "/work"
+from luminol_test_support import assert_private_flash
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 QEMU = os.path.join(ROOT, "tools_re/qemu-build/qemu-system-arm")
 
 BASE_ENV = {
@@ -94,6 +96,11 @@ def main():
         env["PVC03V_SVC"] = "1"
     env.update({k: v for k, v in
                 (item.split("=", 1) for item in args.env)})
+    try:
+        assert_private_flash(env)
+    except RuntimeError as exc:
+        print("REFUSING to start QEMU: %s" % exc, file=sys.stderr)
+        return 2
 
     program = args.program or os.path.join(
         ROOT, "output/decrypted/program.bin")

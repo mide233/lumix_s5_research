@@ -13,13 +13,100 @@ import json
 import os
 import shutil
 import struct
+import subprocess
 import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BASELINE_FLASH = os.path.join(ROOT, "output/qemu/flash_full.bin")
 
 EEP_PA = 0x862BA000
 EEP_SENTINEL_PA = 0x862BA1FE
 DIAG_PA = 0x8F300000
+
+# Central port/socket map for every QEMU entry point.  Keep this in sync with
+# the scripts; the runner prints the selected entries and `make doctor` still
+# source-scans explicit PVC03V_FLASH overrides.
+#   qmp/svc: Unix socket path (``<run-dir>`` is chosen per run)
+#   gdb:     TCP port, or None when the entry point has no GDB stub
+PORT_MAP = {
+    "phase2": {
+        "qmp": "/tmp/s5_lum_c.qmp",
+        "svc": "/tmp/s5_lum_c.svc",
+        "gdb": 12345,
+    },
+    "menu": {
+        "qmp": "/tmp/s5_lmn_menu.qmp",
+        "svc": "/tmp/s5_lmn_menu.svc",
+        "gdb": 12369,
+    },
+    "phase5": {
+        "qmp": "/tmp/s5_p5.qmp",
+        "svc": "/tmp/s5_p5.svc",
+        "gdb": 12379,
+    },
+    "phase6": {
+        "qmp": "/tmp/p6_lut_verify/qmp.sock",
+        "svc": "/tmp/p6_lut_verify/svc.sock",
+        "gdb": 12381,
+    },
+    "minimal-p6": {
+        "qmp": "<run-dir>/qmp.sock",
+        "svc": "<run-dir>/svc.sock",
+        "gdb": 12397,
+    },
+    "minimal-p5": {
+        "qmp": "<run-dir>/qmp.sock",
+        "svc": "<run-dir>/svc.sock",
+        "gdb": 12398,
+    },
+    "s5_qemu_run": {
+        "qmp": "/tmp/s5_<tag>.qmp",
+        "svc": "/tmp/s5_<tag>.svc (with --svc)",
+        "gdb": None,
+    },
+    "s5_svc_selftest": {
+        "qmp": "/tmp/s5_m2.qmp",
+        "svc": "/tmp/s5_m2.svc",
+        "gdb": None,
+    },
+    "run_gdb": {
+        "qmp": "/tmp/s5_gdbx.qmp",
+        "svc": None,
+        "gdb": 1234,
+    },
+}
+
+
+def _truthy(value) -> bool:
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+def assert_private_flash(env_or_path=None):
+    """Refuse writable QEMU runs against the shared baseline flash image.
+
+    ``env_or_path`` may be an environment mapping, a path, or None (read
+    ``os.environ``).  When ``PVC03V_FLASH_ALLOW_WRITE=1`` the target must not
+    resolve to ``output/qemu/flash_full.bin``; a missing target is treated as
+    the baseline because that is the QEMU default.  Read-only runs are never
+    rejected, and any path under /tmp is always accepted.
+    """
+    if env_or_path is None or hasattr(env_or_path, "get"):
+        env = os.environ if env_or_path is None else env_or_path
+        target = env.get("PVC03V_FLASH")
+        allow = env.get("PVC03V_FLASH_ALLOW_WRITE")
+    else:
+        target = os.fspath(env_or_path)
+        allow = os.environ.get("PVC03V_FLASH_ALLOW_WRITE")
+    if not _truthy(allow):
+        return
+    baseline = os.path.realpath(BASELINE_FLASH)
+    resolved = (os.path.realpath(os.path.expanduser(os.fspath(target)))
+                if target else baseline)
+    if resolved == baseline:
+        raise RuntimeError(
+            "refusing PVC03V_FLASH_ALLOW_WRITE=1 against shared baseline %s; "
+            "use a fresh private copy under /tmp (prepare_private_flash)"
+            % BASELINE_FLASH)
 
 
 def prepare_private_flash(dest, source=None):
@@ -32,8 +119,9 @@ def prepare_private_flash(dest, source=None):
     ``if not exists``.
     """
     if source is None:
-        source = os.path.join(ROOT, "output/qemu/flash_full.bin")
+        source = BASELINE_FLASH
     dest = os.path.abspath(dest)
+    assert_private_flash(dest)
     if not dest.startswith("/tmp/"):
         raise ValueError("private flash must live under /tmp: %s" % dest)
     if not os.path.isfile(source):
@@ -88,6 +176,36 @@ def sha256_file(path: str) -> str:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def elf_symbols(elf: str) -> dict:
+    """Best-effort ``{name: value}`` symbol map from arm-none-eabi-nm/nm.
+
+    Returns ``{}`` instead of raising when the toolchain or ELF is missing;
+    callers use it only for optional guest-state enrichment.
+    """
+    for tool in ("arm-none-eabi-nm", "nm"):
+        path = shutil.which(tool)
+        if not path:
+            continue
+        try:
+            p = subprocess.run([path, elf], capture_output=True, text=True,
+                               timeout=30, errors="replace")
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if p.returncode != 0:
+            continue
+        syms = {}
+        for line in p.stdout.splitlines():
+            parts = line.split()
+            if len(parts) >= 3:
+                try:
+                    syms[parts[2]] = int(parts[0], 16)
+                except ValueError:
+                    pass
+        if syms:
+            return syms
+    return {}
 
 
 def sym_value(symbols, name):

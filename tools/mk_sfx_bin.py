@@ -28,6 +28,7 @@ import tempfile
 import wave
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
 PAYLOADS = os.path.join(HERE, "..", "notes", "repos", "Lumix_Tool", "payloads")
 SRC = os.path.join(PAYLOADS, "sfx_patch.c")
 CC = "/usr/bin/arm-none-eabi-gcc"
@@ -85,7 +86,7 @@ def build(pcm: bytes, ids: list[int]) -> bytes:
     if not ids:
         raise SystemExit("no valid ids (0..27)")
 
-    with tempfile.TemporaryDirectory(dir="/work/output") as td:
+    with tempfile.TemporaryDirectory(dir=os.path.join(ROOT, "output")) as td:
         ids_h = os.path.join(td, "ids.h")
         with open(ids_h, "w") as f:
             f.write("static const unsigned char g_ids[] = {%s};\n" % ",".join(map(str, ids)))
