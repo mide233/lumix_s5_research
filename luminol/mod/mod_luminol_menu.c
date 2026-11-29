@@ -76,6 +76,10 @@ static const luminol_ctx_t *g_ctx;
 static luminol_cfg_t        g_cfg;
 static uint32_t             g_last_exit_cnt;
 static uint8_t              g_has_exited;
+static uint8_t              g_suppress_left;
+static uint32_t             g_suppressed_total;
+static uint32_t             g_exit_window;
+#define LUMINOL_REENTRY_SUPPRESS_MAX 32u
 
 /* ---- CRC32 & Official eep_ow persistence ------------------------------- */
 static uint32_t cfg_crc32(const uint8_t *data, uint32_t len)
@@ -429,13 +433,29 @@ static void render_main_menu(int sel, int dirty, const char *status_msg)
 static void luminol_menu_enter(int sel_arg __attribute__((unused)),
                                int flag_arg __attribute__((unused)))
 {
-    /* Ignore stale SET events drained from the official UI queue right after exit. */
-    if (g_has_exited) {
-        uint32_t freq = ui_timer_freq();
-        uint32_t cooldown = (freq > 0u) ? freq : 24000000u; /* ~1.0 s */
-        if ((uint32_t)(ui_now32() - g_last_exit_cnt) < cooldown)
+    /* Swallow the stale SET events the official UI queue replays right after we
+     * exit (the official key pipeline queues EVERY SET press made inside the
+     * Hub, so there can be many).  The window is time-based, but fail-safe:
+     *   - exit-time self-check: if the counter did not advance across the exit
+     *     sleep it is frozen on this hardware -> suppression is disabled;
+     *   - the window is clamped to what the self-check measured;
+     *   - at most LUMINOL_REENTRY_SUPPRESS_MAX calls are ever swallowed per exit.
+     * (Real-HW report: after one exit the entry did nothing until battery pull.)
+     * Telemetry: diag.reserved[7] = (last_delta>>10)<<16 | total_suppressed. */
+    if (g_has_exited && g_suppress_left > 0u) {
+        uint32_t delta = (uint32_t)(ui_now32() - g_last_exit_cnt);
+        if (delta < g_exit_window) {
+            g_suppress_left--;
+            g_suppressed_total++;
+            if (g_ctx && g_ctx->diag) {
+                uint32_t d = delta >> 10;
+                g_ctx->diag->reserved[7] = ((d > 0xFFFFu ? 0xFFFFu : d) << 16) |
+                                           (g_suppressed_total & 0xFFFFu);
+            }
             return;
+        }
     }
+    g_suppress_left = 0u;
 
     if (g_ctx && g_ctx->diag)
         g_ctx->diag->reserved[4]++;
@@ -556,9 +576,29 @@ static void luminol_menu_enter(int sel_arg __attribute__((unused)),
     feat_menu_bg_set_suspended(0);
 
     ui_wait_release(BTN_BACK | BTN_SET);
-    ui_sleep_ticks(30u);
-    g_last_exit_cnt = ui_now32();
-    g_has_exited = 1u;
+    {
+        uint32_t c0 = ui_now32();
+        ui_sleep_ticks(30u);
+        uint32_t c1 = ui_now32();
+        uint32_t advanced = (uint32_t)(c1 - c0);
+        uint32_t freq = ui_timer_freq();
+        uint32_t window = (freq > 0u) ? freq : 24000000u; /* ~1.0 s */
+        if (advanced != 0u && advanced < 0x10000000u) {
+            uint32_t measured = advanced * 64u;          /* sleep(30) x64 ~ 2 s upper bound */
+            if (measured > advanced && measured < window)
+                window = measured;
+            g_exit_window = window;
+            g_last_exit_cnt = c1;
+            g_has_exited = 1u;
+            g_suppress_left = LUMINOL_REENTRY_SUPPRESS_MAX;
+        } else {
+            g_has_exited = 0u; /* counter frozen/insane: never suppress (cannot lock out) */
+            g_suppress_left = 0u;
+        }
+        if (g_ctx && g_ctx->diag)
+            g_ctx->diag->reserved[7] = (advanced > 0xFFFFFu ? 0xFFFFu : (advanced >> 4)) << 16 |
+                                       (g_suppressed_total & 0xFFFFu);
+    }
 }
 
 /* ---- Module Entry Point ------------------------------------------------ */

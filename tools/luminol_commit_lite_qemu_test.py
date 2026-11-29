@@ -293,6 +293,29 @@ def main() -> int:
             finally:
                 write_bytes(svc, ctx_pa + 0x1C, orig_vfs)
 
+            # ---- Case 5: re-entry suppression is fail-safe (real-HW lock-out regression) ----
+            # After Save & Exit the Hub swallows stale SET events, but at most
+            # LUMINOL_REENTRY_SUPPRESS_MAX calls per exit (test arms 2); a frozen/slow timer must
+            # never lock the entry out until battery pull.
+            fn_enter = syms["luminol_menu_enter"] | 1
+            now = support.gdb_call(vm.gdb_port, syms["ui_now32"] | 1, ())
+            write_bytes(svc, support.phys(syms["g_has_exited"]), b"\x01")
+            write_bytes(svc, support.phys(syms["g_suppress_left"]), b"\x02")
+            write_bytes(svc, support.phys(syms["g_exit_window"]), struct.pack("<I", 24000000))
+            write_bytes(svc, support.phys(syms["g_suppressed_total"]), struct.pack("<I", 0))
+            write_bytes(svc, support.phys(syms["g_last_exit_cnt"]), struct.pack("<I", now))
+            entered_before = support.read_diag(svc)["reserved"][4]
+            for _ in range(2):
+                support.gdb_call(vm.gdb_port, fn_enter, (0, 0))
+            d5 = support.read_diag(svc)
+            left = read_bytes(svc, support.phys(syms["g_suppress_left"]), 1)[0]
+            total = struct.unpack("<I", read_bytes(svc, support.phys(syms["g_suppressed_total"]), 4))[0]
+            print(f"[Case 5 re-entry cap] suppressed={total} left={left} "
+                  f"entries {entered_before}->{d5['reserved'][4]} diag7={d5['reserved'][7]:#010x}", flush=True)
+            assert total == 2 and left == 0, "must swallow exactly 2 stale entries then stop suppressing"
+            assert d5["reserved"][4] == entered_before, "suppressed calls must not enter the Hub"
+            assert d5["reserved"][7] & 0xFFFF == 2
+
             # ---- Case 4: Explicit EEP LITE 512 B (persist_mode=0) -> ONLY L=109, L=110 ----
             cfg = bytearray(read_bytes(svc, g_cfg_pa, 64))
             cfg[0x13] = 0  # EEP LITE (512 B)

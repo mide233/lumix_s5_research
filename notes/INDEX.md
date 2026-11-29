@@ -75,7 +75,7 @@
 | `output/s5_*_ram.bin` / `output/s5_flash_*.bin` | 相机只读转储 | 真机安装版 RAM 与 NAND boot/flash 转储（唯一数据，保留） |
 | `output/mmu_l1_table.bin` / `output/s5_aes_key_region.bin` | 16 KiB / 256 B | 真机 L1 页表与密钥槽区取证 |
 | `output/exfat_load.bin` / `output/exfat_load_sfx.bin` / `output/LUMIX*.BIN` | 侧载产物 | exFAT SD 侧载加载器与 demo/自定义音效二进制 |
-| `output/luminol/` | Luminol 产物 | `luminol_stub.bin` (1,382 B)、`LUMINOL.BIN` (`mod_luminol_menu`, 35,136 B = 64 B 头 + 35,072 B payload；BSS 7,315 B，`__bss_end=0x0637E593`，`CRC32=0xa59c4734`)、`mod_hello.bin` (100 B)、`program_v20_luminol.bin` (16,674,816 B，**所有 Luminol 测试加载这个，不是 `decrypted/program.bin`**)、`S5___V20_luminol.bin`（真机已验收 `Ver.2.0`, `CRC32=0x3d402b2f`） |
+| `output/luminol/` | Luminol 产物 | `luminol_stub.bin` (1,382 B)、`LUMINOL.BIN` (`mod_luminol_menu`, 35,272 B = 64 B 头 + 35,208 B payload；BSS 7,323 B，`__bss_end=0x0637E623`，`CRC32=0x7160b1cd`)、`mod_hello.bin` (100 B)、`program_v20_luminol.bin` (16,674,816 B，**所有 Luminol 测试加载这个，不是 `decrypted/program.bin`**)、`S5___V20_luminol.bin`（真机已验收 `Ver.2.0`, `CRC32=0x3d402b2f`） |
 | `output/custom_v27/` / `custom_v28/` | 历史定制产物 | 早期 `Ver.2.7` / `Ver.2.8` 验证包与 QEMU 截图（留档对照） |
 
 > 可按需重建的中间展开目录（迁移时未保留）：`output/decrypted_extracted/`（解包 rootfs/vmlinux/音频）、`output/decompiled/`（Ghidra 导出 `.c`）、`output/rea/`（符号化 `vmlinux`）。

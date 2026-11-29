@@ -162,7 +162,7 @@ make clean-runs             # 清理 /tmp/luminol_runs、/tmp/luminol_failures�
 
 | 路径 | 当前规格 | 关键说明 |
 |---|---|---|
-| `output/luminol/LUMINOL.BIN` | **35,136 B**（64 B `LMNL` 头 + 35,072 B payload；BSS 7,315 B；`__bss_end=0x0637E593`，距红线余量 **6,765 B**；`CRC32=0xa59c4734`） | SD 卡根目录热加载模块（load `0x06374000`，`body_ver 0x0200..0x0290`） |
+| `output/luminol/LUMINOL.BIN` | **35,272 B**（64 B `LMNL` 头 + 35,208 B payload；BSS 7,323 B；`__bss_end=0x0637E623`，距红线余量 **6,621 B**；`CRC32=0x7160b1cd`） | SD 卡根目录热加载模块（load `0x06374000`，`body_ver 0x0200..0x0290`） |
 | `output/luminol/mod_luminol_menu.elf` | 47,556 B | 供 `elf_symbols()` 动态解析 `.bss` 与函数地址 |
 | `output/luminol/mod_hello.bin` / `.elf` | 100 B / 4,848 B | Phase 2 Gate C 夹具（load `0x06374000`，BSS 16 B） |
 | `output/luminol/program_v20_luminol.bin` | 16,674,816 B（与 stock 等长） | **所有 Luminol QEMU 测试必须加载此文件，不能加载 `output/decrypted/program.bin`**（含版本 `0x0200`、方案 B、常驻 Stub、`原神，启动!` 与两处挂载 Hook） |

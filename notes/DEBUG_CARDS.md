@@ -50,8 +50,12 @@ gdb-multiarch -q -batch -ex 'set architecture arm' -ex 'target remote 127.0.0.1:
 - 判断是否进入 Hub:读 `read_diag(svc)["reserved"][4] != 0`。
 - Hub 内选行用 `vm.hub_select_row(n)`(像素校验)。
 
-## C4 退出 Hub 后被立即重入
-【已实测】症状:Save & Exit 后壁纸不显示,`diag.menu=2`、`g_bg_suspended=1`。根因:官方 UI 队列里残留的 `SET` 事件在 `luminol_menu_enter()` 返回后又把 Hub 打开。**修法已入库**:`luminol_menu_enter()` 有 1 s 退出冷却(`g_last_exit_cnt`/`ui_now32()`)。若又出现,先查冷却是否被改动,再查 `ui_wait_release()` 是否仍在退出路径上。
+## C4 退出 Hub 后被立即重入 / 或再也进不去
+两个方向的故障,同一处代码(`luminol_menu_enter()` 开头的重入抑制):
+- 【已实测·QEMU】**被立即重入**:Save & Exit 后壁纸不显示,`diag.menu=2`、`g_bg_suspended=1`。官方 UI 队列里残留的 `SET` 在返回后又打开了 Hub。→ 需要抑制。
+- 【真机报告·已修复】**再也进不去**:SD+AUTO 保存一次后点「原神,启动!」没反应,拔电池才恢复,且每次保存后复现。根因(代码推导):旧的抑制纯靠 `CNTVCT`/`CNTFRQ` 计时,这两个寄存器在真机上从未验证过;若计数器冻结/过慢/与 `CNTFRQ` 不匹配,"1 秒冷却"会变成永久冷却,状态存在 RAM(`g_has_exited`)里,所以只有重启模块才解除。
+- **现行设计(fail-safe)**:官方按键管线会把 Hub 里按过的**每一次** SET 都排队并在退出后回放,所以必须吞多个(上限 `LUMINOL_REENTRY_SUPPRESS_MAX=32`)——曾误设为 2,导致 phase5 壁纸消失(QEMU 实测)。时间窗口按**退出时实测**:在 `ui_sleep_ticks(30)` 前后读计数器,若**没走动 → 判定计时器冻结,关闭抑制**;窗口取 `min(CNTFRQ≈1 s, 实测×64)`,因此冻结/过慢/与 `CNTFRQ` 不符都不会锁死。遥测 `diag.reserved[7]` = `(退出自检 ticks>>4)<<16 | 累计吞掉次数`。
+- 回归:`make test-commit-lite` Case 5(只吞 2 次、不进入 Hub)。若真机仍异常,用 Service USB 读 `0x8F300000+0x3C`(reserved[7]):低 16 位=累计吞掉次数,高 16 位=退出自检时计数器走过的 ticks/16(**为 0 = 计时器冻结**)。
 
 ## C5 phase6 画面全黑
 【已实测】根因:用固定 `sleep` 等 UI,而此时屏幕仍是 `1024×720` 预 UI 棋盘格。**修法**:用有界轮询等 `(960, 640)` 分辨率(`wait_ui_ready()`)。测试里**禁止新增固定 `time.sleep(≥5)` 等就绪**。

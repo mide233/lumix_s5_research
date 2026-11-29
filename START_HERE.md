@@ -1,6 +1,6 @@
 # START HERE — 5 分钟上手卡
 
-<!-- facts: luminol_bin_size=35136 luminol_bin_crc32=0xa59c4734 -->
+<!-- facts: luminol_bin_size=35272 luminol_bin_crc32=0x7160b1cd -->
 > 本页由 `make doctor`(`docs.integrity`)自动校验:上面的 facts 标记必须与 `output/luminol/LUMINOL.BIN` 一致,重编译后忘改本页会直接 FAIL。
 > **读文档的规则**:一次只读一个文件的指定章节(见 §5 路由表),不要通读 `notes/`(共 ~740 KB)。
 
@@ -26,10 +26,10 @@
 
 | 项 | 值 |
 |---|---|
-| `LUMINOL.BIN` | 35,136 B,payload 35,072 + BSS 7,315,`CRC32=0xa59c4734`,`__bss_end=0x0637E593`,余量 6,765 B |
+| `LUMINOL.BIN` | 35,272 B,payload 35,208 + BSS 7,323,`CRC32=0x7160b1cd`,`__bss_end=0x0637E623`,余量 6,621 B |
 | 持久化(默认) | `persist_mode=2` **SD + AUTO**:瞬时写 `\LUMINOL\LUMINOL.CFG` + 官方 `eep_ow` RAM 影子,**0 次直接 NAND 写**;`1`=RAM ONLY;`0`=显式 512 B EEP LITE(仅 `L=109/110`) |
 | 回归 | `make doctor` 全 PASS;`make test-qemu` 5/5 PASS(phase2/commit-lite/menu/phase5/phase6) |
-| 真机 | 真机安装的是 **Phase 4(3,640 B)**;Phase 5/6/SD+AUTO **尚未真机验证** → 见 [REAL_HARDWARE_TEST_PLAN.md](notes/REAL_HARDWARE_TEST_PLAN.md) |
+| 真机 | 真机安装的是 **Phase 4(3,640 B)**;Phase 5/6/SD+AUTO 真机测试中(已发现并修复 1 个 Hub 重入锁死,见 DEBUG_CARDS C4) → 见 [REAL_HARDWARE_TEST_PLAN.md](notes/REAL_HARDWARE_TEST_PLAN.md) |
 | 未决 | 真机验证 SD+AUTO(首次建目录/拔电池恢复/关机同步);QEMU 无 SDHI,SD 路径仅用 Cortex-A7 内存 VFS mock 验证 |
 
 ## 4. 六条命令(在 `/work`)
