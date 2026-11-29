@@ -51,6 +51,7 @@ canonical runs), and failure bundle spec are in
 | `s5_qemu_run.py` | Timed `pvc03v` QEMU run driver with QMP screendump (PNG), optional `--pmem` guest RAM capture, `--svc` service socket, `--program` / `--no-program-loader` NAND cold-boot, and UART/stderr logging. |
 | `s5svc_qemu.py` | QEMU Unix-socket backend (`S5_SVC_BACKEND=qemu`) API-compatible with `s5svc_linux.Service`, letting `s5_status.py` / `s5_load_program.py` target `pvc03v`. |
 | `s5_svc_selftest.py` | End-to-end acceptance test for `PVC03V_SVC=1` (`s5_status.py` + `s5_load_program.py` push/verify/restore + baseline flash SHA-256 check). |
+| `luminol_hub_render_ab.py` | Manual A/B pixel comparison of the Hub render between two `LUMINOL.BIN` builds (same key script in QEMU, per-step diff). Use when changing Hub drawing/performance code; expect 0 differing pixels. Not part of `make test-qemu`. |
 | `check_docs.py` | Documentation integrity gate (`make docs-check`, also run by `make doctor` as `docs.integrity`): active-doc links resolve, no orphan `notes/*.md` missing from `notes/INDEX.md`, `START_HERE.md` facts marker matches the built `LUMINOL.BIN`. |
 | `luminol_commit_lite_qemu_test.py` | Verifies 512 B `commit-lite` vs `RAM ONLY` via `PVC03V_NAND_TRACE=1` (0 NAND ops for RAM ONLY; exact 2 ERASE / 128 PROGRAM on `L=109/110` `eep_ow` A/B only, zero `history`/`lens_hist` touch). |
 | `luminol_qemu_test.py` | Phase 2 QEMU `pvc03v` 3-gate acceptance suite for Luminol (`red-zone audit`, Cortex-A7 7-case stub verification using ELF-derived `mod_hello`, normal UI + factory OSD regressions). |

@@ -319,117 +319,177 @@ static void apply_settings(int is_boot)
 /* ---- Main Control Center Hub UI (8 rows; Row 0 = Focus Beep Mute, Row 7 = Save & Exit) */
 #define MENU_ITEM_COUNT 8
 
-static void render_main_menu(int sel, int dirty, const char *status_msg)
+static const char *const k_hub_labels[MENU_ITEM_COUNT] = {
+    "Focus Beep Mute",
+    "\xE8\x8F\x9C\xE5\x8D\x95\xE8\x83\x8C\xE6\x99\xAF\xE7\xBE\x8E\xE5\x8C\x96 / Menu Wallpaper",
+    "\xE6\x8F\x90\xE7\xA4\xBA\xE9\x9F\xB3\xE8\x87\xAA\xE5\xAE\x9A\xE4\xB9\x89 / Custom SFX",
+    "\xE6\x8B\x8D\xE6\x91\x84\xE8\xA7\x84\xE6\xA0\xBC\xE8\xA7\xA3\xE9\x94\x81 / Spec Unlocker",
+    "LUT \xE7\x9B\xB4\xE5\x87\xBA / 3D LUT Direct",
+    "\xE5\x86\x85\xE5\xAD\x98\xE8\xAF\x8A\xE6\x96\xAD / Memory Diagnostics",
+    "Persistence Backend",
+    "Save Settings & Exit",
+};
+
+#define HUB_ROW_Y(i)   (122u + (uint32_t)(i) * 55u)
+#define HUB_ROW_X      116u
+#define HUB_ROW_W      816u
+#define HUB_ROW_H      46u
+
+/* Compute the right-hand badge text + colour of row i (cheap, no drawing). */
+static void hub_badge(int i, char *b, uint32_t cap, uint32_t *vcol)
 {
-    spec_unlock_status_t spec_st;
-    feat_spec_unlock_inspect(&spec_st);
-    lut_status_t lut_st;
-    feat_lut_inspect(&lut_st);
-    uint32_t sfx_cnt = feat_sfx_custom_count();
+    char *bend = b + cap;
+    b[0] = '\0';
+    *vcol = COL_SLATE;
 
-    ui_draw_chrome(NULL, NULL, NULL);
+    if (i == 0) {
+        str_append(b, bend, g_cfg.focus_beep_mute ? "ON" : "OFF");
+        *vcol = g_cfg.focus_beep_mute ? COL_GREEN : COL_SLATE;
+    } else if (i == 1) {
+        int ready = g_cfg.menu_bg_enable && feat_menu_bg_is_ready();
+        str_append(b, bend, ready ? "ON  >" : g_cfg.menu_bg_enable ? "NO IMG >" : "OFF  >");
+        *vcol = ready ? COL_GREEN : g_cfg.menu_bg_enable ? COL_AMBER : COL_SLATE;
+    } else if (i == 2) {
+        uint32_t sfx_cnt = feat_sfx_custom_count();
+        char *p = str_append_u32(b, bend, sfx_cnt);
+        str_append(p, bend, "/28  >");
+        *vcol = (sfx_cnt > 0u) ? COL_GREEN : COL_SLATE;
+    } else if (i == 3) {
+        spec_unlock_status_t spec_st;
+        feat_spec_unlock_inspect(&spec_st);
+        str_append(b, bend, spec_st.unlocked ? "6K ON >" : "STOCK >");
+        *vcol = spec_st.unlocked ? COL_GREEN : COL_SLATE;
+    } else if (i == 4) {
+        lut_status_t lut_st;
+        feat_lut_inspect(&lut_st);
+        str_append(b, bend, lut_st.enabled ? (lut_st.mode ? "EXACT >" : "FAST  >") : "OFF   >");
+        *vcol = lut_st.enabled ? COL_GREEN : COL_SLATE;
+    } else if (i == 5) {
+        str_append(b, bend, "8 MiB >");
+        *vcol = COL_ACCENT;
+    } else if (i == 6) {
+        if (g_cfg.persist_mode == LUMINOL_PERSIST_SD_AUTO) {
+            str_append(b, bend, "SD + AUTO");
+            *vcol = COL_GREEN;
+        } else if (g_cfg.persist_mode == LUMINOL_PERSIST_RAM_ONLY) {
+            str_append(b, bend, "RAM ONLY");
+            *vcol = COL_AMBER;
+        } else {
+            str_append(b, bend, "EEP LITE");
+            *vcol = COL_ACCENT;
+        }
+    } else {
+        str_append(b, bend, "[ENTER]");
+        *vcol = COL_ACCENT;
+    }
+}
 
-    /* Left sidebar tab indicator */
-    ui_fill_rect(0u, 78u, 96u, LCD_H - 134u, COL_SIDEBAR);
-    ui_fill_rect(0u, 108u, 6u, 72u, COL_ACCENT);
-    ui_fill_rect(6u, 108u, 90u, 72u, COL_ROW_SEL);
+static void hub_fill_row(int i, int sel, uint32_t vcol)
+{
+    uint32_t y = HUB_ROW_Y(i);
+    ui_fill_rect(HUB_ROW_X, y, HUB_ROW_W, HUB_ROW_H, (i == sel) ? COL_ROW_SEL : COL_PANEL);
+    if (i == sel)
+        ui_fill_rect(HUB_ROW_X, y, 6u, HUB_ROW_H, COL_ACCENT);
+    ui_fill_rect(736u, y + 6u, 180u, 34u, vcol);
+}
 
-    static const char *const labels[MENU_ITEM_COUNT] = {
-        "Focus Beep Mute",
-        "\xE8\x8F\x9C\xE5\x8D\x95\xE8\x83\x8C\xE6\x99\xAF\xE7\xBE\x8E\xE5\x8C\x96 / Menu Wallpaper",
-        "\xE6\x8F\x90\xE7\xA4\xBA\xE9\x9F\xB3\xE8\x87\xAA\xE5\xAE\x9A\xE4\xB9\x89 / Custom SFX",
-        "\xE6\x8B\x8D\xE6\x91\x84\xE8\xA7\x84\xE6\xA0\xBC\xE8\xA7\xA3\xE9\x94\x81 / Spec Unlocker",
-        "LUT \xE7\x9B\xB4\xE5\x87\xBA / 3D LUT Direct",
-        "\xE5\x86\x85\xE5\xAD\x98\xE8\xAF\x8A\xE6\x96\xAD / Memory Diagnostics",
-        "Persistence Backend",
-        "Save Settings & Exit",
-    };
+static void hub_text_row(int i, int sel, const char *badge)
+{
+    int32_t y = 122 + i * 55;
+    ui_fdl_text(138, y + 9, 24, (i == sel) ? COL_TXT_HI : COL_TXT_DIM, k_hub_labels[i]);
+    ui_fdl_text(750, y + 12, 20, COL_BG, badge);
+}
 
+/* Header status strip ("eep_ow SAVES: N [UNSAVED]") and footer hint line. */
+static void hub_text_status(int dirty, const char *status_msg)
+{
+    char num[12];
+    u32_to_dec(g_cfg.save_count, num);
+    ui_fdl_text(124, 88, 21, COL_TXT_DIM, "eep_ow SAVES:");
+    ui_fdl_text(286, 88, 21, COL_ACCENT, num);
+    ui_fdl_text(350, 88, 21, dirty ? COL_AMBER : COL_GREEN, dirty ? "[UNSAVED]" : "[SYNCED]");
+
+    if (status_msg && status_msg[0]) {
+        ui_fdl_text(32, (int32_t)LCD_H - 38, 22, COL_ACCENT, status_msg);
+    } else {
+        ui_fdl_text(32, (int32_t)LCD_H - 38, 20, COL_TXT_DIM,
+                    "UP/DN: Select   SET/RIGHT: Open/Toggle   BACK/Q: Exit");
+    }
+}
+
+/* Render the Hub.  prev_sel < 0 (or no known GPU target buffer) => FULL redraw
+ * (entry / return from a sub-page).  Otherwise INCREMENTAL: only the header
+ * strip, the footer bar and the rows `sel` and `prev_sel` are repainted and
+ * mirrored to the other buffer (~90% less CPU fill/copy + 4-8 GPU text draws
+ * instead of ~25). */
+static void render_main_menu(int sel, int dirty, const char *status_msg, int prev_sel)
+{
     char badges[MENU_ITEM_COUNT][24];
     uint32_t bcols[MENU_ITEM_COUNT];
+    int full = (prev_sel < 0) || (ui_last_drawn_fb() < 0);
 
-    for (int i = 0; i < MENU_ITEM_COUNT; i++) {
-        uint32_t y = 122u + (uint32_t)i * 55u;
-        ui_fill_rect(116u, y, 816u, 46u, (i == sel) ? COL_ROW_SEL : COL_PANEL);
-        if (i == sel)
-            ui_fill_rect(116u, y, 6u, 46u, COL_ACCENT);
+    if (full) {
+        for (int i = 0; i < MENU_ITEM_COUNT; i++)
+            hub_badge(i, badges[i], sizeof(badges[i]), &bcols[i]);
 
-        char *b = badges[i];
-        char *bend = b + sizeof(badges[i]);
-        b[0] = '\0';
-        uint32_t vcol = COL_SLATE;
+        ui_draw_chrome(NULL, NULL, NULL);
 
-        if (i == 0) {
-            str_append(b, bend, g_cfg.focus_beep_mute ? "ON" : "OFF");
-            vcol = g_cfg.focus_beep_mute ? COL_GREEN : COL_SLATE;
-        } else if (i == 1) {
-            str_append(b, bend, (g_cfg.menu_bg_enable && feat_menu_bg_is_ready()) ? "ON  >"
-                              : g_cfg.menu_bg_enable ? "NO IMG >" : "OFF  >");
-            vcol = (g_cfg.menu_bg_enable && feat_menu_bg_is_ready()) ? COL_GREEN
-                 : g_cfg.menu_bg_enable ? COL_AMBER : COL_SLATE;
-        } else if (i == 2) {
-            char *p = str_append_u32(b, bend, sfx_cnt);
-            str_append(p, bend, "/28  >");
-            vcol = (sfx_cnt > 0u) ? COL_GREEN : COL_SLATE;
-        } else if (i == 3) {
-            str_append(b, bend, spec_st.unlocked ? "6K ON >" : "STOCK >");
-            vcol = spec_st.unlocked ? COL_GREEN : COL_SLATE;
-        } else if (i == 4) {
-            str_append(b, bend, lut_st.enabled ? (lut_st.mode ? "EXACT >" : "FAST  >") : "OFF   >");
-            vcol = lut_st.enabled ? COL_GREEN : COL_SLATE;
-        } else if (i == 5) {
-            str_append(b, bend, "8 MiB >");
-            vcol = COL_ACCENT;
-        } else if (i == 6) {
-            if (g_cfg.persist_mode == LUMINOL_PERSIST_SD_AUTO) {
-                str_append(b, bend, "SD + AUTO");
-                vcol = COL_GREEN;
-            } else if (g_cfg.persist_mode == LUMINOL_PERSIST_RAM_ONLY) {
-                str_append(b, bend, "RAM ONLY");
-                vcol = COL_AMBER;
-            } else {
-                str_append(b, bend, "EEP LITE");
-                vcol = COL_ACCENT;
-            }
-        } else {
-            str_append(b, bend, "[ENTER]");
-            vcol = COL_ACCENT;
+        /* Left sidebar tab indicator */
+        ui_fill_rect(0u, 78u, 96u, LCD_H - 134u, COL_SIDEBAR);
+        ui_fill_rect(0u, 108u, 6u, 72u, COL_ACCENT);
+        ui_fill_rect(6u, 108u, 90u, 72u, COL_ROW_SEL);
+
+        for (int i = 0; i < MENU_ITEM_COUNT; i++)
+            hub_fill_row(i, sel, bcols[i]);
+
+        ui_fdl_frame_t fdl;
+        if (ui_fdl_begin(&fdl)) {
+            ui_fdl_text(32, 20, 34, COL_ACCENT, "LUMINOL CONTROL CENTER");
+            ui_fdl_text(800, 25, 24, COL_TXT_HI, "S5 v2.6");
+            ui_fdl_text(30, 118, 22, COL_ACCENT, "LMN");
+            ui_fdl_text(26, 148, 20, COL_TXT_HI, "MENU");
+            for (int i = 0; i < MENU_ITEM_COUNT; i++)
+                hub_text_row(i, sel, badges[i]);
+            hub_text_status(dirty, status_msg);
         }
-        bcols[i] = vcol;
-        ui_fill_rect(736u, y + 6u, 180u, 34u, vcol);
+        ui_fdl_end_sync(&fdl, COL_PANEL);
+        return;
+    }
+
+    /* ---- incremental path ---- */
+    ui_rect_t rects[4];
+    uint32_t nr = 0u;
+    int rows[2] = { sel, (prev_sel != sel) ? prev_sel : -1 };
+
+    ui_wait_gpu();
+
+    /* header status strip (screen background between the accent line and row 0) */
+    ui_fill_rect(HUB_ROW_X, 80u, 420u, 38u, COL_BG);
+    rects[nr++] = (ui_rect_t){ HUB_ROW_X, 80u, 420u, 38u };
+    /* footer bar */
+    ui_fill_rect(0, LCD_H - 56u, LCD_W, 56u, COL_PANEL);
+    ui_fill_rect(0, LCD_H - 56u, LCD_W, 2u, COL_BORDER);
+    rects[nr++] = (ui_rect_t){ 0u, (uint16_t)(LCD_H - 56u), (uint16_t)LCD_W, 56u };
+
+    for (int k = 0; k < 2; k++) {
+        int i = rows[k];
+        if (i < 0 || i >= MENU_ITEM_COUNT)
+            continue;
+        hub_badge(i, badges[i], sizeof(badges[i]), &bcols[i]);
+        hub_fill_row(i, sel, bcols[i]);
+        rects[nr++] = (ui_rect_t){ HUB_ROW_X, (uint16_t)HUB_ROW_Y(i), HUB_ROW_W, HUB_ROW_H };
     }
 
     ui_fdl_frame_t fdl;
     if (ui_fdl_begin(&fdl)) {
-        ui_fdl_text(32, 20, 34, COL_ACCENT, "LUMINOL CONTROL CENTER");
-        ui_fdl_text(800, 25, 24, COL_TXT_HI, "S5 v2.6");
-
-        ui_fdl_text(30, 118, 22, COL_ACCENT, "LMN");
-        ui_fdl_text(26, 148, 20, COL_TXT_HI, "MENU");
-
-        char num[12];
-        u32_to_dec(g_cfg.save_count, num);
-        ui_fdl_text(124, 88, 21, COL_TXT_DIM, "eep_ow SAVES:");
-        ui_fdl_text(286, 88, 21, COL_ACCENT, num);
-        ui_fdl_text(350, 88, 21,
-                    dirty ? COL_AMBER : COL_GREEN,
-                    dirty ? "[UNSAVED]" : "[SYNCED]");
-
-        for (int i = 0; i < MENU_ITEM_COUNT; i++) {
-            int32_t y = 122 + i * 55;
-            ui_fdl_text(138, y + 9, 24, (i == sel) ? COL_TXT_HI : COL_TXT_DIM, labels[i]);
-            ui_fdl_text(750, y + 12, 20, COL_BG, badges[i]);
+        for (int k = 0; k < 2; k++) {
+            int i = rows[k];
+            if (i >= 0 && i < MENU_ITEM_COUNT)
+                hub_text_row(i, sel, badges[i]);
         }
-
-        if (status_msg && status_msg[0]) {
-            ui_fdl_text(32, (int32_t)LCD_H - 38, 22, COL_ACCENT, status_msg);
-        } else {
-            ui_fdl_text(32, (int32_t)LCD_H - 38, 20, COL_TXT_DIM,
-                        "UP/DN: Select   SET/RIGHT: Open/Toggle   BACK/Q: Exit");
-        }
+        hub_text_status(dirty, status_msg);
     }
-    ui_fdl_end_sync(&fdl, COL_PANEL);
-    (void)bcols;
+    ui_fdl_end_sync_rects(&fdl, rects, nr);
 }
 
 /* ---- Hook target replacing OnlineManual_Enter (0x068A35A6) ------------- */
@@ -473,7 +533,9 @@ static void luminol_menu_enter(int sel_arg __attribute__((unused)),
     int dirty = 0;
     const char *msg = NULL;
     uint32_t prev = ui_poll_buttons();
-    render_main_menu(sel, dirty, msg);
+    int last_sel = sel;      /* row painted last (for incremental redraw) */
+    int need_full = 0;       /* set after a sub-page returns: its pixels replaced the Hub */
+    render_main_menu(sel, dirty, msg, -1);
 
     for (;;) {
         if (ui_power_switch_is_off())
@@ -504,27 +566,32 @@ static void luminol_menu_enter(int sel_arg __attribute__((unused)),
                     apply_settings(0);
                 }
                 prev = ui_poll_buttons();
+                need_full = 1;
             } else if (sel == 2 && (edge & (BTN_SET | BTN_RIGHT))) {
                 if (feat_sfx_ui(g_ctx, &g_cfg)) {
                     dirty = 1;
                     apply_settings(0);
                 }
                 prev = ui_poll_buttons();
+                need_full = 1;
             } else if (sel == 3 && (edge & (BTN_SET | BTN_RIGHT))) {
                 if (feat_spec_unlock_ui(g_ctx, &g_cfg)) {
                     dirty = 1;
                     apply_settings(0);
                 }
                 prev = ui_poll_buttons();
+                need_full = 1;
             } else if (sel == 4 && (edge & (BTN_SET | BTN_RIGHT))) {
                 if (feat_lut_ui(g_ctx, &g_cfg)) {
                     dirty = 1;
                     apply_settings(0);
                 }
                 prev = ui_poll_buttons();
+                need_full = 1;
             } else if (sel == 5 && (edge & (BTN_SET | BTN_RIGHT))) {
                 feat_mem_diag_ui(g_ctx, &g_cfg);
                 prev = ui_poll_buttons();
+                need_full = 1;
             } else if (sel == 6) {
                 if (edge & BTN_LEFT)
                     g_cfg.persist_mode = (uint8_t)((g_cfg.persist_mode + 1u) % 3u);
@@ -537,7 +604,8 @@ static void luminol_menu_enter(int sel_arg __attribute__((unused)),
                 render_main_menu(sel, dirty,
                     pm == LUMINOL_PERSIST_EEP_LITE ? "Saving 512B EEP LITE (+SD)..."
                     : (pm == LUMINOL_PERSIST_SD_AUTO ? "Saving to SD + RAM (0 NAND)..."
-                                                     : "Saving to RAM shadow (0 NAND)..."));
+                                                     : "Saving to RAM shadow (0 NAND)..."),
+                    sel);
                 int rc = cfg_save_to_eep(&g_cfg, 1);
                 dirty = 0;
                 apply_settings(0);
@@ -554,7 +622,7 @@ static void luminol_menu_enter(int sel_arg __attribute__((unused)),
                 } else {
                     done_msg = "Saved 512B EEP LITE! Returning...";
                 }
-                render_main_menu(sel, dirty, done_msg);
+                render_main_menu(sel, dirty, done_msg, sel);
                 ui_sleep_ticks(30u);
                 break;
             }
@@ -570,7 +638,9 @@ static void luminol_menu_enter(int sel_arg __attribute__((unused)),
             break;
         }
 
-        render_main_menu(sel, dirty, msg);
+        render_main_menu(sel, dirty, msg, need_full ? -1 : last_sel);
+        last_sel = sel;
+        need_full = 0;
     }
 
     /* Re-arm blending before the official menu repaint so the first

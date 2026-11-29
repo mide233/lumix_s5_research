@@ -1,6 +1,6 @@
 # START HERE — 5 分钟上手卡
 
-<!-- facts: luminol_bin_size=35340 luminol_bin_crc32=0x1c850131 -->
+<!-- facts: luminol_bin_size=36012 luminol_bin_crc32=0xfc82e89b -->
 > 本页由 `make doctor`(`docs.integrity`)自动校验:上面的 facts 标记必须与 `output/luminol/LUMINOL.BIN` 一致,重编译后忘改本页会直接 FAIL。
 > **读文档的规则**:一次只读一个文件的指定章节(见 §5 路由表),不要通读 `notes/`(共 ~740 KB)。
 
@@ -26,7 +26,7 @@
 
 | 项 | 值 |
 |---|---|
-| `LUMINOL.BIN` | 35,340 B,payload 35,276 + BSS 7,343,`CRC32=0x1c850131`,`__bss_end=0x0637E67B`,余量 6,533 B |
+| `LUMINOL.BIN` | 36,012 B,payload 35,948 + BSS 7,343,`CRC32=0xfc82e89b`,`__bss_end=0x0637E91B`,余量 5,861 B |
 | 持久化(默认) | `persist_mode=2` **SD + AUTO**:瞬时写 `\LUMINOL\LUMINOL.CFG` + 官方 `eep_ow` RAM 影子,**0 次直接 NAND 写**;`1`=RAM ONLY;`0`=显式 512 B EEP LITE(仅 `L=109/110`) |
 | 回归 | `make doctor` 全 PASS;`make test-qemu` 5/5 PASS(phase2/commit-lite/menu/phase5/phase6) |
 | 真机 | 真机安装的是 **Phase 4(3,640 B)**;Phase 5/6/SD+AUTO 真机测试中(已发现并修复 1 个 Hub 重入锁死,见 DEBUG_CARDS C4) → 见 [REAL_HARDWARE_TEST_PLAN.md](notes/REAL_HARDWARE_TEST_PLAN.md) |
@@ -54,6 +54,7 @@ make docs-check       # 文档链接/孤儿/facts 校验
 | 改保存/配置/持久化 | [OFFICIAL_SETTINGS_PERSISTENCE.md](notes/OFFICIAL_SETTINGS_PERSISTENCE.md) | §0 结论、§14 SD+AUTO |
 | 改模块代码/ABI | [luminol/README.md](luminol/README.md) + `luminol/include/luminol_api.h` | 全文(短) |
 | 刷机/改固件/救砖 | [RECOVERY_AND_SAFETY.md](notes/RECOVERY_AND_SAFETY.md) | **全文必读** |
+| **使用某功能 / 准备真机测试**(壁纸、自定义音、LUT…) | [LUMINOL_USER_GUIDE.md](notes/LUMINOL_USER_GUIDE.md) | 对应功能章节 |
 | 真机验证 | [REAL_HARDWARE_TEST_PLAN.md](notes/REAL_HARDWARE_TEST_PLAN.md) | Batch 1 起 |
 | 查某个固件地址/子系统 | [DC_S5_FIRMWARE_KNOWLEDGE_MAP.md](notes/DC_S5_FIRMWARE_KNOWLEDGE_MAP.md) | §0 排障清单、§8 地址索引 |
 | 查 NAND/FTL/擦写 | [NAND_CONTROLLER_AND_LAYOUT.md](notes/NAND_CONTROLLER_AND_LAYOUT.md) | §0、§5、§7 |

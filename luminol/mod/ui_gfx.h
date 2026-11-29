@@ -141,6 +141,12 @@ uint32_t i32_to_f32_bits(int32_t v);
 void ui_fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgba);
 void ui_draw_border(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgba);
 void ui_copy_fb(uint32_t dst_base, uint32_t src_base);
+/* Incremental redraw support (menu perf): rects are in screen pixels. */
+typedef struct { uint16_t x, y, w, h; } ui_rect_t;
+void ui_wait_gpu(void);   /* wait for any pending official DMP draw before CPU fills */
+void ui_copy_rect(uint32_t dst_base, uint32_t src_base, const ui_rect_t *r);
+int  ui_last_drawn_fb(void); /* FB the GPU text pass landed in last full sync: 0/1, -1 unknown */
+void ui_fdl_end_sync_rects(const ui_fdl_frame_t *st, const ui_rect_t *rects, uint32_t n);
 int  ui_fdl_begin(ui_fdl_frame_t *st);
 void ui_fdl_text(int32_t x, int32_t screen_y, uint8_t size_px, uint32_t rgba, const char *utf8);
 void ui_fdl_end_sync(const ui_fdl_frame_t *st, uint32_t header_bg_rgba);

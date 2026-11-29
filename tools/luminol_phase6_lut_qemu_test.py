@@ -893,7 +893,9 @@ def main():
         assert menu
 
         highlighted = False
-        for attempt in range(4):
+        # Official menu resumes at a position that varies with boot timing (seen 3..5 rows
+        # above the target), so allow a full lap of the Setup->Other list.
+        for attempt in range(9):
             send_key(q, "down", 380, 1.0)
             for poll in range(3):
                 png = shot(q, f"12_hook_{attempt}")

@@ -236,13 +236,15 @@ void ui_fdl_text(int32_t x, int32_t screen_y, uint8_t size_px, uint32_t rgba, co
     text_release(path);
 }
 
-void ui_fdl_end_sync(const ui_fdl_frame_t *st, uint32_t header_bg_rgba)
-{
-    if (!st->active) {
-        __asm volatile("dsb sy" ::: "memory");
-        return;
-    }
+static int g_drawn_fb = -1;
 
+int ui_last_drawn_fb(void)
+{
+    return g_drawn_fb;
+}
+
+static void fdl_restore_state(const ui_fdl_frame_t *st)
+{
     vg_seti_fn vgSeti = (vg_seti_fn)FN_VG_SETI;
     vg_mat_fn vgLoadMatrix = (vg_mat_fn)FN_VG_LOAD_MATRIX;
     void_fn vgFinish = (void_fn)FN_VG_FINISH;
@@ -255,6 +257,16 @@ void ui_fdl_end_sync(const ui_fdl_frame_t *st, uint32_t header_bg_rgba)
     vgSeti(VG_FILL_RULE, st->saved_fill);
     vgSeti(VG_RENDERING_QUALITY, st->saved_qual);
     vgSeti(VG_MATRIX_MODE, st->saved_mm);
+}
+
+void ui_fdl_end_sync(const ui_fdl_frame_t *st, uint32_t header_bg_rgba)
+{
+    if (!st->active) {
+        __asm volatile("dsb sy" ::: "memory");
+        return;
+    }
+
+    fdl_restore_state(st);
 
     int fb0_drawn = 0, fb1_drawn = 0;
     for (uint32_t y = 16u; y < 60u && !fb0_drawn && !fb1_drawn; y += 2u) {
@@ -265,12 +277,58 @@ void ui_fdl_end_sync(const ui_fdl_frame_t *st, uint32_t header_bg_rgba)
             if (p1[x] != header_bg_rgba) { fb1_drawn = 1; break; }
         }
     }
-    if (fb0_drawn)
+    if (fb0_drawn) {
+        g_drawn_fb = 0;
         ui_copy_fb(DMP_FB1_BASE, DMP_FB0_BASE);
-    else if (fb1_drawn)
+    } else if (fb1_drawn) {
+        g_drawn_fb = 1;
         ui_copy_fb(DMP_FB0_BASE, DMP_FB1_BASE);
+    }
 
     __asm volatile("dsb sy" ::: "memory");
+}
+
+void ui_copy_rect(uint32_t dst_base, uint32_t src_base, const ui_rect_t *r)
+{
+    uint32_t x = r->x, y = r->y;
+    if (x >= LCD_W || y >= LCD_H)
+        return;
+    uint32_t xend = (x + r->w > LCD_W) ? LCD_W : (x + r->w);
+    uint32_t yend = (y + r->h > LCD_H) ? LCD_H : (y + r->h);
+    for (uint32_t yy = y; yy < yend; yy++) {
+        volatile uint32_t *dst = (volatile uint32_t *)dst_base + yy * DMP_FB_W;
+        const volatile uint32_t *src = (const volatile uint32_t *)src_base + yy * DMP_FB_W;
+        for (uint32_t xx = x; xx < xend; xx++)
+            dst[xx] = src[xx];
+    }
+}
+
+/* Incremental variant: the GPU text pass drew into FB `ui_last_drawn_fb()`
+ * (detected by the last full ui_fdl_end_sync); only the listed rects are
+ * mirrored into the other buffer instead of the whole 960x640 frame. */
+void ui_fdl_end_sync_rects(const ui_fdl_frame_t *st, const ui_rect_t *rects, uint32_t n)
+{
+    if (!st->active) {
+        __asm volatile("dsb sy" ::: "memory");
+        return;
+    }
+    fdl_restore_state(st);
+    if (g_drawn_fb >= 0) {
+        uint32_t src = (g_drawn_fb == 0) ? DMP_FB0_BASE : DMP_FB1_BASE;
+        uint32_t dst = (g_drawn_fb == 0) ? DMP_FB1_BASE : DMP_FB0_BASE;
+        for (uint32_t i = 0u; i < n; i++)
+            ui_copy_rect(dst, src, &rects[i]);
+    }
+    __asm volatile("dsb sy" ::: "memory");
+}
+
+void ui_wait_gpu(void)
+{
+    egl_curr_fn egl_curr = (egl_curr_fn)FN_EGL_GET_CURR;
+    if (egl_curr()) {
+        void_fn vgFinish = (void_fn)FN_VG_FINISH;
+        vgFinish();
+    }
 }
 
 void ui_draw_chrome(const char *title, const char *subtitle, const char *footer_msg)
@@ -279,12 +337,9 @@ void ui_draw_chrome(const char *title, const char *subtitle, const char *footer_
     (void)subtitle;
     (void)footer_msg;
     /* Wait for any pending official DMP menu draw before CPU framebuffer fill */
-    egl_curr_fn egl_curr = (egl_curr_fn)FN_EGL_GET_CURR;
-    if (egl_curr()) {
-        void_fn vgFinish = (void_fn)FN_VG_FINISH;
-        vgFinish();
-    }
-    ui_fill_rect(0, 0, LCD_W, LCD_H, COL_BG);
+    ui_wait_gpu();
+    /* Header/footer bars are repainted below, so only the middle band needs COL_BG. */
+    ui_fill_rect(0, 78, LCD_W, LCD_H - 78u - 56u, COL_BG);
     ui_fill_rect(0, 0, LCD_W, 74, COL_PANEL);
     ui_fill_rect(0, 74, LCD_W, 4, COL_ACCENT);
     ui_fill_rect(0, LCD_H - 56, LCD_W, 56, COL_PANEL);
