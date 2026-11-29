@@ -5,9 +5,11 @@
  *   - Built-in Baseline JPEG decoder (SOF0, DQT, DHT, DRI, SOS, YCbCr 4:4:4/4:2:2/4:2:0
  *     and Grayscale, standard integer 8x8 IDCT, zero malloc)
  *   - Automatic Cover-crop + resize into 960x640 0xRRGGBBAA buffer at 0x8F400000
- *   - Hooks postboot1 frame present wrapper (0x0728A3AC -> 0x0729036A eglSwapBuffers)
- *     and composites the translucent photo ONLY when Official Main Menu is active
- *     (0x066B27DF(0) != 0 && !g_suspended), leaving Live View & Playback untouched.
+ *   - Hooks the official page compositor 0x072890D8 (call sites 0x072895F8 /
+ *     0x0728962E), drains the DMP batch with vgFinish(), then composites the
+ *     translucent photo into the target framebuffer selected by surf+0x0E.
+ *     Only the official main menu page (page marker + dual LUMIX blue rules)
+ *     is touched; Live View & Playback remain byte-clean.
  *   - Two blend modes:
  *       Mode 0 (BG-Blend, default): smoothly blends photo into dark menu background
  *         pixels while preserving 100% crisp white text, blue icons & yellow highlight.
@@ -69,10 +71,7 @@ static volatile uint8_t  g_bg_enabled;
 static volatile uint8_t  g_bg_opacity_idx; /* 0=25%, 1=15%, 2=35%, 3=50% */
 static volatile uint8_t  g_bg_mode;        /* 0=BG-Blend, 1=Global */
 static volatile uint8_t  g_bg_suspended;
-static volatile uint8_t  g_bg_skip_next;
 static volatile uint8_t  g_hook_installed;
-static uint32_t          g_timer_freq;   /* CNTFRQ, 0 if unavailable */
-static uint32_t          g_settle_until; /* CNTPCT deadline after re-arm */
 static uint32_t          g_src_w, g_src_h, g_src_fmt; /* fmt: 1=BMP, 2=JPEG */
 static uint32_t          g_swap_hits;
 
@@ -84,22 +83,22 @@ static volatile uint32_t g_swap_idx;       /* last surf+0x0E value */
 static volatile uint32_t g_swap_fb;        /* last selected DMP framebuffer PA */
 static volatile uint32_t g_swap_blend_ok;  /* selected buffer was blended */
 static volatile uint32_t g_swap_blend_no;  /* selected buffer failed menu predicate */
-static volatile uint32_t g_swap_skip;      /* skipped by suspend/settle gate */
+static volatile uint32_t g_swap_skip;      /* telemetry compat; no settle gate now */
 static volatile uint32_t g_swap_p1;        /* sampled (880,22) of selected FB */
 static volatile uint32_t g_swap_p2;        /* sampled (60,355) of selected FB */
 static volatile uint32_t g_swap_blue;      /* blue header/sidebar signature hits */
-static volatile uint32_t g_swap_ap1, g_swap_ap2; /* A (880,22) / (60,355) */
-static volatile uint32_t g_swap_bp1, g_swap_bp2; /* B (880,22) / (60,355) */
 static volatile uint32_t g_swap_page74, g_swap_page7c;
-static volatile uint32_t g_present_calls, g_present_blend_ok, g_present_blend_no;
-
-static inline uint32_t bg_now(void)
-{
-    uint32_t lo, hi;
-    __asm__ volatile ("mrrc p15, 0, %0, %1, c14" : "=r"(lo), "=r"(hi));
-    (void)hi;
-    return lo;
-}
+static volatile uint32_t g_present_calls;
+static volatile uint32_t g_swap_nonmenu;   /* compositor calls w/o menu page marker */
+/* EXP-02B diagnostics: predicate sub-checks and target-buffer selection.
+ * Bitmask: bit0 dark(880,22), bit1 dark(60,355), bit2 header blue,
+ * bit3 sidebar blue.  Bits 2|3 are the acceptance predicate; bits 0|1 select
+ * the full-blend vs fill-only path. */
+static volatile uint32_t g_dbg_entry_idx, g_dbg_post_idx;
+static volatile uint32_t g_dbg_entry_fb;
+static volatile uint32_t g_dbg_entry_mask, g_dbg_post_mask, g_dbg_finish_mask;
+static volatile uint32_t g_dbg_idx_diff;
+static volatile uint32_t g_dbg_comp_calls, g_dbg_pred_fail;
 
 static uint8_t opacity_to_alpha(uint8_t idx)
 {
@@ -724,15 +723,11 @@ void feat_menu_bg_get_info(uint32_t *w, uint32_t *h, uint32_t *fmt_code)
 
 void feat_menu_bg_set_suspended(int suspended)
 {
+    /* No blanket settle/skip window: the page-marker + dual-blue-line
+     * predicate rejects Control Center / Live View / transition frames on its
+     * own, and skipping the first post-exit composition left p5_8d unblended
+     * when that composition was the only menu repaint. */
     g_bg_suspended = suspended ? 1u : 0u;
-    if (!suspended) {
-        /* The strict page-marker + two-line menu guards now reject transition
-         * frames, so do not blanket-skip the first composition: it is the
-         * official menu repaint that must receive the wallpaper. */
-        g_bg_skip_next = 0u;
-        if (g_timer_freq)
-            g_settle_until = bg_now() + g_timer_freq / 8u; /* 125 ms */
-    }
 }
 
 void feat_menu_bg_sync_cfg(const luminol_cfg_t *cfg)
@@ -744,125 +739,59 @@ void feat_menu_bg_sync_cfg(const luminol_cfg_t *cfg)
     g_bg_mode        = cfg->menu_bg_mode & 1u;
 }
 
-/* ---- Pre-Swap Hook Replacing 0x0728A3AC -------------------------------- */
-/* Detect which DMP buffer (0x0DA0A800 or 0x0DD0A800) holds the just-rendered
- * Official Main Menu frame and blend the pre-decoded 960x640 wallpaper into it
- * right before eglSwapBuffers(). */
-/* Detect an unblended Official Main Menu frame directly from a DMP framebuffer:
- *  - Live View & Playback have transparent OSD background (A==0) and NO LUMIX
- *    main-menu blue sidebar divider.
- *  - Official Main Menu ALWAYS draws opaque black background (A==0xFF, RGB<=24)
- *    with the signature LUMIX blue horizontal header rule (y=53..58, x=500, RGB=(0,50,150))
- *    and vertical sidebar divider (x=114..119, y=100, RGB=(0,50,150)).
- *  - A blended frame no longer has the dark background at (880,22)/(60,355),
- *    so it fails the dark checks and is not blended twice.  (An all-black
- *    wallpaper can still be applied twice; visually harmless.)  We deliberately
- *    do NOT write an alpha-0xFE corner marker: after Save & Exit that corner
- *    write made the official display path raise the system-error dialog. */
-static int is_official_main_menu_frame(const volatile uint32_t *fb_nc)
+/* ---- DMP framebuffer menu signature ----------------------------------- */
+/* The page marker (page+0x74/+0x7C == 0xFF010101) is necessary but NOT unique:
+ * dark submenus (e.g. 版本显示) carry it too.  The official main menu is the
+ * only page that draws BOTH the LUMIX blue header rule (x=500, y=48..64) and
+ * the blue sidebar divider (x=108..126, y=100) over an opaque background.
+ * This mask samples those four independent signals:
+ *   bit0 dark (880,22), bit1 dark (60,355), bit2 header blue, bit3 sidebar blue.
+ * Dark bits are used only to decide whether a buffer is freshly composed or
+ * already wallpaper-tinted; acceptance requires bits 2|3. */
+static uint32_t menu_frame_mask(const volatile uint32_t *fb_nc)
 {
     uint32_t p1 = fb_nc[22u * DMP_FB_W + 880u];
     uint32_t p2 = fb_nc[355u * DMP_FB_W + 60u];
-    g_swap_p1 = p1;
-    g_swap_p2 = p2;
-    g_swap_blue = 0u;
-
-    int dark1 = ((p1 & 0xFFu) >= 0xF8u) &&
-                (((p1 >> 24) & 0xFFu) <= 32u) &&
-                (((p1 >> 16) & 0xFFu) <= 32u) &&
-                (((p1 >> 8) & 0xFFu) <= 32u);
-    int dark2 = ((p2 & 0xFFu) >= 0xF8u) &&
-                (((p2 >> 24) & 0xFFu) <= 32u) &&
-                (((p2 >> 16) & 0xFFu) <= 32u) &&
-                (((p2 >> 8) & 0xFFu) <= 32u);
-
-    /* 1. Must have opaque dark menu background at top-right (880, 22) and sidebar (60, 355) */
-    if (!dark1 || !dark2)
-        return 0;
-
-    /* 2. Check for signature LUMIX blue horizontal header line (y=48..64 at x=500)
-     *    OR blue left vertical divider (x=108..126 at y=100) */
+    uint32_t m = 0u;
+    if (((p1 & 0xFFu) >= 0xF8u) &&
+        (((p1 >> 24) & 0xFFu) <= 32u) &&
+        (((p1 >> 16) & 0xFFu) <= 32u) &&
+        (((p1 >> 8) & 0xFFu) <= 32u))
+        m |= 1u;
+    if (((p2 & 0xFFu) >= 0xF8u) &&
+        (((p2 >> 24) & 0xFFu) <= 32u) &&
+        (((p2 >> 16) & 0xFFu) <= 32u) &&
+        (((p2 >> 8) & 0xFFu) <= 32u))
+        m |= 2u;
     for (uint32_t y = 48u; y <= 64u; y++) {
         uint32_t c = fb_nc[y * DMP_FB_W + 500u];
         uint32_t r = (c >> 24) & 0xFFu;
         uint32_t b = (c >> 8) & 0xFFu;
-        if ((c & 0xFFu) >= 0xF0u && b >= 120u && r <= 48u)
-            { g_swap_blue++; return 1; }
+        if ((c & 0xFFu) >= 0xF0u && b >= 120u && r <= 48u) {
+            m |= 4u;
+            break;
+        }
     }
     for (uint32_t x = 108u; x <= 126u; x++) {
         uint32_t c = fb_nc[100u * DMP_FB_W + x];
         uint32_t r = (c >> 24) & 0xFFu;
         uint32_t b = (c >> 8) & 0xFFu;
-        if ((c & 0xFFu) >= 0xF0u && b >= 120u && r <= 48u)
-            { g_swap_blue++; return 1; }
+        if ((c & 0xFFu) >= 0xF0u && b >= 120u && r <= 48u) {
+            m |= 8u;
+            break;
+        }
     }
-    return 0;
+    return m;
 }
 
-static int is_opaque_dark_bg(const volatile uint32_t *fb_nc)
-{
-    uint32_t p1 = fb_nc[22u * DMP_FB_W + 880u];
-    uint32_t p2 = fb_nc[355u * DMP_FB_W + 60u];
-    g_swap_p1 = p1;
-    g_swap_p2 = p2;
-    int dark1 = ((p1 & 0xFFu) >= 0xF8u) &&
-                (((p1 >> 24) & 0xFFu) <= 40u) &&
-                (((p1 >> 16) & 0xFFu) <= 40u) &&
-                (((p1 >> 8) & 0xFFu) <= 40u);
-    int dark2 = ((p2 & 0xFFu) >= 0xF8u) &&
-                (((p2 >> 24) & 0xFFu) <= 40u) &&
-                (((p2 >> 16) & 0xFFu) <= 40u) &&
-                (((p2 >> 8) & 0xFFu) <= 40u);
-    return dark1 && dark2;
-}
-
-/* Stricter variant for paths that run on every present: require both the
- * horizontal LUMIX blue header rule and the vertical sidebar divider.
- * Live View scenes can contain one blue area, but not both at these exact
- * menu coordinates, so this rejects menu->Live View transition frames. */
-static int is_official_main_menu_frame_strict(const volatile uint32_t *fb_nc)
-{
-    uint32_t p1 = fb_nc[22u * DMP_FB_W + 880u];
-    uint32_t p2 = fb_nc[355u * DMP_FB_W + 60u];
-    int dark1 = ((p1 & 0xFFu) >= 0xF8u) &&
-                (((p1 >> 24) & 0xFFu) <= 32u) &&
-                (((p1 >> 16) & 0xFFu) <= 32u) &&
-                (((p1 >> 8) & 0xFFu) <= 32u);
-    int dark2 = ((p2 & 0xFFu) >= 0xF8u) &&
-                (((p2 >> 24) & 0xFFu) <= 32u) &&
-                (((p2 >> 16) & 0xFFu) <= 32u) &&
-                (((p2 >> 8) & 0xFFu) <= 32u);
-    if (!dark1 || !dark2)
-        return 0;
-
-    int header = 0, sidebar = 0;
-    for (uint32_t y = 48u; y <= 64u && !header; y++) {
-        uint32_t c = fb_nc[y * DMP_FB_W + 500u];
-        uint32_t r = (c >> 24) & 0xFFu;
-        uint32_t b = (c >> 8) & 0xFFu;
-        if ((c & 0xFFu) >= 0xF0u && b >= 120u && r <= 48u)
-            header = 1;
-    }
-    for (uint32_t x = 108u; x <= 126u && !sidebar; x++) {
-        uint32_t c = fb_nc[100u * DMP_FB_W + x];
-        uint32_t r = (c >> 24) & 0xFFu;
-        uint32_t b = (c >> 8) & 0xFFu;
-        if ((c & 0xFFu) >= 0xF0u && b >= 120u && r <= 48u)
-            sidebar = 1;
-    }
-    return header && sidebar;
-}
-
-static int composite_menu_wallpaper_fb_core(uint32_t fb_nc_addr, int relaxed)
+/* fill_only: the target buffer was only partially repainted by the official
+ * compositor (one of the dark probe points still holds the previous wallpaper).
+ * In that case re-blend only genuine near-black background pixels; panels,
+ * text and already-tinted pixels are left untouched, so repeated D-pad frames
+ * cannot double-tint the same region.  Fresh frames use the normal mode. */
+static int composite_menu_wallpaper_fb_core(uint32_t fb_nc_addr, uint32_t fill_only)
 {
     volatile uint32_t *fb_nc = (volatile uint32_t *)fb_nc_addr;
-    if (relaxed) {
-        if (!is_opaque_dark_bg(fb_nc))
-            return 0;
-    } else if (!is_official_main_menu_frame(fb_nc)) {
-        return 0;
-    }
-
     const uint32_t *bg = bg_buf_cached(); /* Read-only cached CPU source -> fast! */
     uint32_t alpha = opacity_to_alpha(g_bg_opacity_idx);
     uint8_t  mode  = g_bg_mode;
@@ -879,16 +808,25 @@ static int composite_menu_wallpaper_fb_core(uint32_t fb_nc_addr, int relaxed)
             if (da < 0xF0u)
                 continue;
 
-            uint32_t eff_a = alpha;
-            if (mode == 0u) {
-                /* Smart Background Blend: preserve crisp white text, blue icons, yellow bar */
-                uint32_t mx = dr;
-                if (dg > mx) mx = dg;
-                if (db > mx) mx = db;
-                if (mx >= 96u)
+            uint32_t mx = dr;
+            if (dg > mx) mx = dg;
+            if (db > mx) mx = db;
+
+            uint32_t eff_a;
+            if (fill_only) {
+                if (mx > 8u)
                     continue;
-                if (mx > 28u)
-                    eff_a = (alpha * (96u - mx)) / 68u;
+                eff_a = alpha;
+            } else {
+                eff_a = alpha;
+                if (mode == 0u) {
+                    /* Smart Background Blend: preserve crisp white text,
+                     * blue icons, yellow highlight bar. */
+                    if (mx >= 96u)
+                        continue;
+                    if (mx > 28u)
+                        eff_a = (alpha * (96u - mx)) / 68u;
+                }
             }
             uint32_t src = srow[x];
             uint32_t sr = (src >> 24) & 0xFFu;
@@ -912,11 +850,9 @@ static int composite_menu_wallpaper_fb_core(uint32_t fb_nc_addr, int relaxed)
 
 /* ---- eglSwapBuffers fallback hook (kept installed, blend disabled) ------ */
 /* Kept patched because the canonical Phase 5 test asserts all three BL sites
- * are patched, and it covers any future present path that bypasses
- * 0x0728A3AC.  The actual blending is done by luminol_menu_present_hook()
- * (called from 0x0728A3B8), where the real DMP surface object and its
- * draw-buffer index are available; blending here would write an unknown
- * buffer. */
+ * are patched.  At eglSwapBuffers time there is no reliable target-FB index,
+ * so this hook is a pure pass-through; all blending happens at the page
+ * compositor sites above. */
 static uint32_t luminol_egl_swap_hook(uint32_t dpy, uint32_t surface)
 {
     egl_swap_fn orig_swap = (egl_swap_fn)FN_EGL_SWAP_BUFFERS;
@@ -924,10 +860,13 @@ static uint32_t luminol_egl_swap_hook(uint32_t dpy, uint32_t surface)
 }
 
 /* ---- Menu present hook (page-update wrapper) --------------------------
- * Highlight-only redraws can bypass the page compositor.  The wrapper
  * 0x0728A3AC calls 0x0729036A just before eglSwapBuffers; r4 holds the UI
- * page object there.  Blend into the selected DMP framebuffer, then call the
- * original present helper so page-index bookkeeping is unchanged. */
+ * page object there.  At this point surf+0x0E already names the buffer that
+ * the *next* page compositor will fill, not necessarily the buffer being
+ * presented, so blending here wrote a future back buffer and could double-tint
+ * it when the compositor ran.  Keep the site patched (Phase 5 asserts it) but
+ * make it pass-through; blending is done only at the page-compositor site,
+ * after the compositor has drained. */
 typedef void (*menu_present_fn)(uint32_t surface, uint32_t out_ptr);
 
 __attribute__((naked)) static void luminol_menu_present_thunk(void)
@@ -942,152 +881,112 @@ __attribute__((used)) static void luminol_menu_present_hook(uint32_t surface,
                                                           uint32_t page)
 {
     menu_present_fn orig = (menu_present_fn)(FN_MENU_SWAP | 1u);
+    (void)page;
     g_present_calls++;
-
-    if (g_bg_enabled && g_bg_ready && !g_bg_suspended && surface != 0u &&
-        page != 0u) {
-        int settle = (g_timer_freq != 0u && g_settle_until != 0u &&
-                      (int32_t)(bg_now() - g_settle_until) < 0);
-        uint32_t p74 = *(volatile uint32_t *)(page + 0x74u);
-        uint32_t p7c = *(volatile uint32_t *)(page + 0x7Cu);
-        int menu_page = (p74 == 0xFF010101u || p7c == 0xFF010101u) &&
-                        *(volatile uint32_t *)(page + PAGE_SURFACE_OFF) == surface;
-        if (!settle && menu_page) {
-            g_bg_skip_next = 0u;
-            uint32_t idx = (uint32_t)*(volatile uint16_t *)(surface + SURF_BUF_INDEX);
-            uint32_t fb_pa = (idx != 0u) ? *(volatile uint32_t *)(surface + SURF_FB_B)
-                                         : *(volatile uint32_t *)(surface + SURF_FB_A);
-            if (((fb_pa & 0x3FFFFFFFu) == (DMP_FB0_BASE & 0x3FFFFFFFu) ||
-                 (fb_pa & 0x3FFFFFFFu) == (DMP_FB1_BASE & 0x3FFFFFFFu))) {
-                uint32_t fb_nc = 0x80000000u | (fb_pa & 0x3FFFFFFFu);
-                const volatile uint32_t *fbv = (const volatile uint32_t *)fb_nc;
-                if (is_opaque_dark_bg(fbv)) {
-                    void_fn vgFinish = (void_fn)FN_VG_FINISH;
-                    vgFinish();
-                    if (is_official_main_menu_frame_strict(fbv) &&
-                        composite_menu_wallpaper_fb_core(fb_nc, 1))
-                        g_present_blend_ok++;
-                    else
-                        g_present_blend_no++;
-                }
-            }
-        }
-    }
-
     orig(surface, out_ptr);
 }
 
-/* ---- Page-composite hook: pre-DMP wallpaper composition -------------- */
+/* ---- Page-composite hook: post-DMP wallpaper composition ------------- */
 /* 0x072890D8(page,...) queues the DMP jobs that composite the page into the
- * framebuffer selected by surf+0x0E.  We blend the wallpaper into that
- * framebuffer BEFORE calling the compositor, so the GPU itself draws the
- * menu text/icons over the photo in the same job batch.  No CPU write ever
- * races the DMP: the wallpaper is already in place when the compositor
- * submits its command list.
+ * framebuffer selected by surf+0x0E.  The target index is captured BEFORE the
+ * call so the blend cannot be redirected by any post-call bookkeeping; in the
+ * EXP-02B runs it was identical before and after (g_dbg_idx_diff == 0).
+ * After orig() the DMP batch is drained with vgFinish(), then the wallpaper is
+ * blended once into that exact buffer.  This avoids the old predicate that
+ * ran before the drain and required dark pixels the blend itself replaced.
  *
- * Official-menu guard: page+0x74/+0x7C carries the page background colour
- * 0xFF010101 for the main menu (0 for Live View/Playback).  The relaxed
- * dark-background check additionally rejects half-initialised buffers. */
+ * Acceptance (all required):
+ *   - page+0x74 or page+0x7C == 0xFF010101 (official dark page marker)
+ *   - page+0x2C == surf (page/surface ownership)
+ *   - both LUMIX blue rules present in the target framebuffer after drain
+ *     (header x=500,y=48..64 AND sidebar x=108..126,y=100).
+ * A single page marker or a single blue pixel is not enough; the 版本显示
+ * submenu carries the marker but neither blue rule. */
 static void luminol_page_composite_hook(uint32_t page, uint32_t a1,
                                         uint32_t a2, uint32_t a3)
 {
     typedef void (*page_compose_fn)(uint32_t, uint32_t, uint32_t, uint32_t);
     page_compose_fn orig = (page_compose_fn)FN_PAGE_COMPOSE;
-    int pre_blended = 0;
-    int skipped = 0;
+    uint32_t surf = 0u, idx = 0u, fb_pa = 0u;
+    int menu_marker = 0;
     g_swap_page = page;
 
-    if (!(g_bg_enabled && g_bg_ready && !g_bg_suspended) || page == 0u)
-        goto submit;
-
-    {
-        uint32_t surf = *(volatile uint32_t *)(page + PAGE_SURFACE_OFF);
-        if (surf == 0u)
-            goto submit;
-        g_swap_surf = surf;
-
-        if (g_bg_skip_next) {
-            g_bg_skip_next = 0u;
-            g_swap_skip++;
-            skipped = 1;
-            goto submit;
-        }
-        if (g_timer_freq != 0u && g_settle_until != 0u &&
-            (int32_t)(bg_now() - g_settle_until) < 0) {
-            g_swap_skip++;
-            skipped = 1;
-            goto submit;
-        }
-        uint32_t p74 = *(volatile uint32_t *)(page + 0x74u);
-        uint32_t p7c = *(volatile uint32_t *)(page + 0x7Cu);
-        g_swap_page74 = p74;
-        g_swap_page7c = p7c;
-        if (p74 != 0xFF010101u && p7c != 0xFF010101u) {
-            g_swap_calls++;
-            g_swap_blend_no++;
-            goto submit;
-        }
-
-        uint32_t idx = (uint32_t)*(volatile uint16_t *)(surf + SURF_BUF_INDEX);
-        uint32_t fb_b = *(volatile uint32_t *)(surf + SURF_FB_B);
-        uint32_t fb_a = *(volatile uint32_t *)(surf + SURF_FB_A);
-        uint32_t fb_pa = (idx != 0u) ? fb_b : fb_a;
-
-        g_swap_calls++;
-        g_swap_idx = idx;
-        g_swap_fb  = fb_pa;
-
-        {
-            const volatile uint32_t *fa =
-                (const volatile uint32_t *)(0x80000000u | (fb_a & 0x3FFFFFFFu));
-            const volatile uint32_t *fbv =
-                (const volatile uint32_t *)(0x80000000u | (fb_b & 0x3FFFFFFFu));
-            g_swap_ap1 = fa[22u * DMP_FB_W + 880u];
-            g_swap_ap2 = fa[355u * DMP_FB_W + 60u];
-            g_swap_bp1 = fbv[22u * DMP_FB_W + 880u];
-            g_swap_bp2 = fbv[355u * DMP_FB_W + 60u];
-        }
-
-        if ((fb_pa & 0x3FFFFFFFu) == (DMP_FB0_BASE & 0x3FFFFFFFu) ||
-            (fb_pa & 0x3FFFFFFFu) == (DMP_FB1_BASE & 0x3FFFFFFFu)) {
-            /* Pre-composition CPU write disabled: the post-composite strict
-             * check below is the only safe blend point for both full page
-             * compositions and highlight-only redraws. */
-            g_swap_blend_no++;
-        } else {
-            g_swap_blend_no++;
-        }
-    }
-
-submit:
-    orig(page, a1, a2, a3);
-
-    /* The official menu is composed from more than one page object.  If this
-     * page did not carry the 0xFF010101 background marker, the finished
-     * framebuffer may still be the menu (second/highlight layer).  Blend it
-     * after the GPU job has drained so the visible frame gets the wallpaper. */
-    if (!pre_blended && !skipped && page != 0u && g_bg_enabled && g_bg_ready &&
-        !g_bg_suspended && !g_bg_skip_next) {
-        uint32_t surf = *(volatile uint32_t *)(page + PAGE_SURFACE_OFF);
+    if (g_bg_enabled && g_bg_ready && !g_bg_suspended && page != 0u) {
+        surf = *(volatile uint32_t *)(page + PAGE_SURFACE_OFF);
         if (surf != 0u) {
-            uint32_t idx = (uint32_t)*(volatile uint16_t *)(surf + SURF_BUF_INDEX);
-            uint32_t fb_pa = (idx != 0u) ? *(volatile uint32_t *)(surf + SURF_FB_B)
-                                         : *(volatile uint32_t *)(surf + SURF_FB_A);
-            uint32_t fb_nc = 0x80000000u | (fb_pa & 0x3FFFFFFFu);
-            if (((fb_pa & 0x3FFFFFFFu) == (DMP_FB0_BASE & 0x3FFFFFFFu) ||
-                 (fb_pa & 0x3FFFFFFFu) == (DMP_FB1_BASE & 0x3FFFFFFFu)) &&
-                is_official_main_menu_frame_strict((const volatile uint32_t *)fb_nc)) {
-                void_fn vgFinish = (void_fn)FN_VG_FINISH;
-                vgFinish();
-                if (is_official_main_menu_frame_strict((const volatile uint32_t *)fb_nc)) {
-                    if (composite_menu_wallpaper_fb_core(fb_nc, 1))
-                        g_swap_blend_ok++;
-                    else
-                        g_swap_blend_no++;
-                }
+            g_swap_surf = surf;
+            uint32_t p74 = *(volatile uint32_t *)(page + 0x74u);
+            uint32_t p7c = *(volatile uint32_t *)(page + 0x7Cu);
+            g_swap_page74 = p74;
+            g_swap_page7c = p7c;
+            if (p74 == 0xFF010101u || p7c == 0xFF010101u) {
+                menu_marker = 1;
+                idx = (uint32_t)*(volatile uint16_t *)(surf + SURF_BUF_INDEX);
+                fb_pa = (idx != 0u) ? *(volatile uint32_t *)(surf + SURF_FB_B)
+                                    : *(volatile uint32_t *)(surf + SURF_FB_A);
+                g_swap_calls++;
+                g_swap_idx = idx;
+                g_swap_fb  = fb_pa;
+                g_dbg_comp_calls++;
+                g_dbg_entry_idx = idx;
+                g_dbg_entry_fb = fb_pa;
+                g_dbg_entry_mask = 0u;
+                if ((fb_pa & 0x3FFFFFFFu) == (DMP_FB0_BASE & 0x3FFFFFFFu) ||
+                    (fb_pa & 0x3FFFFFFFu) == (DMP_FB1_BASE & 0x3FFFFFFFu))
+                    g_dbg_entry_mask = menu_frame_mask(
+                        (const volatile uint32_t *)(0x80000000u |
+                                                    (fb_pa & 0x3FFFFFFFu)));
+            } else {
+                g_swap_nonmenu++;
             }
         }
     }
+
+    orig(page, a1, a2, a3);
+
+    if (!menu_marker || surf == 0u)
+        return;
+
+    /* Diagnostics only: confirm the target index captured at entry is still
+     * the one the compositor used.  Never use this value for the blend. */
+    g_dbg_post_idx = (uint32_t)*(volatile uint16_t *)(surf + SURF_BUF_INDEX);
+    if (g_dbg_post_idx != idx)
+        g_dbg_idx_diff++;
+
+    if ((fb_pa & 0x3FFFFFFFu) != (DMP_FB0_BASE & 0x3FFFFFFFu) &&
+        (fb_pa & 0x3FFFFFFFu) != (DMP_FB1_BASE & 0x3FFFFFFFu)) {
+        g_swap_blend_no++;
+        return;
+    }
+
+    uint32_t fb_nc = 0x80000000u | (fb_pa & 0x3FFFFFFFu);
+    const volatile uint32_t *fbv = (const volatile uint32_t *)fb_nc;
+    void_fn vgFinish = (void_fn)FN_VG_FINISH;
+    vgFinish();
+
+    uint32_t mask = menu_frame_mask(fbv);
+    g_dbg_finish_mask = mask;
+    g_dbg_post_mask = mask;
+    g_swap_p1 = fbv[22u * DMP_FB_W + 880u];
+    g_swap_p2 = fbv[355u * DMP_FB_W + 60u];
+    g_swap_blue = ((mask & 4u) ? 1u : 0u) + ((mask & 8u) ? 1u : 0u);
+
+    if ((mask & 0xCu) != 0xCu) {
+        /* Real official page marker but not the official main-menu chrome
+         * (e.g. 版本显示 submenu or a transition frame). */
+        g_dbg_pred_fail++;
+        g_swap_blend_no++;
+        return;
+    }
+
+    /* Both dark probe points still dark -> freshly composed page: use the
+     * configured blend mode.  Otherwise part of the buffer still holds the
+     * previous wallpaper; refill only genuine near-black pixels. */
+    uint32_t fill_only = ((mask & 3u) == 3u) ? 0u : 1u;
+    if (composite_menu_wallpaper_fb_core(fb_nc, fill_only))
+        g_swap_blend_ok++;
+    else
+        g_swap_blend_no++;
 }
 
 static int patch_thumb2_bl(const luminol_ctx_t *ctx, uint32_t site,
@@ -1119,21 +1018,15 @@ void feat_menu_bg_install_hook(const luminol_ctx_t *ctx)
 {
     if (g_hook_installed || !ctx || !ctx->patch_u16)
         return;
-    uint32_t freq;
-    __asm__ volatile ("mrc p15, 0, %0, c14, c0, 0" : "=r"(freq));
-    if (freq >= 1000000u && freq <= 200000000u)
-        g_timer_freq = freq;
 
     uint32_t target = (uint32_t)luminol_page_composite_hook;
     uint8_t n = (uint8_t)patch_thumb2_bl(ctx, SITE_PAGE_COMPOSE_0, 0xF7FFu, 0xFD6Eu, target);
     n += (uint8_t)patch_thumb2_bl(ctx, SITE_PAGE_COMPOSE_1, 0xF7FFu, 0xFD53u, target);
 
 
-    /* Keep the three eglSwapBuffers sites patched (Phase 5 canonical test
-     * asserts this) but their hook is pass-through; blending happens at the
-     * page-composite sites above. */
-    /* Highlight-only menu redraws bypass the page compositor; catch the
-     * wrapper's present call so the wallpaper survives D-pad moves. */
+    /* Keep the present and three eglSwapBuffers sites patched (Phase 5
+     * canonical test asserts 5/5), but all of them are pass-through.
+     * Blending happens only at the page-composite sites above. */
     target = (uint32_t)luminol_menu_present_thunk;
     n += (uint8_t)patch_thumb2_bl(ctx, SITE_MENU_SWAP_BL, 0xF005u, 0xFFD7u, target);
 
