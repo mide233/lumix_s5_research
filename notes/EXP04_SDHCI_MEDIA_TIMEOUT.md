@@ -2,6 +2,7 @@
 
 > 日期：2026-11-29
 > 状态：静态分析完成，动态 QEMU 模型实验未完成（原 subagent 因 API 用量限制中止）。
+> 后续：E1–E3 动态结果见 `notes/EXP04B_SDHCI_PROBE.md`（2026-11-29）。
 > 约束：只读分析；未修改 `qemu/pvc03v.c`、`official_firmware/`、`output/decrypted/`。
 
 ## 0. 结论先行

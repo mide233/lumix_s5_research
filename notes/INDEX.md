@@ -58,6 +58,9 @@
 | `notes/EXP02_PAGE_COMPOSITOR_FB.md` | **page compositor / FB 所有权实测**：`surf+0x0E` 预测目标 FB（0→A `0x0DA0A800`，1→B `0x0DD0A800`；3/3、5/5）；post-`vgFinish` blend 可见；剩余严格菜单判据/hook 生命周期（`g_swap_blend_ok=1` vs `no=6/7`） |
 | `notes/EXP03_AUDIO_POOL_MAP.md` | **8 MiB 池音频映射实测**：官方 28 个 sound-table PCM 全在程序镜像 `0x06A82500..0x06BB8500`，QEMU 不写池；`0x8F200000` SFX first-fit canary 有效；`0x8F0E0000..0x8F1F0000` 非官方音频；录像音频未知 |
 | `notes/EXP04_SDHCI_MEDIA_TIMEOUT.md` | **QEMU media timeout 静态分析**：`0x067AFE58` 等 `0x08AB0EB4` 媒体事件对象（`+0x01` pending、`+0x09` done）、`0x657A476` consumer；QEMU 无 SDHCI 模型，`0x7C30A000` 不是 SDHCI；E1–E3 待做 |
+| `notes/EXP04B_SDHCI_PROBE.md` | **EXP-04 动态续作**：E1 对 `0x08AB0EB5` 的写观察点为负（含正控制）；E2 确认 DTB 三个 `panasonic,sdhci` 节点与 RTOS SDHI 表 `0x06A17F14`；E3 私有 QEMU media-event stub 在 stock program 上消除 `0x067B0064` 假错误（对照仍弹） |
+| `notes/EXP02B_MENU_PREDICATE_HOOK.md` | **壁纸菜单判据与 hook 生命周期修复实测**（page marker + 双蓝线；`surf+0x0E` 目标 FB 单次 blend；5/5 blended、no=0；canonical 2/2 PASS） |
+| `notes/EXP_FOLLOWUPS_2026-11-29.md` | **EXP-01b/06/08/09/10/05 静态续作**（eep_act 布尔标志、`0x068324CB` 128 KiB shadow flush、RAM/flash 方向修正、postboot 28 B LOAD 头） |
 | `notes/PROGRAM_RAM_IMAGE_DELTA.md` | **`program.bin` 镜像 vs 真机 RAM 的 182 页差异实测**（5 个差异簇、官方 `0x068321B2` 装载器定位、Stub 洞真实下界 `0x06350400`、构建戳差异、待验证 D1–D6） |
 | `notes/CUSTOM_FW_AND_SD_EXPLORATION.md` | **定制固件（`Ver.2.7`→方案 B→官方菜单直刷 `Ver.2.8`）与零注入 SD 侧载完整实录**（含 QEMU 实拍、48 分区审计、真机全流程验收） |
 | `notes/SD_MODLOADER_PLAN.md` | **Luminol 常驻 SD 自定义二进制加载器（`LUMINOL.BIN` / `LMNL`）架构设计与实施计划**（Phase 0 实证地址总账、绿区挂载 Hook、VFS API、4 核清缓存与 `Q.MENU` 安全跳过键） |

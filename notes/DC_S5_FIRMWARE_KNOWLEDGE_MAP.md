@@ -349,7 +349,7 @@ RAM / 执行流
 - 内容：非零 70,372 / 196,608（35.8%），熵 3.61 bit/B；`0x06320400` 起是 0x10 B 步长记录阵列；`0x0634C000` 是 8 字段 ×0x10 B 记录；**不含** `DMC-G7`/`DC-S5`/`FZ(<K_FZ2`/ZIP 头，**不是 eep 分区**。  
 - 装载者：`0x068321B2` 的 `tbb [pc,r0]` 8 路分发器；`0x068321F4` 路显式 `dst=0x06320400`、`src=ap 0x40E60000`、`len=0x30000`，精确落到 `0x06320400..0x06350400`。  
 - 语义：对象表/描述符阵列（推测），消费者未知。  
-- 证据：`PROGRAM_RAM_IMAGE_DELTA §3.1-3.3`【已实测边界 + 代码推导装载】；`0x06809784` 是带边界检查的 flash 窗口读，合法源窗 `[0x40000000,0x46AC0000)`。
+- 证据：`PROGRAM_RAM_IMAGE_DELTA §3.1-3.3`【已实测边界 + 代码推导装载】；`0x06809784` 是带边界检查的 flash 窗口写（RAM→flash），合法源窗 `[0x40000000,0x46AC0000)`。
 
 **4.3.2 `0x06360000..0x063B0000`：官方清零/装入区**
 
@@ -1086,7 +1086,7 @@ RAM / 执行流
 | `0x0680972E` | `0x8680972E` | 官方 program 写 | 【代码推导】 |
 | `0x06809758` | `0x86809758` | 官方扇区写 | 【代码推导】 |
 | `0x06860A52` | `0x86860A52` | 官方 loader 块写 | 【代码推导】 |
-| `0x06809784` | `0x86809784` | 带边界 flash 窗口读 | 【代码推导】 |
+| `0x06809784` | `0x86809784` | 带边界 flash 窗口写（RAM→flash） | 【代码推导】 |
 | `0x068321B2` | `0x868321B2` | 8 路装载分发器 | 【代码推导】 |
 | `0x06F53722` | `0x86F53722` | ECDSA 公钥 1 | 【已实测】 |
 | `0x06F537C0` | `0x86F537C0` | ECDSA 公钥 2 | 【已实测】 |
@@ -1396,6 +1396,38 @@ sha256sum official_firmware/S5___V29.bin \
 
 ---
 
+## 15. EXP-02B / EXP-04B / 静态后续（2026-11-29）
+
+### 15.1 EXP-02B 壁纸判据与 hook 生命周期
+
+- `is_official_main_menu_frame()` 只要求 page marker + 两条 LUMIX 蓝线；深色探针只用于选择 full blend 或 fill-only，不再作为门禁。
+- 在 `orig()` 前捕获 `surf+0x0E` 与对应 FB，`orig()` 后 `vgFinish()` 再只 blend 该 FB 一次，避免写未来的 back buffer 或双重 tint。
+- `0x0728A3B8` present hook 与三个 eglSwap 站点均为 pass-through；settle/skip 机制移除。
+- 实测：wallpaper-focused 5/5 blended、`g_swap_blend_no=0`；canonical Phase 5 2/2 PASS（p5_8d 61.68/64.53，p5_9 可见，Live View clean）；Phase 6 PASS。
+- 剩余：真机 D-cache/DMP coherency、`fill_only` 阈值、V2.90 蓝线坐标、`0x0728962E` 未覆盖。
+
+### 15.2 EXP-04B media timeout
+
+- E1：`0x08AB0EB5` 无 CPU 写者；错误路径上 16 B 事件对象全零；正控 `+0x2C` 在 `0x0657A7B0` 命中。
+- E2：DTB 三个 `panasonic,sdhci` 节点 `0x7C300000/0x7C302000/0x7C304000`，仅 `0x7C304000` okay；RTOS 表 `0x06A17F14` 用 `{0x7C300000,0x7C302000}`；非标准 SDHCI。
+- E3：私有 `/tmp/exp04_qemu` 的 `PVC03V_MEDIA_EVT_STUB=1` 可在 stock program 上消除对话框；`=0` 仍 2:38 报错。纯 SDHI status stub 未证明有效。
+- 结论：保留 `0x067B0064` guard 作为 fallback；移除 guard 需建模 media event 生产者。
+
+### 15.3 静态后续
+
+- `eep_act +0x00/+0x02` 是 `u16` 布尔 slot 标志；A/B 选择看 `+0x1FC/+0x1FE` vs `+0x3FC/+0x3FE`。
+- `0x068324CB` 是 128 KiB eep_ow shadow 批量 flush（含 198 个 page-tail word 与 `0x06F0D9D8` 表、page 208 哨兵 `0xDF19`），不是 64 B LMCF 写入。
+- `0x06809784` = RAM→flash 写；`0x068099B6` = flash→RAM 读。EXP-01 原方向描述已修正。
+- postboot LOAD = 28 B 头：`f3` load base、`f1=f4=f3+size`、`f2` BSS end、`f5/f6` 同尺寸源范围、payload `+0x1C` 普通 Thumb。
+- 余留：A/B shadow 镜像、`0x06380000` 清零来源、image3↔loader3 交接、`f2/f5/f6`、CDU `+0x44/+0x4C`。
+
+### 15.4 下一轮
+
+wallpaper hook restore → eep_ow 真机 A/B → 块级虚拟 SD → media event producer。
+
+
+---
+
 ## 14. EXP-01..04 实验结果（2026-11-29）
 
 四条 P0 实验的详细报告分别在 [`EXP01_06320000_CONSUMERS.md`](EXP01_06320000_CONSUMERS.md)、[`EXP02_PAGE_COMPOSITOR_FB.md`](EXP02_PAGE_COMPOSITOR_FB.md)、[`EXP03_AUDIO_POOL_MAP.md`](EXP03_AUDIO_POOL_MAP.md)、[`EXP04_SDHCI_MEDIA_TIMEOUT.md`](EXP04_SDHCI_MEDIA_TIMEOUT.md)。本节只汇总对二次开发最直接的结论。
@@ -1405,7 +1437,7 @@ sha256sum official_firmware/S5___V29.bin \
 | 区间 | 实际用途 | 关键证据 | 二次开发含义 |
 |---|---|---|---|
 | `0x06320000..0x06320400`（1 KiB） | **`eep_act` A/B 运行期影子** | 稳定 CPU readers：`0x066B941E` 读 `+0x02`、`0x066BAF22` 读 `+0x00`、postboot1 `0x0B26229E` 读 `+0x02`；updater `0x06832138` 读 `+0x1FC/+0x1FE/+0x3FC/+0x3FE` | 禁止当 scratch；写入会影响 A/B 选择/更新逻辑 |
-| `0x06320400..0x06350400`（192 KiB） | **`history` 分区 DMA staging** | `0x068321F4` 从 `ap=0x40E60000` 搬 `0x30000` B 到 `dst=0x06320400`，经 `0x06809784`；只被 updater flash-write `0x06832340 → 0x068099B6` 复用 | 只在官方更新流程中安全，平时不能当通用 scratch |
+| `0x06320400..0x06350400`（192 KiB） | **`history` 分区 DMA staging** | `0x068321F4` 经 `0x06809784` 把 `0x06320400` 的 `0x30000` B 写回 flash；`0x06832340` 经 `0x068099B6` 从 flash 读回 RAM；boot 填充路径待确认 | 只在官方更新流程中安全，平时不能当通用 scratch |
 
 补充：QEMU 在 reset → UI → menu → playback 期间对 `0x06320400/0x06321000/0x06330000/0x06340000/0x0634C000/0x06350000` 的 CPU 读命中为 0；`0x06320400` 的写命中为 0，但数据出现，说明由 DMA 填充。`0x0634C000` 静态引用 0 次。`0x06380000` 红线不变。
 
