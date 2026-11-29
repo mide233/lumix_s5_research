@@ -92,7 +92,7 @@ static void cfg_set_defaults(luminol_cfg_t *c)
     c->focus_beep_mute    = 0u;
     c->menu_theme         = 0u;
     c->boot_diag_badge    = 1u;
-    c->persist_mode       = 0u;
+    c->persist_mode       = 1u; /* safe default: RAM ONLY, no NAND commit */
     c->demo_flag          = 0u;
     c->menu_bg_enable     = 0u;
     c->menu_bg_opacity    = 0u; /* 25% */
@@ -356,20 +356,25 @@ static void luminol_menu_enter(int sel_arg __attribute__((unused)),
                 dirty = 1;
                 apply_settings(0);
             } else if (sel == 7 && (edge & BTN_SET)) {
-                render_main_menu(sel, dirty, "Saving to official eep_ow A/B NAND...");
+                int commit_nand = (g_cfg.persist_mode == 0u);
+                render_main_menu(sel, dirty, commit_nand
+                    ? "Saving to official eep_ow A/B NAND..."
+                    : "Saving to RAM shadow (no NAND write)...");
                 int rc = cfg_save_to_eep(&g_cfg, 1);
                 dirty = 0;
                 apply_settings(0);
-                render_main_menu(sel, dirty, rc == 0 ? "Saved to eep_ow! Returning..." : "eep_ow sentinel error!");
+                render_main_menu(sel, dirty, rc != 0 ? "eep_ow sentinel error!"
+                    : (commit_nand ? "Saved to eep_ow! Returning..."
+                                   : "Saved to RAM! Returning..."));
                 ui_sleep_ticks(30u);
                 break;
             }
         } else if (edge & BTN_BACK) {
-            if (dirty) {
-                render_main_menu(sel, dirty, "Auto-saving to official eep_ow...");
-                cfg_save_to_eep(&g_cfg, 1);
-                apply_settings(0);
-            }
+            /* Never auto-commit to NAND on BACK.  A 64 B config change would
+             * otherwise trigger the official 640 KiB eep/history/lens flush.
+             * Only the explicit Save & Exit row may commit when the user has
+             * selected EEP_OW A/B mode. */
+            dirty = 0;
             break;
         }
 
