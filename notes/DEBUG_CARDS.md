@@ -1,0 +1,85 @@
+# DEBUG_CARDS — 症状 → 根因 → 动作(一卡一事)
+
+> 用法:在下表找到你的**症状**,只读那一张卡。每卡的根因都是**已经踩过**的;标签:【已实测】/【代码推导】/【待验证】。
+> 通用前置:`make doctor` 必须全 PASS;失败现场在 `/tmp/luminol_failures/<ts>_<suite>_<rc>/`(先看 `SUMMARY.md` → `key_lines.txt` → `guest/*/guest_state.json` → `images/`)。
+> 通用禁忌:**不要靠重跑掩盖偶发失败**;连续两次假设失败就停手,加 telemetry。更多工作流见 [LUMINOL_DEV_HARNESS_AND_ASSETS.md](LUMINOL_DEV_HARNESS_AND_ASSETS.md) §1、§4。
+
+| 症状 | 卡片 |
+|---|---|
+| `make doctor` 某项 FAIL | [C1](#c1-doctor-fail) |
+| `gdb_call` 超时 / PC 在 `0x17cxxxxx` 或全零内存里滑行 | [C2](#c2-gdb_call-超时或跑飞) |
+| 进不了 Luminol Hub / 停在错误的行 | [C3](#c3-进不了-hub-或导航错位) |
+| Save & Exit 后壁纸不见 / `diag.menu=2` | [C4](#c4-退出-hub-后被立即重入) |
+| `phase6 live N bright=0` 全黑 | [C5](#c5-phase6-画面全黑) |
+| 出现"请关闭相机,然后重新打开"对话框 | [C6](#c6-系统错误对话框) |
+| 设置没保存 / 哨兵坏 / 真机保存后重启 | [C7](#c7-持久化问题) |
+| SD 上建不出 `LUMINOL.CFG` / `MEM_DIAG.TXT` | [C8](#c8-sd-写文件失败) |
+| 卡在 `1024×720` / QEMU 起不来 / 端口占用 | [C9](#c9-qemu-起不来) |
+| 测试全绿但怀疑什么都没验证 | [C10](#c10-假通过) |
+| 想知道 QEMU 绿了真机是否也行 | [C11](#c11-qemu-绿--真机绿) |
+
+---
+
+## C1 doctor FAIL
+按 `[FAIL] <name>` 找:
+- `tests.no_hardcoded_bss` → 测试里写了 `0x0637xxxx`/`0x8637xxxx` 字面量;改成 `elf_symbols(MOD_ELF)` 动态解析(或 `__bss_end` 之上动态计算)。
+- `bss.margin`/`load.redline` → `__bss_end ≥ 0x06380000`;缩小模块或移出大缓冲(见 [PLAYBOOK](LUMINOL_STABILITY_PLAYBOOK.md) §2.1)。
+- `scratch.registry` → 新固定 scratch 没登记或与别的功能重叠(PLAYBOOK §2.2/§3)。
+- `persist.no_legacy_commit` → 代码里出现 `0x068324CB`;删掉,改走 SD/RAM 影子/`commit-lite`。
+- `qemu.pvc03v_sync` → `cp qemu/pvc03v.c tools_re/qemu-8.2.2/hw/arm/pvc03v.c`(或反向,以你改的那份为准),并重建 QEMU。
+- `notes.phase5_readonly` → 该文件被 `git add` 了;`git restore --staged notes/QEMU_PHASE5_READONLY.md`。
+- `docs.integrity` → 跑 `make docs-check` 看具体是断链、孤儿文档还是 START_HERE facts 过期。
+- `artifacts.*` 缺失 → `make module`(程序镜像缺失则 `make package`)。
+
+## C2 gdb_call 超时或跑飞
+【已实测】根因有三类,按概率排:
+1. **测试夹具放在了固件活跃内存里**:`0x8F000000..0x8F800000`(= VA `0x0F000000..`)是官方 8 MiB 音频/暂存池,固件会随时改写。把 mock/桩放这里会被改坏 → 表现为 `blx` 后 PC 落到 `0x17c8xxxx` 并在全零内存里滑行(`andeq r0,r0,r0`)。**修法**:夹具放在 `__bss_end` 之上、`0x06380000` 之下的 WIN0 空闲区,位置由 `elf_symbols()["__bss_end"]` 动态算(见 `luminol_commit_lite_qemu_test.py`)。
+2. **互斥锁陷阱**:`scheduler-locking on` 冻结其他核,被调函数若在等另一任务释放锁(启动期 FTL/NAND 锁)就卡死。→ 先 `wait_ui_ready()` 再调用。
+3. `gdb_call` 保存/恢复不全:现在会保存恢复 `r0..r4, r12, sp, lr, pc, cpsr` 并清 `CPSR.IT`;若你改它,**不要漏 `r12`**(被打断线程的 `ip` 会被污染)。
+
+现场取证(超时后立刻跑,换成你的 gdb 端口):
+```sh
+gdb-multiarch -q -batch -ex 'set architecture arm' -ex 'target remote 127.0.0.1:PORT' \
+  -ex 'thread 1' -ex 'info reg r0 r1 r2 r3 r4 r12 sp lr pc cpsr' -ex 'x/16wx $sp' -ex 'x/8i $pc' -ex detach
+```
+看 `lr` 指向哪个函数(`arm-none-eabi-objdump -d output/luminol/mod_luminol_menu.elf`),再 dump 被调用的函数指针/桩代码字节是否还完整。
+
+## C3 进不了 Hub 或导航错位
+- 官方菜单光标可能回绕到顶部 `卡/文件` 子页签;`QemuSession.enter_luminol_hub()` 已处理(检测 `(177,108)` 蓝图标 → 按 `up`)。自写导航时**按像素找标签,不要数 `down` 次数**。
+- 高亮 `在线使用手册` 后要等 ~0.5 s 再按 `ret`,并重试(已内置 5 次)。
+- 判断是否进入 Hub:读 `read_diag(svc)["reserved"][4] != 0`。
+- Hub 内选行用 `vm.hub_select_row(n)`(像素校验)。
+
+## C4 退出 Hub 后被立即重入
+【已实测】症状:Save & Exit 后壁纸不显示,`diag.menu=2`、`g_bg_suspended=1`。根因:官方 UI 队列里残留的 `SET` 事件在 `luminol_menu_enter()` 返回后又把 Hub 打开。**修法已入库**:`luminol_menu_enter()` 有 1 s 退出冷却(`g_last_exit_cnt`/`ui_now32()`)。若又出现,先查冷却是否被改动,再查 `ui_wait_release()` 是否仍在退出路径上。
+
+## C5 phase6 画面全黑
+【已实测】根因:用固定 `sleep` 等 UI,而此时屏幕仍是 `1024×720` 预 UI 棋盘格。**修法**:用有界轮询等 `(960, 640)` 分辨率(`wait_ui_ready()`)。测试里**禁止新增固定 `time.sleep(≥5)` 等就绪**。
+
+## C6 系统错误对话框
+截图 `mean_all ≈ 5.0`。先看出现时间:
+- **约 100 s 后** → QEMU 缺 SDHI 媒体事件(`0x067AFE58 → 0x067B0064`);仅 `drive==0xFF` 且 `QEMU` staging 时由模块绕过。**不是 Luminol bug**,真机不会有。
+- 立即出现 → `__bss_end` 越过 `0x06380000`,或未登记 scratch 写坏官方池;跑 `make doctor`,逐个关闭功能做对照。
+
+## C7 持久化问题
+先确认 `persist_mode`(`g_cfg+0x13`):`2`=SD+AUTO(默认)、`1`=RAM ONLY(重启丢失属预期,除非关机同步)、`0`=EEP LITE。
+- 想证明"没写 NAND":`make test-commit-lite`,期望 SD+AUTO/RAM ONLY **0 PROGRAM / 0 ERASE**;EEP LITE **128 PROGRAM / 2 ERASE 且 `erased_logical==[109,110]`**。
+- **为什么任何单次 512 B NAND 写都贵**:官方 FTL 每次会话关闭都会补齐整 64 页块并擦旧块([OFFICIAL_SETTINGS_PERSISTENCE.md](OFFICIAL_SETTINGS_PERSISTENCE.md) §14)。所以默认走 SD+RAM 影子,不是偷懒。
+- 哨兵:`0x062BA1FE`/`0x062DA1FE` 必须 `0xDF19`。
+- 加载优先级(`cfg_load_best`):SD 与 eep_ow 取 `save_count` 大者,同值优先 SD;CRC 坏者直接丢弃。
+
+## C8 SD 写文件失败
+官方 `0x0685C660(f, path, disp, mode)` 的第 3 参是 **`disp`**:`1=CREATE_ALWAYS`(写)、`2=OPEN_EXISTING`(读)、`3=OPEN_ALWAYS`(追加)。写文件传 `2` 会在文件不存在时失败(旧 bug,已修,见 `ui_sd_open()`)。建目录用 `ui_sd_mkdir()`(仅 `ctx->drive <= 1`)。QEMU 无 SD 硬件 → 只能用 `commit-lite` 里的 VFS mock 验证调用约定,**真实 SD 行为必须真机测**。
+
+## C9 QEMU 起不来
+- `pgrep -a qemu-system-arm` 有残留就 `pkill`;`make ports` 看端口表。
+- 卡 `1024×720` → 多半在 `PVC03V_FLASH_ALLOW_WRITE=1`/`NAND_EXTEND=1` 下;追踪 NAND 写请用 `PVC03V_NAND_TRACE=1`(只记录,不改盘)。
+- 用 `wait_ui_ready()`,别用固定 sleep。冷启动 + UI 就绪约 20–60 s。
+
+## C10 假通过
+- 测试读了旧的 `.bss` 地址 → doctor 的 `tests.no_hardcoded_bss` 会拦;一律 `elf_symbols()`。
+- 断言前必须先落盘 guest 状态(`capture_state()` 在 `finally`)。
+- 测 NAND 行为必须开 `PVC03V_NAND_TRACE=1` 并读 `PROGRAM page=`/`ERASE block` 行,而不是看 RAM。
+
+## C11 QEMU 绿 ≠ 真机绿
+QEMU 无真实 NAND 时序/ECC/掉电、无看门狗、无 SDHI、无真实 cache 脏行、显示是近似光栅器。QEMU 结论只能写"QEMU 层通过";真机项一律标【待验证】并写入 [REAL_HARDWARE_TEST_PLAN.md](REAL_HARDWARE_TEST_PLAN.md)。详表见 HARNESS §4.3。

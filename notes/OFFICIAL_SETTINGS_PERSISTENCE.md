@@ -753,7 +753,9 @@ env PVC03V_FLASH_ALLOW_WRITE=1 PVC03V_FLASH_SAVE=/tmp/eepq2/saved.bin \
 
 ---
 
-## 13. 落地实现与 QEMU 实测记录（2026-11-29）
+## 13. 落地实现与 QEMU 实测记录（2026-11-29)【历史:默认值与 BACK 行为已被 §14 取代】
+
+> ⚠️ 本节写于 `RAM ONLY` 为默认的阶段。**当前默认是 `SD + AUTO`(`persist_mode=2`),`BACK` 有改动时会自动存 SD+RAM(仍不碰 NAND)**,以 §14 为准;本节中 `EEP LITE` 的 512 B 实现与页/块实测仍然有效。
 
 ### 13.1 真机 Save & Exit 重启/死机根因摘要（整合自 `archive/REAL_HW_SAVE_EXIT_INVESTIGATION.md`）
 

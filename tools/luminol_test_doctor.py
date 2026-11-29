@@ -23,6 +23,7 @@ Checks (PASS / SKIP / FAIL):
   flash       every explicit PVC03V_FLASH override in test scripts is /tmp
   assets      required fixtures exist, with SHA-256 recorded
   hygiene     no tools/_p*_tmp.py, sensitive files untracked/unstaged
+  docs        active-doc links resolve, no orphan notes, START_HERE facts fresh
   env         arm-none-eabi toolchain + qemu-system-arm present
 
 Exit status is non-zero only when at least one check FAILs.  SKIP means the
@@ -934,6 +935,12 @@ def check_no_tmp_scripts():
     )
 
 
+def check_docs_integrity():
+    import check_docs  # tools/check_docs.py (same directory)
+    status, detail = check_docs.run()
+    return Result("docs.integrity", status, detail)
+
+
 def check_toolchain():
     missing = []
     for tool in ("gcc", "objcopy", "nm", "readelf", "size"):
@@ -995,6 +1002,7 @@ def main() -> int:
     results.append(check_no_tmp_scripts())
     results.append(check_untracked_note())
     results.append(check_opencode_unstaged())
+    results.append(check_docs_integrity())
     results.append(check_toolchain())
     results.append(check_qemu_binary())
     _ = check_persist_and_hooks

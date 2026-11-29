@@ -17,3 +17,4 @@ This directory preserves the original 2026-11-28/29 investigation logs, experime
 | `LUMINOL_LESSONS_LEARNED.md` | Phase 5–6 debugging lessons, timeboxes & antipattern retrospective | `notes/LUMINOL_DEV_HARNESS_AND_ASSETS.md`, `notes/LUMINOL_STABILITY_PLAYBOOK.md` |
 | `LUMINOL_PHASE6_HANDOFF.md` | Point-in-time Phase 6 `1d6a67e` handoff | `HANDOFF.md`, `notes/LUMINOL_PHASE6_LUT_PLAN.md` |
 | `HANDOFF_2026-11-29_NEXT_AGENT.md` | Point-in-time `8535772` handoff to next agent | `HANDOFF.md` |
+| `HANDOFF_FULL_2026-11-29.md` | Verbatim 32 KB `HANDOFF.md` before the 2026-11-29 slimming (QEMU/HW facts moved to `notes/QEMU_HW_MODEL_FACTS.md`) | `HANDOFF.md`, `notes/QEMU_HW_MODEL_FACTS.md` |

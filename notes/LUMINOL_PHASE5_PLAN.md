@@ -1,5 +1,7 @@
 # Luminol Phase 5 功能扩展实施计划与进度记录
 
+> **文档状态:历史**。Phase 5 的计划与进度记录,**已完成**。壁纸 hook 方案已被 Phase 6 的 page-compositor + `vgFinish()` 后混合取代;数字以 [`HANDOFF.md`](../HANDOFF.md) 为准,内存规则以 [`LUMINOL_STABILITY_PLAYBOOK.md`](LUMINOL_STABILITY_PLAYBOOK.md) 为准。
+
 > **创建日期**：2026-11-28  
 > **适用基线**：`main @ 1eba971`（Luminol `Ver.2.0` 1,382 B 常驻 Stub + 原厂 FDL 矢量字体 Control Center + 官方 `eep_ow` A/B 持久化）  
 > **交付方式**：纯 SD 卡热加载 `LUMINOL.BIN`（**零 NAND 重刷、零改官方固件、零改 `qemu/pvc03v.c`**；仍完全保留 `Q.MENU` 安全跳过与拔卡秒回原厂）  

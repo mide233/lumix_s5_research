@@ -1,5 +1,7 @@
 # S5 固件解密研究工作记录
 
+> **文档状态:历史**。固件解密(UPD 容器/5 轮 AES-CBC/ECDSA)的过程记录,**已收官**;仅在需要重现密钥推导时阅读。
+
 > 本文是**子文档**：记录固件解密/更新器/AES/ECDSA 的技术细节与实验。
 >
 > 项目总目标与 Luminol SD 热加载架构见 **`notes/SD_MODLOADER_PLAN.md`**；文档索引见 **`notes/INDEX.md`**。

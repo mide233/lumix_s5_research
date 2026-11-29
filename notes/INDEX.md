@@ -1,72 +1,58 @@
 # S5 项目文档索引
 
-> 最后更新：2026-11-29
-> 仓库总入口：`README.md` ｜ 当前交接总览：`HANDOFF.md` ｜ 容器与工具重建：`.devcontainer/README.md`
+> 最后更新:2026-11-29 ｜ **总入口 [`START_HERE.md`](../START_HERE.md)**(5 分钟上手卡 + 任务路由) ｜ 排错 [`DEBUG_CARDS.md`](DEBUG_CARDS.md) ｜ 当前交接 [`HANDOFF.md`](../HANDOFF.md)
+> 校验:`make docs-check`(断链 / 孤儿文档 / START_HERE facts)已并入 `make doctor`。**新增 `notes/*.md` 必须在本文登记,否则 doctor FAIL。**
 
----
+## 1. 怎么读(小上下文模型必看)
 
-## 1. 推荐阅读顺序
+- **不要通读 `notes/`(~740 KB)**。先读 `START_HERE.md`,再按其 §5 路由表只读目标文档的**指定章节**。
+- 状态列含义:**活** = 持续维护且反映当前仓库 HEAD;**参考** = 稳定的大型参考,只查不读全文;**历史** = 阶段计划/过程记录,已落地,**数字以活文档为准**;**归档** = `notes/archive/`。
+- 两文档冲突时:`VERIFIED_FACTS.md`(真机实证)> 活文档 > 参考 > 历史。
 
-1. **[`HANDOFF.md`](../HANDOFF.md)** — 当前状态、关键硬件地址、构建/测试命令与约束（新会话/交接首选）。
-2. **[`notes/RECOVERY_AND_SAFETY.md`](RECOVERY_AND_SAFETY.md)** — **自定义固件防砖铁律、四级故障边界与四条恢复/回滚通道**（刷机/改固件前必读）。
-3. **[`notes/LUMINOL_STABILITY_PLAYBOOK.md`](LUMINOL_STABILITY_PLAYBOOK.md)** — **Luminol 稳定性工程手册**：权威内存地图、四道门禁、Scratch 预留、Save & Exit、陷阱清单（动内存前必读）。
-4. **[`notes/LUMINOL_DEV_HARNESS_AND_ASSETS.md`](LUMINOL_DEV_HARNESS_AND_ASSETS.md)** — **开发/测试基础设施**：SVC/GDB 协议、`read_diag()`、`PVC03V_*` 开关、产物清单（写新测试前必读）。
-5. **[`notes/QEMU.md`](QEMU.md)** — QEMU `pvc03v` 机器模型、DMP SMAPH-H GPU、硬件 ADC/GPIO 按键与回归套件技术参考。
-6. **[`notes/VERIFIED_FACTS.md`](VERIFIED_FACTS.md)** — 真机实证事实总账（MMU/地址镜像/NAND/SD ABI/密钥/方案 B 实证；文档冲突时以此为准）。
-7. **[`notes/PROGRAM_RAM_IMAGE_DELTA.md`](PROGRAM_RAM_IMAGE_DELTA.md)** — `program.bin` 与真机 RAM 的 182 页差异、Stub 洞真实边界。
-8. **[`src/README.md`](../src/README.md)** — 14 模块固件重建源码树导航。
-9. **[`tools/README.md`](../tools/README.md)** — 工具目录与风险分级清单。
+## 2. 活文档(当前、先读)
 
----
+| 文件 | 大小 | 状态 | 何时读 / 关键章节 |
+|---|---:|---|---|
+| [`../START_HERE.md`](../START_HERE.md) | 6 KB | 活 | 任何任务的第一站;铁律、命令、路由、仓库地图 |
+| [`../HANDOFF.md`](../HANDOFF.md) | — | 活 | 当前状态/未决项/下一步(精简版;旧全文在 `archive/`) |
+| [`DEBUG_CARDS.md`](DEBUG_CARDS.md) | — | 活 | 任何失败/异常:按症状查卡片 |
+| [`LUMINOL_DEV_HARNESS_AND_ASSETS.md`](LUMINOL_DEV_HARNESS_AND_ASSETS.md) | — | 活 | 写/跑测试:§1 分层工作流与时间盒、§2 基础设施、§3 SVC/GDB 协议、§5 产物与 `PVC03V_*` 开关 |
+| [`LUMINOL_STABILITY_PLAYBOOK.md`](LUMINOL_STABILITY_PLAYBOOK.md) | — | 活(部分小节标【历史】) | 动内存前:§0.3 六铁律、§1 权威内存图、§2 门禁、§3 scratch、§8 陷阱、§9 提交清单、§12 速查 |
+| [`OFFICIAL_SETTINGS_PERSISTENCE.md`](OFFICIAL_SETTINGS_PERSISTENCE.md) | — | 活 | 改保存逻辑:§0 结论、§2 官方 NAND/FTL、§14 SD+AUTO(**最新**);§7/§13 为早期方案记录 |
+| [`REAL_HARDWARE_TEST_PLAN.md`](REAL_HARDWARE_TEST_PLAN.md) | — | 活 | 真机验证批次、停止条件、记录模板 |
+| [`RECOVERY_AND_SAFETY.md`](RECOVERY_AND_SAFETY.md) | — | 活 | 刷机/改固件前**必读**:四级故障边界、四条救砖通道、防砖铁律 |
+| [`VERIFIED_FACTS.md`](VERIFIED_FACTS.md) | — | 活 | 真机实证事实总账(冲突时以此为准) |
+| [`../luminol/README.md`](../luminol/README.md) | 9 KB | 活 | 模块 SDK/ABI/构建 |
+| [`../tools/README.md`](../tools/README.md) | 8 KB | 活 | 工具目录与风险分级 |
+| [`../qemu/README.md`](../qemu/README.md) | — | 活 | QEMU 构建/运行/开关 |
 
-## 2. 当前状态（一句话）
+## 3. 参考手册(大,只查章节)
 
-- **🎉 Luminol 常驻 SD 加载器（`Ver.2.0`）+ Phase 6+ 控制中心（真机当前安装 Phase 4 3,640 B @ `104d994`；仓库 HEAD 已到 34,348 B / `CRC32=0xbcb63544`，含 512 B `commit-lite` 与壁纸 6/6 hook 恢复）**：真实 LUMIX DC-S5 已运行 `output/luminol/S5___V20_luminol.bin`（1,382 B 绿区常驻核，`once_flag` 位于随 NAND 同步复位的 `0x06351FF0`，`CRC32=0x3d402b2f`）；仓库 HEAD 提供 5 个功能页（壁纸按需挂钩与 6/6 原半字恢复、28 槽自定义 WAV SFX、6K/5.9K/不限时规格解锁、机内实时 3D LUT 直出、8 MiB 内存诊断），默认 `RAM ONLY` 且 `BACK` 不自动保存，显式 `EEP LITE` 仅写 A/B 页 208（128 PROGRAM / 2 ERASE，零触碰 `history`/`lens_hist`），全套 QEMU 规范回归通过。详见 [`HANDOFF.md`](../HANDOFF.md) 与 [`luminol/README.md`](../luminol/README.md)。
-- **分支决策（2026-11-27）**：官方风格原生菜单实验 `feat/native-menu-tab` 已放弃；仅保留 QEMU 离屏纹理 V-flip（`fa9b5a9`）与主基线文档修正（`82635f7`）。实验 PoC、计划与 `mod_luminol_native_menu.c` 已移出主线，当前主线为 `main` 的自定义控制中心。
-- **🎉 真机官方菜单自刷 + 四通道防砖救砖全闭环（2026-11-27）**：已在真实 LUMIX DC-S5 上完成 4 字节方案 B 验签补丁（`program.bin @ 0x6470A4` / `VA 0x068C70A4`）实装，并**零 USB 经原厂菜单（`版本显示 → 固件更新`）成功刷入自打包 `output/custom_v28/S5___V28.bin`（`Ver.2.8` + `原神启动`）**；同时在 QEMU 变砖场景与真实 S5 上双双实测跑通**通道 4 早启动应急 SD 盲刷救砖**（左肩「自拍计时」+ `AF-ON + PLAY` + SD `MC801.upd`，黑屏蓝灯慢闪约 30 秒自动重启，`min_ver=0` 无视版本号），并破案了左肩「连拍 II」对应的 **L 卡口镜头强制救砖模式**（`0x08AA96F4=1`）。完整防砖与救砖手册见 [`notes/RECOVERY_AND_SAFETY.md`](RECOVERY_AND_SAFETY.md)。
-- **QEMU `pvc03v` 全链交互达标（2026-11-27）**：官方 `loader1 → loader2 → image3 → program` 与 567 个真实资源块零异常运行；DMP SMAPH-H OpenVG GPU（含 `0x31` 三次贝塞尔、硬件裁剪/混合、`irq surf` 清屏）+ 主电池 ADC ch 11 (`0x380`) + 完整硬件按键矩阵全部打通，并已用于定制固件开机 UI 与密码学三用例刷前离线验收。
-- **QEMU 外设保真度提升（2026-11-27）**：与 `playground/s5-emulator` 全量比对后，修复 Bank 1 低地址别名、以真实 PL022 + SSP3 RTC peer 替换简化 `fwuart`、增加 5 路 I2C generic-controller-error 模型，并为 26 路 SP804 启用 one-shot LOAD 重装；正常 UI、工厂 OSD 与 Luminol 回归全部通过。详见 [`notes/QEMU_COMPARISON.md`](QEMU_COMPARISON.md)。
-- **Luminol 菜单 UI / 原厂固件字体（2026-11-27）**：Phase 1（移除自定义颜色，固定 Cyan，`MENU_ITEM_COUNT` 7→6，保留 `menu_theme` v1 兼容占位）与 Phase 2（方案 A：运行时调用原厂全局 FDL 矢量字体 `0x0B14BF4C` / `0x072A09B7` / `0x072A09F1` + OpenVG/DMP，`LUMINOL.BIN` 缩减至 3,072 B，天然支持抗锯齿 ASCII/UTF-8 中文）均已完成并在 QEMU 全量回归通过。详见 [`notes/LUMINOL_UI_FONT.md`](LUMINOL_UI_FONT.md)。
-- **固件解密与逆向主干收官**：V2.90 5 轮 AES-128-CBC 密钥已恢复（槽 `0x88AB4E88`），全 48 分区明文已落地 `output/decrypted/`（47/47 SHA 复验），14 模块重建源码树已入库 `src/`；同时证实原厂 V2.90 无零改机原生 SD 二进制加载器，后续自定义功能开发可直接基于**方案 B 最小安全 UPD + QEMU 离线验收**闭环推进。
+| 文件 | 大小 | 状态 | 查什么 → 章节 |
+|---|---:|---|---|
+| [`DC_S5_FIRMWARE_KNOWLEDGE_MAP.md`](DC_S5_FIRMWARE_KNOWLEDGE_MAP.md) | 112 KB | 参考 | §0 10 分钟排障、§4 内存所有权、§5 危险/安全区、§7 常见误判、§8 地址索引;§14/§15 为 EXP 实验结果 |
+| [`NAND_CONTROLLER_AND_LAYOUT.md`](NAND_CONTROLLER_AND_LAYOUT.md) | 54 KB | 参考 | §0 摘要、§2 寄存器、§5 存储布局、§6 `lens_hist` 簇、§7 读写擦路径 |
+| [`PROGRAM_RAM_IMAGE_DELTA.md`](PROGRAM_RAM_IMAGE_DELTA.md) | 18 KB | 参考 | `program.bin` vs 真机 RAM 的 182 页差异、Stub 洞真实边界 |
+| [`QEMU.md`](QEMU.md) | 19 KB | 参考 | `pvc03v` 机器模型/GPU/ADC/按键/回归 |
+| [`QEMU_HW_MODEL_FACTS.md`](QEMU_HW_MODEL_FACTS.md) | 12 KB | 参考 | `pvc03v` 内存图/GPU 寄存器与 opcode/ADC·GPIO 按键流水线的逐项已验证事实(自旧 HANDOFF 拆出) |
+| [`QEMU_COMPARISON.md`](QEMU_COMPARISON.md) | 8 KB | 参考 | 与 `playground/s5-emulator` 的取舍记录 |
+| [`LUMINOL_UI_FONT.md`](LUMINOL_UI_FONT.md) | 16 KB | 参考 | 官方 FDL 矢量字体链路与地址 |
+| [`CUSTOM_FW_AND_SD_EXPLORATION.md`](CUSTOM_FW_AND_SD_EXPLORATION.md) | 28 KB | 参考 | 方案 B 验签补丁、官方菜单直刷全过程 |
+| [`DEV_ASSIST_FINDINGS.md`](DEV_ASSIST_FINDINGS.md) | 18 KB | 参考 | DTB 硬件地址、按键/音效/路径、kallsyms |
+| [`DECRYPTED_PRODUCTS_ANALYSIS.md`](DECRYPTED_PRODUCTS_ANALYSIS.md) | 18 KB | 参考 | 47 个解密产物逐项分析 |
+| [`RE_BOOTCHAIN.md`](RE_BOOTCHAIN.md) / [`RE_PROGRAM.md`](RE_PROGRAM.md) / [`RE_PSM_CGI.md`](RE_PSM_CGI.md) / [`RE_VMLINUX.md`](RE_VMLINUX.md) / [`RE_EXFAT.md`](RE_EXFAT.md) | 4–16 KB | 参考 | boot 链 / 主固件(验签开关、音效链) / psm 协议 / Linux 内核 / exFAT 驱动 逆向 |
 
----
+## 4. 历史与已落地的计划(数字以活文档为准)
 
-## 3. 文档总表
+| 文件 | 状态 | 说明 |
+|---|---|---|
+| [`SD_MODLOADER_PLAN.md`](SD_MODLOADER_PLAN.md) | 历史(设计依据) | 常驻加载器架构与 Phase 0 地址总账;已实现 |
+| [`LUMINOL_PHASE5_PLAN.md`](LUMINOL_PHASE5_PLAN.md) | 历史 | Phase 5 四功能计划;壁纸 hook 方案已被 Phase 6 的 page-compositor 方案取代 |
+| [`LUMINOL_PHASE6_LUT_PLAN.md`](LUMINOL_PHASE6_LUT_PLAN.md) | 历史(含最终验收) | 3D LUT Direct 设计与验收;LUT 原理仍有效 |
+| [`DECRYPTION_WORKLOG.md`](DECRYPTION_WORKLOG.md) | 历史 | UPD 容器、5 轮 AES-CBC、ECDSA 破案记录 |
+| [`archive/README.md`](archive/README.md) | 归档 | 13 篇实验日志/审计/旧交接(`EXP01..04B`、`LUMINOL_LESSONS_LEARNED`、`HANDOFF_2026-11-29_NEXT_AGENT`、`HANDOFF_FULL_2026-11-29` 等,后者为精简前的 32 KB 完整交接) |
 
-| 文件 | 角色与核心内容 |
-|---|---|
-| `README.md` | 仓库总入口：快速上手、目录地图、硬约束 |
-| `HANDOFF.md` | 当前交接总览：状态、关键地址、构建与验收命令 |
-| `.devcontainer/README.md` | 开发容器、USB 2.0 透传与重型逆向工具（Ghidra 12.2 / QEMU 8.2.2）一键恢复指南 |
-| `qemu/README.md` | QEMU `pvc03v` 构建、运行、显示/按键与开关速查 |
-| `tools/README.md` | `tools/` 脚本用途与风险分级（QEMU / 离线 / 只读 USB / 易失 RAM） |
-| `src/README.md` | 14 模块固件重建源码树导航（`boot`/`updater`/`sound`/`storage`/`koutei`/`input`/`psm`/`upnp`/`transfer`/`sysutil`/`platform`/`coproc`/`system`/`map`） |
-| `luminol/README.md` | **Luminol 常驻 SD 自定义二进制加载器与 SDK**（1,382 B 绿区 Stub、Phase 5/6 控制中心与 QEMU 门禁指南） |
-| `notes/QEMU.md` | QEMU `pvc03v` 完整技术参考（2 GiB 内存图、26 SP804、PL022/SSP3 RTC、I2C、VD IRQ、DMP GPU、按键矩阵、回归与调试） |
-| `notes/QEMU_COMPARISON.md` | **`playground/s5-emulator` 全量对比与取舍记录**（问题清单、已采纳修复、明确拒绝的 HLE/Linux 路径、剩余差距与回归结果） |
-| `notes/LUMINOL_UI_FONT.md` | **Luminol 菜单 UI 优化与固件字体调研**（移除颜色方案、FDL 矢量字体 → OpenVG/DMP 链路地址、文本对象实测与方案 A 落地记录） |
-| `notes/LUMINOL_PHASE5_PLAN.md` | **Luminol Phase 5 功能扩展实施计划与进度记录**（官方菜单半透壁纸、28 项自定义 WAV 提示音、6K/5.9K 片门全开与不限时录制解锁、8 MiB 内存可视化诊断，已完成并回归通过） |
-| `notes/LUMINOL_PHASE6_LUT_PLAN.md` | **Luminol Phase 6：机内实时 3D LUT 直出（LUT Direct）实施计划与最终验收**（`0x068243C0` CDU Hook、Fast/Lossless/黑白三通道、回放防二次叠加 `0x066AE770`、板载 `.CUBE`/`.VLT` 解析与内置预设） |
-| `notes/LUMINOL_STABILITY_PLAYBOOK.md` | **Luminol 稳定性工程手册**（权威内存地图、四道门禁、Scratch 预留 API、Save & Exit 状态机、Wallpaper 管线、测试框架规范、回归矩阵、20+ 陷阱、Q1–Q35 逐条索引）——**新功能动内存之前必读** |
-| `notes/LUMINOL_DEV_HARNESS_AND_ASSETS.md` | **开发/测试基础设施、分层工作流与构建产物手册**（`make doctor`/`repro`/`test-qemu` 分层门禁与时间盒、failure bundle、QEMU≠真机边界、SVC/GDB 协议、`read_diag()`、58 个 `PVC03V_*` 开关、产物与端口清单）——**写新测试前必读** |
-| `notes/DC_S5_FIRMWARE_KNOWLEDGE_MAP.md` | **DC-S5 固件/RAM 知识地图**：启动链、内存所有权、11 个子系统、24 条常见误判、15 条可验证假设 —— 逆向与衍生项目共用 |
-| `notes/NAND_CONTROLLER_AND_LAYOUT.md` | **raw parallel NAND 控制器与完整布局**（`0x70021000`、2048+64 OOB、64 page/128 KiB erase block、128 MiB、FTL log-structured+COW、48 分区/aperture 表、`lens_hist`） |
-| `notes/OFFICIAL_SETTINGS_PERSISTENCE.md` | **官方设置持久化、`0x068324CB` 深挖与 512 B `commit-lite` 落地验证**（640 KiB `lens_hist` 污染与真机重启根因、512 B `commit-lite` 实现与 QEMU `L=109/110` 实测） |
-| `notes/REAL_HARDWARE_TEST_PLAN.md` | **DC-S5 真机测试清单**（Batch 1 启动/8 行 Hub/`RAM ONLY`→`EEP LITE` 512 B、Batch 2 壁纸/SFX/Spec/MemDiag、Batch 3 LUT、Batch 4 压力/回滚，停止条件与记录模板） |
-| `notes/PROGRAM_RAM_IMAGE_DELTA.md` | **`program.bin` 镜像 vs 真机 RAM 的 182 页差异实测**（5 个差异簇、官方 `0x068321B2` 装载器定位、Stub 洞真实下界 `0x06350400`、构建戳差异、待验证 D1–D6） |
-| `notes/archive/README.md` | **历史实验日志、关闭审计与阶段交接归档索引**（`EXP01..04B`、`EXP_FOLLOWUPS`、`REAL_HW_SAVE_EXIT_INVESTIGATION`、`LUMINOL_DOCS_AUDIT`、`LUMINOL_DEV_INFRA_AUDIT`、`LUMINOL_LESSONS_LEARNED`、`LUMINOL_PHASE6_HANDOFF`、`HANDOFF_2026-11-29_NEXT_AGENT` 等 13 篇原始材料） |
-| `notes/CUSTOM_FW_AND_SD_EXPLORATION.md` | **定制固件（`Ver.2.7`→方案 B→官方菜单直刷 `Ver.2.8`）与零注入 SD 侧载完整实录**（含 QEMU 实拍、48 分区审计、真机全流程验收） |
-| `notes/SD_MODLOADER_PLAN.md` | **Luminol 常驻 SD 自定义二进制加载器（`LUMINOL.BIN` / `LMNL`）架构设计与实施计划**（Phase 0 实证地址总账、绿区挂载 Hook、VFS API、4 核清缓存与 `Q.MENU` 安全跳过键） |
-| `notes/RECOVERY_AND_SAFETY.md` | **刷机失败/坏固件回滚与防砖安全手册**（boot 链零恢复实证、四级故障边界、四条恢复通道、五条防砖铁律） |
-| `notes/VERIFIED_FACTS.md` | **真机已验证事实总账**（冲突时以此为准） |
-| `notes/DECRYPTION_WORKLOG.md` | UPD 容器、48 分区、5 轮 AES-CBC、ECDSA 与密钥破案记录 |
-| `notes/DECRYPTED_PRODUCTS_ANALYSIS.md` | 47 项解密产物逐项分析（类型、program diff、CDNN、rootfs、vmlinux、28 音效） |
-| `notes/DEV_ASSIST_FINDINGS.md` | 开发辅助资源地图（DTB 硬件地址、RTOS 按键/音效/路径、Linux psm、kallsyms） |
-| `notes/RE_BOOTCHAIN.md` | boot 链逆向（loader1/2/3 多核 bring-up、NAND 原语、zboot） |
-| `notes/RE_PROGRAM.md` | 主固件 `program.bin` 逆向（更新器四阶段、验签开关 `0x0631801A`、音效链、koutei、按键表） |
-| `notes/RE_PSM_CGI.md` | `psm` / `cam.fcgi` 协议全链审计与 238 类型遥控 API 重定性 |
-| `notes/RE_VMLINUX.md` | Linux 3.18.18 内核与 `pvc` 板级 SMP bring-up 逆向 |
-| `notes/RE_EXFAT.md` | 固件原生 exFAT 驱动逆向与 `exfat_load` 侧载方案 |
+> 未入库的本地笔记 `QEMU_PHASE5_READONLY.md` 保持**未追踪**(doctor 检查),不要提交。
 
 > **外部参考仓库（未入库，按需单独克隆）**：
 > `Lumix_Tool`（`https://github.com/USER-HFC/Lumix_Tool`，服务 USB / `exfat_load.c` 源码归宿）、
@@ -75,7 +61,7 @@
 
 ---
 
-## 4. 关键本地数据（`output/` 与 `official_firmware/`，已 gitignore）
+## 5. 关键本地数据（`output/` 与 `official_firmware/`，已 gitignore）
 
 | 路径 | 大小 / 地址 | 说明 |
 |---|---|---|
@@ -89,14 +75,14 @@
 | `output/s5_*_ram.bin` / `output/s5_flash_*.bin` | 相机只读转储 | 真机安装版 RAM 与 NAND boot/flash 转储（唯一数据，保留） |
 | `output/mmu_l1_table.bin` / `output/s5_aes_key_region.bin` | 16 KiB / 256 B | 真机 L1 页表与密钥槽区取证 |
 | `output/exfat_load.bin` / `output/exfat_load_sfx.bin` / `output/LUMIX*.BIN` | 侧载产物 | exFAT SD 侧载加载器与 demo/自定义音效二进制 |
-| `output/luminol/` | Luminol 产物 | `luminol_stub.bin` (1,382 B)、`LUMINOL.BIN` (`mod_luminol_menu`, 34,348 B = 64 B 头 + 34,284 B payload；BSS 7,307 B，`__bss_end=0x0637E277`，`CRC32=0xbcb63544`)、`mod_hello.bin` (100 B)、`program_v20_luminol.bin` (16,674,816 B，**所有 Luminol 测试加载这个，不是 `decrypted/program.bin`**)、`S5___V20_luminol.bin`（真机已验收 `Ver.2.0`, `CRC32=0x3d402b2f`） |
+| `output/luminol/` | Luminol 产物 | `luminol_stub.bin` (1,382 B)、`LUMINOL.BIN` (`mod_luminol_menu`, 35,136 B = 64 B 头 + 35,072 B payload；BSS 7,315 B，`__bss_end=0x0637E593`，`CRC32=0xa59c4734`)、`mod_hello.bin` (100 B)、`program_v20_luminol.bin` (16,674,816 B，**所有 Luminol 测试加载这个，不是 `decrypted/program.bin`**)、`S5___V20_luminol.bin`（真机已验收 `Ver.2.0`, `CRC32=0x3d402b2f`） |
 | `output/custom_v27/` / `custom_v28/` | 历史定制产物 | 早期 `Ver.2.7` / `Ver.2.8` 验证包与 QEMU 截图（留档对照） |
 
 > 可按需重建的中间展开目录（迁移时未保留）：`output/decrypted_extracted/`（解包 rootfs/vmlinux/音频）、`output/decompiled/`（Ghidra 导出 `.c`）、`output/rea/`（符号化 `vmlinux`）。
 
 ---
 
-## 5. 关键地址速查
+## 6. 关键地址速查
 
 ```
 program 虚拟基址        0x06280000    (物理 0x86280000；硬件忽略 bit31)
@@ -123,7 +109,7 @@ ECDSA wrapper / SHA     0x068C08C6 / 0x068C32FA
 
 ---
 
-## 6. 后续扩展方向（Phase 7+）
+## 7. 后续扩展方向（Phase 7+）
 
 1. **Luminol 实用功能模块（纯 SD 卡 `LUMINOL.BIN` 热迭代，零刷机）**：基于 [`luminol/include/luminol_api.h`](../luminol/include/luminol_api.h) 开发配置驱动的运行时热补丁框架、自定义 OSD 叠层与快捷工具菜单、自定义快门/对焦音效、录像/按键功能增强等。
 2. **QEMU 外设深化**：松下专有 SDHI 控制器（`0x7C300000`）真机级建模、Core-3 Linux 启动与 IPC、传感器图像帧注入。

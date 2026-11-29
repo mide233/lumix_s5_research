@@ -1,7 +1,7 @@
 # Luminol 开发、排错、诊断与测试权威手册
 
 > 更新日期：2026-11-29 ｜ 适用对象：Luminol（Phase 6+ / 7+）与 DC-S5 二次开发者及 agent
-> 配套：[`LUMINOL_STABILITY_PLAYBOOK.md`](LUMINOL_STABILITY_PLAYBOOK.md)（内存所有权与稳定性不变量）、[`OFFICIAL_SETTINGS_PERSISTENCE.md`](OFFICIAL_SETTINGS_PERSISTENCE.md)（512 B `commit-lite` 与 `eep_ow`）、[`REAL_HARDWARE_TEST_PLAN.md`](REAL_HARDWARE_TEST_PLAN.md)（真机验证清单）、[`PROGRAM_RAM_IMAGE_DELTA.md`](PROGRAM_RAM_IMAGE_DELTA.md)（镜像 vs 真机 RAM 差异）
+> **症状速查请先看 [`DEBUG_CARDS.md`](DEBUG_CARDS.md)**。配套：[`LUMINOL_STABILITY_PLAYBOOK.md`](LUMINOL_STABILITY_PLAYBOOK.md)（内存所有权与稳定性不变量）、[`OFFICIAL_SETTINGS_PERSISTENCE.md`](OFFICIAL_SETTINGS_PERSISTENCE.md)（512 B `commit-lite` 与 `eep_ow`）、[`REAL_HARDWARE_TEST_PLAN.md`](REAL_HARDWARE_TEST_PLAN.md)（真机验证清单）、[`PROGRAM_RAM_IMAGE_DELTA.md`](PROGRAM_RAM_IMAGE_DELTA.md)（镜像 vs 真机 RAM 差异）
 > 证据标签：**【已实测】**= 仓库内有可复跑命令/实测输出；**【代码推导】**= 源码/链接脚本/反汇编必然推出；**【待验证】**= 明确缺真机或附加实验。
 
 ---
@@ -13,7 +13,7 @@
 | 层 | 命令 | 验证内容 | 验收效力 | 典型耗时 |
 |---|---|---|---|---|
 | **L0 构建** | `make module` | `-Werror` 零警告重建 `LUMINOL.BIN` + `mod_hello.bin`，链接器 `ASSERT(__bss_end <= 0x06380000)` 硬门禁 | 前置构建 | <5 s |
-| **L0 静态门禁** | `make doctor`（或 `make doctor-json`） | **28 项静态预检**（产物/LMNL/BSS/链接断言/64 B `g_cfg`/scratch/禁调 `0x068324CB`/anchor/`pvc03v.c` 双份/端口唯一/`/tmp` 私有 flash/无硬编码 `.bss`/资产/卫生） | **启动 QEMU 前必过** | <2 s |
+| **L0 静态门禁** | `make doctor`（或 `make doctor-json`） | **29 项静态预检**（产物/LMNL/BSS/链接断言/64 B `g_cfg`/scratch/禁调 `0x068324CB`/anchor/`pvc03v.c` 双份/端口唯一/`/tmp` 私有 flash/无硬编码 `.bss`/资产/卫生） | **启动 QEMU 前必过** | <2 s |
 | **L1 最小复现** | `make repro` / `make repro PHASE=p5` | 单假设探针（P6 LUT hook+bake+restore；P5 Save & Exit 帧统计）；无条件 `/tmp` 私有 flash | **否（minimal only）** | 30–60 s |
 | **L2 规范回归** | `make test-commit-lite` / `test-phase2` / `test-menu` / `test-phase5` / `test-phase6` / `test-qemu` | 完整 QEMU 回归；失败即停并自动打包 `/tmp/luminol_failures/<ts>_<suite>_<rc>/` 现场包 | **仅 QEMU 层** | 25 s–数分钟 |
 | **L3 真机验收** | 见 [`REAL_HARDWARE_TEST_PLAN.md`](REAL_HARDWARE_TEST_PLAN.md) | 真实 NAND/ECC/掉电/看门狗/面板/SD 卡实测 | **最终验收** | 人工 |
@@ -23,7 +23,7 @@
 ```sh
 cd /work
 make module                 # 重建 LUMINOL.BIN + mod_hello.bin（链接器强校 BSS <= 0x06380000）
-make doctor                 # 28 项静态预检（0 FAIL 方可跑 QEMU）；make doctor-json 输出 JSON
+make doctor                 # 29 项静态预检（0 FAIL 方可跑 QEMU）；make doctor-json 输出 JSON
 make repro                  # 默认 P6 最小复现；make repro PHASE=p5 测 Save & Exit 帧
 make test-commit-lite       # 512 B commit-lite vs RAM ONLY（PVC03V_NAND_TRACE 精确页/块证明）
 make test-phase5            # Phase 5 四功能 + 6/6 壁纸按需挂钩与原半字恢复 + Live View 零渗透
@@ -58,7 +58,7 @@ make clean-runs             # 清理 /tmp/luminol_runs、/tmp/luminol_failures�
 | 模块 | 职责 | 关键接口 / 保证 |
 |---|---|---|
 | [`tools/luminol_test_support.py`](../tools/luminol_test_support.py) | 共享常量、协议、会话管理与取证库 | `QemuSession`（私有 `/tmp` flash、端口冲突检查、有界 `wait_svc_ready()` / `wait_ui_ready()`、`load_luminol()`、`enter_live_view()` / `open_official_menu()` / `enter_luminol_hub()`、退出自动回收）、`gdb_call()`、`gdb_invoke_run_mem()`、`PORT_MAP`、`PROGRAM_ANCHORS` / `POSTBOOT1_ANCHORS`、`elf_symbols()`、`decode_lmcf()`、`read_diag()`、`capture_guest_state()`、`image_stats()` |
-| [`tools/luminol_test_doctor.py`](../tools/luminol_test_doctor.py) | 28 项 L0 静态预检（`--json` / `-q`） | 校产物、LMNL CRC、`__bss_end < 0x06380000`、`luminol_mod.ld` 链接断言、64 B `g_cfg`、scratch 无重叠、源码零 `0x068324CB` 调用、stock anchor、`pvc03v.c` 双份一致、`PORT_MAP` 唯一性、`/tmp` 私有 flash、测试零硬编码 `.bss` 地址、资产存在、git/工具链卫生 |
+| [`tools/luminol_test_doctor.py`](../tools/luminol_test_doctor.py) | 29 项 L0 静态预检（`--json` / `-q`） | 校产物、LMNL CRC、`__bss_end < 0x06380000`、`luminol_mod.ld` 链接断言、64 B `g_cfg`、scratch 无重叠、源码零 `0x068324CB` 调用、stock anchor、`pvc03v.c` 双份一致、`PORT_MAP` 唯一性、`/tmp` 私有 flash、测试零硬编码 `.bss` 地址、资产存在、git/工具链卫生 |
 | [`tools/luminol_test_runner.py`](../tools/luminol_test_runner.py) | 统一套件调度与自动失败取证 | 强制先跑 doctor（失败退出码 2，拒绝启动 QEMU）；记录单套件耗时；任一失败即停并自动生成 `/tmp/luminol_failures/<ts>_<suite>_<rc>/` |
 | [`tools/luminol_minimal_repro.py`](../tools/luminol_minimal_repro.py) | L1 单假设最小探针（`--phase p6\|p5`） | 基于 `QemuSession`，永远使用全新 `/tmp` flash 与独立端口（12397/12398） |
 
@@ -105,7 +105,7 @@ make clean-runs             # 清理 /tmp/luminol_runs、/tmp/luminol_failures�
 
 - 蹦床代码写入 `0x0F180000`：`0x47a0`（`blx r4`）+ `0xe7fe`（`b .`）。
 - 必须使用 **`hbreak *0x0F180002`**（或指定 `stop_pc`），**禁止软断点 `break`**（会触发 guest Prefetch Abort）。
-- 固定约束：`thread 1` + `set scheduler-locking on` + `$cpsr |= 0xE0`（屏蔽 IRQ/FIQ）+ `$sp = 0x0F200000`（64 KiB 安全栈），调用前后完整保存/恢复 `r0..r4, sp, lr, pc, cpsr`。
+- 固定约束：`thread 1` + `set scheduler-locking on` + `$cpsr |= 0xE0`（屏蔽 IRQ/FIQ）+ `$sp = 0x0F200000`（64 KiB 安全栈），调用前后完整保存/恢复 `r0..r4, r12, sp, lr, pc, cpsr`(**不可漏 `r12`**),并清 `CPSR.IT` 位;测试夹具(mock/桩)**禁止放进 `0x8F000000..0x8F800000` 活跃音频池**,应放 `__bss_end` 之上的 WIN0 空闲区(见 [`DEBUG_CARDS.md`](DEBUG_CARDS.md) C2)。
 - **互斥锁陷阱**：因 `scheduler-locking on` 会冻结其他核/任务，若被调函数需要等另一个 RTOS 任务释放互斥锁（如启动期 FTL 持有的 NAND 锁 `0x11C`），调用会超时卡死；务必等启动完成（`wait_ui_ready()` 或 `settle_s`）后再调用。
 - **人工动态调试配方**：启动加 `-S`，经 QMP `cont` 导航到位后再 `stop`，然后 `gdb-multiarch` 挂载设硬件断点，避免启动期中断打乱时序。
 
@@ -133,7 +133,7 @@ make clean-runs             # 清理 /tmp/luminol_runs、/tmp/luminol_failures�
 | **1. 启动卡 `1024×720` 或菜单打不开** | 查 `qemu.err` 是否有 `out of range` / 端口冲突；对比 `ro` vs `rw` | ① `PVC03V_FLASH_ALLOW_WRITE=1` 下 QEMU 伪造 `0x98/0xD3`（8000 块）导致启动期擦 `page 65536` 越界触发 `st[+0x0A]=0x30`；② `PVC03V_NAND_EXTEND=1` 擦 7,500+ 块耗时过长；③ 端口被残留 QEMU 占用；④ 用了固定 `sleep` 而未用 `wait_ui_ready()` | `pgrep -a qemu-system-arm`；用 `QemuSession.wait_ui_ready()`；追踪 NAND 写改用 `PVC03V_NAND_TRACE=1` |
 | **2. 弹出系统错误对话框（“请关闭相机，然后重新打开”）** | 截图 `mean_all ≈ 5.0`；查出现时间与 `diag.reserved[6]` | ① 约 100 s 后出现 → QEMU 缺 SDHI 媒体事件（`0x067AFE58`→`0x067B0064`，确认 `QEMU` staging 与 `drive==0xFF`）；② `__bss_end >= 0x06380000` 侵入官方运行期区；③ 未登记 scratch 写坏 8 MiB 池活跃区 | 跑 `make doctor` 查 BSS/scratch；关掉单个 feature 对照；跑 `make repro PHASE=p5` |
 | **3. 壁纸不可见 / 双叠 / 渗透到 Live View** | 读 `g_hook_installed`、`g_swap_hits`、`g_swap_blend_ok/no`、`g_bg_enabled/ready/suspended` | ① 壁纸未开启时 6 处 postboot1 站点保持原厂（预期）；② `surf+0x0E` 选错缓冲或未等 `vgFinish()`；③ 菜单判据未同时命中 page marker (`0xFF010101`) + 双蓝线；④ 忘记调用 `feat_menu_bg_restore_hook()` | `make test-phase5`；查 `guest_state.json` 中 6 处站点字节与 `g_swap_*` |
-| **4. 配置未保存 / 哨兵坏 / 真机重启** | 读 `0x862BA000` (64 B)、`0x862BA1FE` (`0xDF19`)、`0x862DA1FE`；跑 `make test-commit-lite` | ① 默认 `persist_mode=1` (`RAM ONLY`) 重启丢失是预期；② 切到 `EEP LITE` (`persist_mode=0`) 仅写 `L=109/110`；③ 若误调用 `0x068324CB` 会触发 640 KiB + `lens_hist` 污染（`doctor` `persist.no_legacy_commit` 门禁已禁止） | `make test-commit-lite` 确认 `ERASE=2 / PROGRAM=128` 且 `erased_logical==[109, 110]`；真机按 [`REAL_HARDWARE_TEST_PLAN.md`](REAL_HARDWARE_TEST_PLAN.md) 先测 `RAM ONLY` 再测 `EEP LITE` |
+| **4. 配置未保存 / 哨兵坏 / 真机重启** | 读 `0x862BA000` (64 B)、`0x862BA1FE` (`0xDF19`)、`0x862DA1FE`;跑 `make test-commit-lite` | ① 默认 `persist_mode=2` (`SD + AUTO`):写 SD `\LUMINOL\LUMINOL.CFG` + RAM 影子,0 NAND 写;`1`=`RAM ONLY`(重启丢失属预期);`0`=`EEP LITE` 仅写 `L=109/110`;② 若误调用 `0x068324CB` 会触发 640 KiB + `lens_hist` 污染(`doctor` `persist.no_legacy_commit` 已禁止) | `make test-commit-lite`:SD+AUTO/RAM ONLY 应 0 PROGRAM/0 ERASE,EEP LITE 应 `ERASE=2 / PROGRAM=128` 且 `erased_logical==[109, 110]`;真机按 [`REAL_HARDWARE_TEST_PLAN.md`](REAL_HARDWARE_TEST_PLAN.md) 逐批测 |
 
 ### 4.2 `p5_8d` 画面亮度/像素判别基准【已实测】
 
@@ -162,7 +162,7 @@ make clean-runs             # 清理 /tmp/luminol_runs、/tmp/luminol_failures�
 
 | 路径 | 当前规格 | 关键说明 |
 |---|---|---|
-| `output/luminol/LUMINOL.BIN` | **34,348 B**（64 B `LMNL` 头 + 34,284 B payload；BSS 7,307 B；`__bss_end=0x0637E277`，距红线余量 **7,561 B**；`CRC32=0xbcb63544`） | SD 卡根目录热加载模块（load `0x06374000`，`body_ver 0x0200..0x0290`） |
+| `output/luminol/LUMINOL.BIN` | **35,136 B**（64 B `LMNL` 头 + 35,072 B payload；BSS 7,315 B；`__bss_end=0x0637E593`，距红线余量 **6,765 B**；`CRC32=0xa59c4734`） | SD 卡根目录热加载模块（load `0x06374000`，`body_ver 0x0200..0x0290`） |
 | `output/luminol/mod_luminol_menu.elf` | 47,556 B | 供 `elf_symbols()` 动态解析 `.bss` 与函数地址 |
 | `output/luminol/mod_hello.bin` / `.elf` | 100 B / 4,848 B | Phase 2 Gate C 夹具（load `0x06374000`，BSS 16 B） |
 | `output/luminol/program_v20_luminol.bin` | 16,674,816 B（与 stock 等长） | **所有 Luminol QEMU 测试必须加载此文件，不能加载 `output/decrypted/program.bin`**（含版本 `0x0200`、方案 B、常驻 Stub、`原神，启动!` 与两处挂载 Hook） |

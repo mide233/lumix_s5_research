@@ -1,5 +1,7 @@
 # Luminol Phase 6：机内实时 3D LUT 直出（LUT Direct）实施计划
 
+> **文档状态:历史**。Phase 6 3D LUT Direct 的设计与验收记录,**已完成**;LUT 算法/hook 地址仍有效,`LUMINOL.BIN` 大小等数字已过期,以 [`HANDOFF.md`](../HANDOFF.md) 为准。
+
 > **创建日期**：2026-11-28  
 > **适用基线**：`main @ e2eb0d9`（Luminol Phase 5 四大功能全通，23,116 B `LUMINOL.BIN`，加载基址 `0x06374000`）  
 > **交付方式**：纯 SD 卡热加载 `LUMINOL.BIN`（**零 NAND 重刷、零改官方固件、零改 `qemu/pvc03v.c`**；完全保留 `Q.MENU` 安全跳过与拔卡秒回原厂）  

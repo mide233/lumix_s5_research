@@ -1,5 +1,7 @@
 # Luminol — LUMIX DC-S5 常驻 SD 自定义二进制加载器设计与实施计划
 
+> **文档状态:历史**。常驻加载器的架构设计与 Phase 0 地址总账,**已实现**;可作设计依据,但大小/默认值/当前状态以 [`HANDOFF.md`](../HANDOFF.md) 与 [`luminol/README.md`](../luminol/README.md) 为准。
+
 > 创建时间：2026-11-27（Phase 0 逆向定址已于 2026-11-27 全部实证冻结）  
 > 项目代号：**Luminol（鲁米诺）** —— 极微量的绿区常驻核（`< 2 KiB`），在开机瞬间点亮 SD 卡自定义模块 `LUMINOL.BIN`，让黑盒相机向用户敞开。  
 > 前置里程碑：方案 B 官方菜单直刷（`Ver.2.8`）与四通道救砖（含通道 4 自拍计时 SD 盲刷）均已在真实 S5 上实测闭环（见 [`RECOVERY_AND_SAFETY.md`](RECOVERY_AND_SAFETY.md) 与 [`CUSTOM_FW_AND_SD_EXPLORATION.md`](CUSTOM_FW_AND_SD_EXPLORATION.md)）。

@@ -8,7 +8,7 @@ Do **not** start with a 22 s QEMU boot. Use the layered gate:
 
 ```sh
 make module                 # clean rebuild LUMINOL.BIN + mod_hello.bin (-Werror + BSS assert)
-make doctor                 # 28-check static gate (make doctor-json for JSON output)
+make doctor                 # 29-check static gate (make doctor-json for JSON output)
 make repro                  # minimal P6 hypothesis probe (default iteration entry)
 make repro PHASE=p5         # minimal P5 Save & Exit frame probe
 make test-commit-lite       # 512 B commit-lite vs RAM ONLY NAND trace proof
@@ -44,13 +44,14 @@ canonical runs), and failure bundle spec are in
 
 | Tool | Purpose |
 |---|---|
-| `luminol_test_doctor.py` | 28-check static preflight (`--json`, `-q`): artifacts, LMNL CRC, BSS `0x06380000` red line + linker `ASSERT`, 64 B `g_cfg`, scratch registry, zero `0x068324CB` calls, hook anchors, `pvc03v.c` dual-copy parity, unique `PORT_MAP`, `/tmp` private flash, zero hardcoded `.bss`, assets & git hygiene. |
+| `luminol_test_doctor.py` | 29-check static preflight (`--json`, `-q`): artifacts, LMNL CRC, BSS `0x06380000` red line + linker `ASSERT`, 64 B `g_cfg`, scratch registry, zero `0x068324CB` calls, hook anchors, `pvc03v.c` dual-copy parity, unique `PORT_MAP`, `/tmp` private flash, zero hardcoded `.bss`, assets & git hygiene. |
 | `luminol_test_runner.py` | Unified suite runner (`minimal`, `phase2`, `commit-lite`, `menu`, `phase5`, `phase6`, `canonical`), `--only` subset selection, `--print-ports`, per-suite timing, doctor gate, and automatic `/tmp/luminol_failures/` bundles. |
 | `luminol_minimal_repro.py` | Minimal hypothesis probes (`QemuSession`-backed): P6 hook/bake/restore with built-in CINEWARM; P5 Save & Exit frame stats. Unconditional private `/tmp` flash + bounded readiness poll. |
 | `luminol_test_support.py` | Single-source shared harness library: `QemuSession`, unified `gdb_call()` / `gdb_invoke_run_mem()`, `PORT_MAP`, `PROGRAM_ANCHORS` / `POSTBOOT1_ANCHORS`, `prepare_private_flash()`, `decode_lmcf()`, `read_diag()`, `elf_symbols()`, `capture_guest_state()`, `image_stats()`. |
 | `s5_qemu_run.py` | Timed `pvc03v` QEMU run driver with QMP screendump (PNG), optional `--pmem` guest RAM capture, `--svc` service socket, `--program` / `--no-program-loader` NAND cold-boot, and UART/stderr logging. |
 | `s5svc_qemu.py` | QEMU Unix-socket backend (`S5_SVC_BACKEND=qemu`) API-compatible with `s5svc_linux.Service`, letting `s5_status.py` / `s5_load_program.py` target `pvc03v`. |
 | `s5_svc_selftest.py` | End-to-end acceptance test for `PVC03V_SVC=1` (`s5_status.py` + `s5_load_program.py` push/verify/restore + baseline flash SHA-256 check). |
+| `check_docs.py` | Documentation integrity gate (`make docs-check`, also run by `make doctor` as `docs.integrity`): active-doc links resolve, no orphan `notes/*.md` missing from `notes/INDEX.md`, `START_HERE.md` facts marker matches the built `LUMINOL.BIN`. |
 | `luminol_commit_lite_qemu_test.py` | Verifies 512 B `commit-lite` vs `RAM ONLY` via `PVC03V_NAND_TRACE=1` (0 NAND ops for RAM ONLY; exact 2 ERASE / 128 PROGRAM on `L=109/110` `eep_ow` A/B only, zero `history`/`lens_hist` touch). |
 | `luminol_qemu_test.py` | Phase 2 QEMU `pvc03v` 3-gate acceptance suite for Luminol (`red-zone audit`, Cortex-A7 7-case stub verification using ELF-derived `mod_hello`, normal UI + factory OSD regressions). |
 | `luminol_menu_qemu_test.py` | Phase 4 menu + `eep_ow` LMCF persistence suite (private `/tmp` flash). |

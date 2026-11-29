@@ -59,7 +59,7 @@
 | `0x06360000..0x06370000` | 64 KiB | 官方 | 同上（是上一条的前 64 KiB，**不是**独立空洞） | ❌ | 【已实测】见上条 |
 | `0x06370000..0x06371000` | 4 KiB | Luminol 运行时 | `luminol_ctx_t`（`ctx` 实测在 `0x06370008`） | ❌ | 【已实测】Phase 6 日志 `ctx=0x6370008`；`luminol_api.h:19`。**禁止放跨 `dram_sleep` 锁存标志** |
 | `0x06371000..0x06374000` | 12 KiB | Luminol | WIN0 窗口头部（当前未使用，属预留） | ⚠️ 仅经预留表 | 【代码推导】`mk_luminol.py:31` `WIN0=(0x06371000, 0x063B0000)` |
-| `0x06374000..0x0637C5EC` | 34,284 B | Luminol 模块 | `.text` + `.data`（`PROGBITS @0x06374000 size 0x85EC`） | ❌ | 【已实测】`LUMINOL.BIN` 34,348 B = 64 B 头 + 34,284 B payload（Phase 6+） |
+| `0x06374000..0x0637C5EC` | 34,284 B | Luminol 模块 | `.text` + `.data`（`PROGBITS @0x06374000 size 0x85EC`） | ❌ | 【已实测】`LUMINOL.BIN` 35,136 B = 64 B 头 + 35,072 B payload(当前 HEAD;此行地址区间/大小为 Phase 6+ 时测得,以 `make doctor` 输出的 `__bss_end` 为准) |
 | `0x0637C5EC..0x0637E277` | 7,307 B | Luminol 模块 | `.bss`（`NOBITS size 0x1C8B`） | ❌ | 【已实测】`nm`：`__bss_start=0x0637C5EC`、`__bss_end=0x0637E277` |
 | `0x0637E277..0x06380000` | 7,561 B | **空闲余量** | **安全垫（唯一可增长的 BSS 余量；已由 `luminol_mod.ld` `ASSERT` 锁定）** | ⚠️ | 【代码推导】`0x06380000 - 0x0637E277` |
 | `0x06380000..0x063B0000` | 192 KiB | **官方（共享）** | 运行时被官方读写；`program.bin` 全 `0xFF`，真机 RAM 全 `0x00` | ❌ **绝对禁止** | 【已实测】见 §1.2 |
@@ -1373,10 +1373,10 @@ tools/_p5_nowall_tmp.py       # 本会话用于证明"关 wallpaper 仍报错"
                  0x8F1F0000..0x8F200000 / 0x8F300000..0x8F400000
           洞     0x06350400..0x06360000  双侧全 0xFF；Stub 从 0x06351000 起
 
-门禁      linker ASSERT -> mk_luminol -> make doctor (28 PASS) -> make repro -> make test-qemu
+门禁      linker ASSERT -> mk_luminol -> make doctor (29 PASS) -> make repro -> make test-qemu
 登记      lmn_region_t 表（ui_gfx.c）；SFX 从 0x8F200000 起；MemDiag 由表驱动
 测试      QemuSession + gdb_call + elf_symbols() + PORT_MAP + 无条件 /tmp flash + 失败 bundle
-Save&Exit 默认 RAM ONLY；BACK 不自动保存；EEP LITE 经 0x06809784 仅写 A/B 页 208 (ERASE=2/PROGRAM=128)
+Save&Exit 默认 SD + AUTO(persist_mode=2:SD 文件 + RAM 影子,0 NAND 写);BACK 有改动时自动存 SD+RAM(不碰 NAND);RAM ONLY=1;EEP LITE=0 经 0x06809784 仅写 A/B 页 208 (ERASE=2/PROGRAM=128)
 Hook      壁纸 6 站点按需挂钩 + feat_menu_bg_restore_hook() 6/6 原半字恢复；LUT 2 站点完整恢复
 判据      带壁纸 clean mean≈61.7–64.5 / (480,300)≈(220,220,220)；无壁纸官方菜单≈25.5–26.7；错误 mean≈5.0
 
@@ -1389,8 +1389,8 @@ Hook      壁纸 6 站点按需挂钩 + feat_menu_bg_restore_hook() 6/6 原半�
 
 > 本文 §1–§11 中标注【历史·Phase 5】的段落为早期诊断期留档；当前权威交付状态如下。
 
-- `LUMINOL.BIN` = **34,348 B**（payload 34,284 B + BSS 7,307 B；`__bss_end = 0x0637E277`，距 `0x06380000` 余量 **7,561 B**；`CRC32 = 0xbcb63544`；`-Werror` 零警告；`luminol_mod.ld` 已加 `ASSERT(__bss_end <= 0x06380000)`）。
-- `make doctor`：**28 PASS / 0 SKIP / 0 FAIL**（含 `linker.bss_assert`、`persist.no_legacy_commit`、`ports.unique`、`tests.no_hardcoded_bss`、`--json`）。
+- `LUMINOL.BIN` = **35,136 B**（payload 35,072 B + BSS 7,315 B；`__bss_end = 0x0637E593`，距 `0x06380000` 余量 **6,765 B**；`CRC32 = 0xa59c4734`；`-Werror` 零警告；`luminol_mod.ld` 已加 `ASSERT(__bss_end <= 0x06380000)`）。
+- `make doctor`：**29 PASS / 0 SKIP / 0 FAIL**（含 `linker.bss_assert`、`persist.no_legacy_commit`、`ports.unique`、`tests.no_hardcoded_bss`、`--json`）。
 - 512 B `commit-lite`（`make test-commit-lite`）：**`COMMIT_LITE_QEMU_TEST_PASS`**（`RAM ONLY` 0/0；`EEP LITE` 精确 `ERASE=2 / PROGRAM=128`，仅命中 `L=109/110`，零触碰 `history`/`lens_hist`）。
 - 壁纸按需挂钩与 6/6 原半字恢复（`make test-phase5`）：**PASS**（开机 6/6 原厂 → 开启 6/6 挂钩 → 菜单可见 & Live View `(22,25,30)` 零渗透 → `feat_menu_bg_restore_hook()` 返回 6 且 6/6 恢复原厂字节）。
 - Phase 6（`make test-phase6`）、Menu（`make test-menu`）、Phase 2（`make test-phase2`）、`qemu/pvc03v.c` 双份一致：全部 PASS。
