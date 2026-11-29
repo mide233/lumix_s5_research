@@ -316,6 +316,27 @@ def main() -> int:
             assert d5["reserved"][4] == entered_before, "suppressed calls must not enter the Hub"
             assert d5["reserved"][7] & 0xFFFF == 2
 
+            # ---- Case 6: Focus Beep Mute never leaves a half-muted entry (real-HW freeze) ----
+            # Zeroing only size (addr valid) wedged the official sound task on hardware.
+            # Muted slots must read {addr=0,size=0}; unmute must restore bytes verbatim.
+            tbl_pa = 0x86E35100
+            raw0 = read_bytes(svc, tbl_pa, 32 * 4)
+            fn_mute = syms["feat_sfx_apply_mute"] | 1
+            support.gdb_call(vm.gdb_port, fn_mute, (1,))
+            raw1 = read_bytes(svc, tbl_pa, 32 * 4)
+            for i in range(4):
+                e0 = struct.unpack_from("<8I", raw0, 32 * i)
+                e1 = struct.unpack_from("<8I", raw1, 32 * i)
+                if i < 2:
+                    assert e1[1] == 0 and e1[5] == 0, f"slot {i} must be addr=0,size=0 when muted: {e1}"
+                    assert e1[0] == e0[0] and e1[2:5] == e0[2:5] and e1[6:] == e0[6:], f"slot {i} other fields changed"
+                else:
+                    assert e1 == e0, f"slot {i} must be untouched by mute"
+            support.gdb_call(vm.gdb_port, fn_mute, (0,))
+            raw2 = read_bytes(svc, tbl_pa, 32 * 4)
+            assert raw2 == raw0, "unmute must restore the sound table byte-for-byte"
+            print("[Case 6 mute] slots 0/1 -> addr=0,size=0 ; unmute restored table byte-for-byte", flush=True)
+
             # ---- Case 4: Explicit EEP LITE 512 B (persist_mode=0) -> ONLY L=109, L=110 ----
             cfg = bytearray(read_bytes(svc, g_cfg_pa, 64))
             cfg[0x13] = 0  # EEP LITE (512 B)

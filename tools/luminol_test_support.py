@@ -752,10 +752,15 @@ class QemuSession:
         return screendump_png(self.connect_qmp(), path, quiet=quiet)
 
     def enter_live_view(self, tag: str = "lv0.png") -> str:
-        """Dismiss the first-boot timezone wizard into Live View."""
+        """Dismiss the first-boot timezone wizard into Live View (verified, bounded).
+
+        Keys sent while the UI task is still starting are silently dropped, so
+        retry up to 10 rounds and FAIL LOUDLY if the HUD never appears instead of
+        returning a screenshot that still shows the wizard (seen as a flaky
+        "Official Main Menu did not open" two steps later)."""
         from PIL import Image
         last = ""
-        for _ in range(5):
+        for _ in range(10):
             self.send_key("backspace", hold_ms=400, wait_s=1.5)
             self.send_key("a", hold_ms=400, wait_s=4.0)
             last = self.screendump(tag)
@@ -766,7 +771,7 @@ class QemuSession:
             )
             if bright > 50:
                 return last
-        return last
+        raise RuntimeError(f"Live View HUD never appeared after 10 rounds (last shot: {last})")
 
     def open_official_menu(self, tag: str = "menu0.png") -> str:
         """Press MENU/SET until Official Main Menu black sidebar is visible."""

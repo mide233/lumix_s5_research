@@ -17,6 +17,7 @@
 | 卡在 `1024×720` / QEMU 起不来 / 端口占用 | [C9](#c9-qemu-起不来) |
 | 测试全绿但怀疑什么都没验证 | [C10](#c10-假通过) |
 | 想知道 QEMU 绿了真机是否也行 | [C11](#c11-qemu-绿--真机绿) |
+| 改了「对焦滴滴声静音」后退出菜单死机、只能拔电池 | [C12](#c12-音效表半静音导致死机) |
 
 ---
 
@@ -87,3 +88,11 @@ gdb-multiarch -q -batch -ex 'set architecture arm' -ex 'target remote 127.0.0.1:
 
 ## C11 QEMU 绿 ≠ 真机绿
 QEMU 无真实 NAND 时序/ECC/掉电、无看门狗、无 SDHI、无真实 cache 脏行、显示是近似光栅器。QEMU 结论只能写"QEMU 层通过";真机项一律标【待验证】并写入 [REAL_HARDWARE_TEST_PLAN.md](REAL_HARDWARE_TEST_PLAN.md)。详表见 HARNESS §4.3。
+
+## C12 音效表半静音导致死机
+【真机报告 + 代码推导】症状:在 Hub 里改「对焦滴滴声静音」(无论保存还是 BACK)后回到官方菜单死机、关不了机,拔电池恢复;改其它功能不会。
+- 根因:静音只把 `entry.size` 清零而 `entry.addr` 仍有效 → 官方声音任务(队列 #17)对该条目发起**长度 0 的 PCM DMA**,DMA 永不完成,声音任务卡死,返回官方菜单时 UI 等它而死机。Hub 里按键会让官方管线排队 UI 音效,在 mute 为 ON 的那几秒里被消费。
+- 真机验收过的 Phase 4 静音写的是 `{addr=0, size=0}`(旧的 16 B 步长巧合写到了条目 0/1 的 addr 和 size),声音路径把它当"无声可放"。
+- 现行实现(`feat_sfx_apply_mute`):只静音条目 0、1,**永远同时清 addr 与 size**;静音时保存 live 值(含自定义 SFX),取消静音时原样恢复;写入顺序保证播放器不会看到 `addr!=0 && size==0` 或 `addr==0 && size!=0`。
+- 回归:`make test-commit-lite` Case 6(静音后条目 0/1 为 addr=0,size=0、其它条目不变;取消静音后整张表逐字节还原)。
+- 经验:**改官方表/指针时,必须保持"整条有效或整条无效",不要留下半有效状态**;QEMU 没有真实声音 DMA,这类问题只能靠硬件语义推导 + 真机验证。

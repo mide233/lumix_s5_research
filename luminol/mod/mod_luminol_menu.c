@@ -281,7 +281,8 @@ int cfg_save_to_eep(luminol_cfg_t *c, int commit_nand)
 /* ---- Live feature application & diagnostic mirror ---------------------- */
 static void apply_settings(int is_boot)
 {
-    feat_sfx_apply_mute(g_cfg.focus_beep_mute != 0u);
+    if (!is_boot)
+        feat_sfx_apply_mute(g_cfg.focus_beep_mute != 0u);
     feat_menu_bg_sync_cfg(&g_cfg);
 
     if (is_boot) {
@@ -295,6 +296,8 @@ static void apply_settings(int is_boot)
             feat_spec_unlock_apply(g_ctx, 1, NULL);
         if (g_cfg.lut_enable)
             feat_lut_apply(g_ctx, &g_cfg, NULL);
+        /* Mute last at boot so it captures (and later restores) any custom SFX slot 0/1. */
+        feat_sfx_apply_mute(g_cfg.focus_beep_mute != 0u);
     }
 
     if (g_ctx && g_ctx->diag) {

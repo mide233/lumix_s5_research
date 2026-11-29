@@ -117,16 +117,47 @@ void feat_sfx_init(void)
     g_stock_saved = 1u;
 }
 
+/* Focus Beep Mute.
+ *
+ * Real-hardware lesson (2026-11-29): zeroing ONLY entry.size while leaving a
+ * valid entry.addr wedged the camera -- the official sound task (queue #17)
+ * started a zero-length PCM DMA that never completed, and the UI froze on the
+ * next return to the official menu (battery pull required).  The hardware-
+ * accepted Phase 4 mute produced {addr = 0, size = 0}, which the sound path
+ * treats as "nothing to play".  Keep exactly that invariant: a muted entry
+ * always has BOTH addr and size cleared, and is never left half-muted.
+ * Muted slots: 0 and 1 (the two slots Phase 4 silenced on real hardware).
+ * The live addr/size (stock OR Luminol custom SFX) are saved on mute and put
+ * back verbatim on unmute. */
+#define MUTE_SLOTS 2u
+static uint32_t g_mute_addr[MUTE_SLOTS];
+static uint32_t g_mute_size[MUTE_SLOTS];
+static uint8_t  g_muted;
+
 void feat_sfx_apply_mute(int mute)
 {
     feat_sfx_init();
     volatile s5_sound_entry_t *tbl = (volatile s5_sound_entry_t *)SOUND_TABLE_VA;
-    for (uint32_t i = 0u; i < 4u; i++) {
-        if (mute) {
-            tbl[i].size = 0u;
-        } else if (!slot_is_custom(i)) {
-            tbl[i].size = g_stock_tbl[i].size;
+    if (mute && !g_muted) {
+        for (uint32_t i = 0u; i < MUTE_SLOTS; i++) {
+            g_mute_addr[i] = tbl[i].addr;
+            g_mute_size[i] = tbl[i].size;
         }
+        /* Clear size first, then addr: the player never sees addr!=0 && size==0. */
+        for (uint32_t i = 0u; i < MUTE_SLOTS; i++)
+            tbl[i].size = 0u;
+        __asm volatile("dsb sy" ::: "memory");
+        for (uint32_t i = 0u; i < MUTE_SLOTS; i++)
+            tbl[i].addr = 0u;
+        g_muted = 1u;
+    } else if (!mute && g_muted) {
+        /* Restore addr first, then size: never addr==0 && size!=0, never addr!=0 && size==0. */
+        for (uint32_t i = 0u; i < MUTE_SLOTS; i++)
+            tbl[i].addr = g_mute_addr[i];
+        __asm volatile("dsb sy" ::: "memory");
+        for (uint32_t i = 0u; i < MUTE_SLOTS; i++)
+            tbl[i].size = g_mute_size[i];
+        g_muted = 0u;
     }
     __asm volatile("dsb sy" ::: "memory");
 }

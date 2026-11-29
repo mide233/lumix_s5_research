@@ -218,12 +218,12 @@ MMU                         4 GiB 平铺恒等映射；TTBR0 = 0x86270000；XN=0
 
 | 产物 | 大小/值 | 状态 | 证据 |
 |---|---|---|---|
-| `output/luminol/LUMINOL.BIN` | 35,272 B；payload 35,208 B；BSS 7,323 B；`__bss_end=0x0637E623`；CRC32 `0x7160b1cd` | **仓库 HEAD(Phase 6+ / SD+AUTO)**；QEMU 验证；**尚未上真机** | 【已实测】docs audit §4；Phase 6 handoff |
+| `output/luminol/LUMINOL.BIN` | 35,340 B；payload 35,276 B；BSS 7,343 B；`__bss_end=0x0637E67B`；CRC32 `0x1c850131` | **仓库 HEAD(Phase 6+ / SD+AUTO)**；QEMU 验证；**尚未上真机** | 【已实测】docs audit §4；Phase 6 handoff |
 | 真机安装版 `LUMINOL.BIN` | 3,640 B；CRC32 `0x7f225f4c` | **真机 Phase 4**（2026-11-27 @ `104d994`）；不是仓库 HEAD | 【已实测】HANDOFF/INDEX；docs audit A02/C01 |
 | `output/luminol/program_v20_luminol.bin` | 16,674,816 B | Luminol QEMU 测试加载这个，不是 `decrypted/program.bin` | 【代码推导】测试脚本 |
 | `output/luminol/S5___V20_luminol.bin` | 27,166,208 B；CRC32 `0x3d402b2f` | 真机已验收的 UPD（Ver.2.0） | 【已实测】真机 |
 
-> 引用“当前”时必须注明是**仓库 HEAD** 还是**真机安装版**；Phase 6+ 的 35,272 B 模块还没有真机验收。〔docs audit X05〕
+> 引用“当前”时必须注明是**仓库 HEAD** 还是**真机安装版**；Phase 6+ 的 35,340 B 模块还没有真机验收。〔docs audit X05〕
 
 ---
 
