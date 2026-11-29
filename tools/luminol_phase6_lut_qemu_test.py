@@ -40,6 +40,7 @@ from luminol_qemu_test import (  # noqa: E402
 )
 from s5_qemu_run import BASE_ENV, QEMU  # noqa: E402
 from s5svc_qemu import Service, read_bytes, write_bytes  # noqa: E402
+from luminol_test_support import prepare_private_flash  # noqa: E402
 
 OUT_DIR = "/tmp/p6_lut_verify"
 QMP_SOCK = os.path.join(OUT_DIR, "qmp.sock")
@@ -610,15 +611,14 @@ def main():
             os.unlink(p)
         except FileNotFoundError:
             pass
-    flash = os.path.join(OUT_DIR, "flash_full.bin")
-    if not os.path.exists(flash):
-        print("copying private flash image...", flush=True)
-        shutil.copyfile(os.path.join(ROOT, "output/qemu/flash_full.bin"), flash)
+    flash = prepare_private_flash(os.path.join(OUT_DIR, "flash_full.bin"))
 
     global syms
     syms = nm_symbols(os.path.join(ROOT, "output/luminol/mod_luminol_menu.elf"))
 
     env = dict(BASE_ENV)
+    # prepare_private_flash() rejects any destination outside /tmp at runtime.
+    # luminol-doctor: tmp-flash-guarded
     env["PVC03V_FLASH"] = flash
     env["PVC03V_SVC"] = "1"
     env["PVC03V_KEY_TRACE"] = "1"

@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import struct
 import zlib
 
@@ -19,6 +20,35 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EEP_PA = 0x862BA000
 EEP_SENTINEL_PA = 0x862BA1FE
 DIAG_PA = 0x8F300000
+
+
+def prepare_private_flash(dest, source=None):
+    """Create a fresh, writable private flash copy under /tmp.
+
+    Canonical tests must not inherit EEP/NAND state from a previous run, and
+    must never write the baseline image in output/qemu.  Copy through a
+    temporary file + os.replace so a failed copy cannot leave a truncated
+    image behind.  This is the F10 fix: unconditional fresh copy, not
+    ``if not exists``.
+    """
+    if source is None:
+        source = os.path.join(ROOT, "output/qemu/flash_full.bin")
+    dest = os.path.abspath(dest)
+    if not dest.startswith("/tmp/"):
+        raise ValueError("private flash must live under /tmp: %s" % dest)
+    if not os.path.isfile(source):
+        raise FileNotFoundError(source)
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    tmp = dest + ".tmp"
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    shutil.copyfile(source, tmp)
+    os.replace(tmp, dest)
+    print("[flash] fresh private copy %s <- %s (%d B)" %
+          (dest, source, os.path.getsize(dest)), flush=True)
+    return dest
 
 # Luminol-specific runtime hook sites (VA, length, label).
 HOOK_READS = (

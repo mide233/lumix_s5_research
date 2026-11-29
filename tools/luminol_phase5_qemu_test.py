@@ -36,6 +36,7 @@ from luminol_qemu_test import (  # noqa: E402
 )
 from s5_qemu_run import BASE_ENV, QEMU  # noqa: E402
 from s5svc_qemu import Service, read_bytes, write_bytes  # noqa: E402
+from luminol_test_support import prepare_private_flash  # noqa: E402
 
 EEP_SLOT_PA = 0x862BA000
 EEP_SENTINEL_PA = 0x862BA1FE
@@ -244,11 +245,11 @@ def main() -> int:
     print(f"Prepared test assets: focfx.wav={len(wav_bytes)} B, baseline JPEG={len(jpg_bytes)} B")
 
     os.makedirs("/tmp/p5_verify", exist_ok=True)
-    p5_flash = "/tmp/p5_verify/flash_full.bin"
-    if not os.path.exists(p5_flash):
-        shutil.copyfile(os.path.join(ROOT, "output/qemu/flash_full.bin"), p5_flash)
+    p5_flash = prepare_private_flash("/tmp/p5_verify/flash_full.bin")
 
     env = dict(BASE_ENV)
+    # prepare_private_flash() rejects any destination outside /tmp at runtime.
+    # luminol-doctor: tmp-flash-guarded
     env["PVC03V_FLASH"] = p5_flash
     env["PVC03V_SVC"] = "1"
     env["PVC03V_KEY_TRACE"] = "1"

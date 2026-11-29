@@ -320,7 +320,10 @@ I-4  每个 patched 站点在 restore 后必须字节等于原始 (prog==ram)
 |---|---|---|
 | `0x068243C0` | `2de9 f043` | Phase 6 日志 `restored hook=['0xe92d','0x43f0']` ✅ |
 | `0x066AE770` | `13d0` | 同上 `play=0xd013` ✅ |
-| `0x07290378/0x07299282/0x072994D4` | `f633d4af` / `f62ad52a` / `f62ad401` | ⚠️ **尚无恢复代码**，见 §5.7 |
+| `0x072895F8`（page compositor 调用 0） | `f7ff fd6e` | ⚠️ 安装用 `patch_thumb2_bl`；**尚无 restore**，关闭壁纸时必须恢复原半字 |
+| `0x0728962E`（page compositor 调用 1） | `f7ff fd53` | ⚠️ 同上，**尚无 restore** |
+| `0x0728A3B8`（menu present 调用） | `f005 ffd7` | ⚠️ 同上，**尚无 restore**；这是 D-pad 重绘后壁纸可见的关键站点 |
+| `0x07290378/0x07299282/0x072994D4` | `f633d4af` / `f62ad52a` / `f62ad401` | final 1d6a67e 仅保留 patch/pass-through；**尚无 restore**，见 §5.7 |
 | `0x068A35A6`（菜单入口） | — | ⚠️ 通过 `hook_thumb_ldr` 8/10 字节覆写，**无 restore** |
 
 ---

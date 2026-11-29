@@ -27,7 +27,7 @@
 5. `HANDOFF.md:27,41` 与 `notes/INDEX.md:24` 把 Phase 4 的 3,640 B 模块写成“当前”，而仓库 HEAD 已是 Phase 6 的 34,216 B；真机安装版与仓库 HEAD 必须分开写。
 6. `notes/LUMINOL_STABILITY_PLAYBOOK.md:1153,1182` 引用 `tools/precommit_luminol.sh` 与 grep 门禁，但该脚本不存在，门禁未落地。
 
-> **处置结果见 §6**：高风险 13 条中 12 条已修复；F10（测试脚本条件复制）因约束只做文档标注，保留待修；F13（hook 恢复表）保留待修。
+> **处置结果见 §6**：高风险 13 条已全部修复；F10（测试脚本条件复制）与 F13（hook 恢复表）于 2026-11-29 后续补修。
 
 ---
 
@@ -92,10 +92,10 @@
 | F07 | 798-824, 855-873 | “三处 BL、唯一有效挂点 0x07290378”“blend 写了又被 DMP 覆盖” | Phase 5 eglSwap 时代的结论；Phase 6 已改为 page-compositor/present hook，eglSwap pass-through | 在两节开头加 `【历史·Phase 5】`，并追加 `Phase 6 final 使用 page-compositor/present hook；eglSwap 三站点仅保留 patch，blend 已移走（feat_menu_bg.c:913-924, 991-1091）。不要按本节调 eglSwap blend。` | 中 |
 | F08 | 933-940 | Phase 5 测试硬编码 `0x8637D444`/`0x8637D44A`（`:389-390`） | 已修复；Phase 5 现在用 `nm_symbols()`（`:222-230`），读取在 `:497-499` | 改为 `【已修复】tools/luminol_phase5_qemu_test.py:222-230 nm_symbols()；:497-499 读 g_swap_hits/g_bg_enabled，不再硬编码 0x8637D444/0x8637D44A。` | 中 |
 | F09 | 994-1001, 1144-1184 | 要求 `tools/precommit_luminol.sh` + grep 门禁 | 该脚本不存在；grep 门禁未实现。文档读起来像已有提交门禁 | 在 §6.6 标题下加 `【未落地】tools/precommit_luminol.sh 不存在；5 步脚本与 CI 门禁尚未接入。临时门禁：grep -nE "0x86(37/38/39/3[AB])[0-9A-Fa-f]{4}" tools/luminol_*_test.py（应无输出）。` | 高 |
-| F10 | 1091-1113 | 说 Phase 5 只在文件不存在时 copy，建议无条件 copy | 建议正确，但截至 `1d6a67e` 仍未修：`luminol_phase5_qemu_test.py:246-249`、`luminol_phase6_lut_qemu_test.py:613-616` 仍是条件复制 | 加 `【仍未修复】phase5:246-249 / phase6:613-616 仍是 if not exists: copy；canonical 3/3 是手动删除目录后的结果。修法：shutil.copyfile(SRC,DST); assert DST.startswith("/tmp/"); assert DST != SRC。` | 高 |
+| F10 | 1091-1113 | 说 Phase 5 只在文件不存在时 copy，建议无条件 copy | 【已修复 2026-11-29】`tools/luminol_test_support.py::prepare_private_flash()` 无条件 fresh copy；phase5/6/menu 均改用它，并强制目标在 `/tmp` | 保持 helper 为唯一入口，禁止测试内再写 `if not exists: copyfile` | 高 |
 | F11 | 1199, 1417 | “R2 当前会在 wallpaper 可见性断言处失败”；“干净 mean≈26.7” | 实际 Phase 5 canonical 3/3 PASS，`p5_8d` mean 61.68/61.70/64.19；mean 26.7 是无壁纸官方菜单的基线 | 第 1199 行改为 `Phase 5 canonical 3/3 PASS；p5_8d mean 61.68/61.70/64.19，p5_9 壁纸可见，Live View (22,25,30)，无系统错误`；第 1417 行改为 `带壁纸 clean mean≈61.7–64.2；无壁纸官方菜单≈26.7；错误对话框≈5.0` | 高 |
 | F12 | 1274-1289 | 检查清单第 3 项要求 `lmn_scratch_registry_ok()==0`；第 9 项要求 R1–R12 全绿 | 当前没有 `lmn_scratch_registry_ok()` 函数（只有 `lmn_regions`/`lmn_region_overlaps`）；R8/R9/R11/R12 未在 `tools/` 实现 | 第 3 项改为 `lmn_regions() 表无重叠（当前无 registry_ok()；需新增或宿主侧断言）`；第 9 项改为 `R1–R7 全绿；R8/R9/R11/R12 截至 1d6a67e 尚未实现，需补测` | 中 |
-| F13 | 321-322 | hook 恢复表只列 `0x07290378/0x07299282/0x072994D4` 与 `0x068A35A6` | 最终新增 `0x072895F8/0x0728962E/0x0728A3B8` 三个站点，同样没有 restore；表不完整 | 在表中增加三行：`0x072895F8/0x0728962E`（page compose，原 `f7ff fd6e`/`f7ff fd53`）、`0x0728A3B8`（present，原 `f005 ffd7`），恢复状态标 `⚠️ 无 restore`；`0x068243C0/0x066AE770` 由 `feat_lut_apply(...,0)` 恢复 | 中 |
+| F13 | 321-322 | hook 恢复表只列 `0x07290378/0x07299282/0x072994D4` 与 `0x068A35A6` | 【已修复 2026-11-29】`PLAYBOOK` §2.4 已补 `0x072895F8`（`f7ff fd6e`）、`0x0728962E`（`f7ff fd53`）、`0x0728A3B8`（`f005 ffd7`）三行，均标 `⚠️ 无 restore` | 后续若实现 `feat_menu_bg_restore_hook()`，同步删除“无 restore”标记 | 中 |
 | F14 | 1142 | “`0x9000` 与 `0xD000` … 两者都是合法 T4 形式” | 技术错误：`0x9000` 是 `B.W` T4 的第二半字基值；`0xD000` 是 `BL` T1 的第二半字基值。它们对应不同指令类，不能混用 | 改为 `0x9000 = B.W T4；0xD000 = BL T1。两者不是同一指令类的两种写法；测试计算器必须与站点原指令类型一致：0x068243C0 用 B.W/0x9000，0x072895F8/0x0728962E/0x0728A3B8/0x07290378 等 BL 站点用 BL/0xD000。` | 高 |
 | F15 | 49 | “WIN0：`0x06371000..0x063B0000`（模块加载窗，240 KiB）” | 算术错误：该区间是 252 KiB（`0x3F000`）；240 KiB 是模块基址 `0x06374000..0x063B0000`（`0x3C000`）。两个口径混用会误导窗口预算 | 改为 `WIN0：0x06371000..0x063B0000（252 KiB）；模块链接窗 0x06374000..0x063B0000（240 KiB，LENGTH=0x3C000）；安全上限 0x06380000` | 中 |
 
@@ -171,7 +171,7 @@ grep -n 'if not os.path.exists' tools/luminol_phase5_qemu_test.py tools/luminol_
 | F02 | **已修复** | `PLAYBOOK` §1.1/§2.1 的 `.text+.data`、`.bss`、`__bss_end`、余量统一为 34,152 B / 7,307 B / 0x0637E1F3 / 7,693 B |
 | F04 | **已修复** | `PLAYBOOK` §3.1 增加“final 未采用 0x8F3F0000 迁移；保留 0x8F0C/0D 并注册，SFX 从 0x8F200000 起” |
 | F09 | **已修复** | `PLAYBOOK` §6.6/R7/§9/Q29 改为现有 `make doctor`（`tools/luminol_test_doctor.py`），删除 `tools/precommit_luminol.sh` 失效引用 |
-| F10 | **保留待修（代码）** | phase5:246-249 / phase6:613-616 仍是条件复制；本次只在 `PHASE6_HANDOFF` §5.4 标注“fresh 需手动清理 /tmp/p5_verify”，未改测试代码 |
+| F10 | **已修复（2026-11-29）** | `prepare_private_flash()` 无条件 fresh copy；phase5/6/menu 已接入 |
 | F11 | **已修复** | `PLAYBOOK` R2 改为 canonical 3/3 PASS；§12/Q17 的 mean 基线改为 61.7–64.2（带壁纸）/26.7（无壁纸）/5.0（错误） |
 | F14 | **已修复** | `PLAYBOOK` §6.5 与 T16 改为 `0x9000=B.W T4`、`0xD000=BL T1`，不可混用 |
 
@@ -185,14 +185,14 @@ grep -n 'if not os.path.exists' tools/luminol_phase5_qemu_test.py tools/luminol_
 - F01（手册基线改为 1d6a67e）、F03（LUT 已登记/MemDiag 栈上 map）、F05（§3.5 标记已修复）、F06（Save & Exit 实际顺序）、F07（§5.1/§5.4 标历史 + final 说明）、F08（§6.1 标已修复）、F12（§9 改 `make doctor`，R8/R9/R11/R12 标未实现）、F15（WIN0 252 KiB / 模块窗 240 KiB）。
 - G01（ELF 47,424 B / payload 34,152 B / LUMINOL.BIN 34,216 B）。
 
-### 6.3 仍保留待修
+### 6.3 保留项（已全部修复）
 
 | ID | 状态 | 原因 / 建议 |
 |---|---|---|
 | F10 | **保留待修（代码）** | 测试脚本条件复制未改；本次只做文档标注，避免与基础设施线的测试改动冲突 |
-| F13 | **保留待修** | `PLAYBOOK` §2.4 hook 恢复表仍只列旧 eglSwap 站点；建议补 `0x072895F8/0x0728962E/0x0728A3B8` 与 `0x068243C0/0x066AE770` 的 restore 状态 |
+| F13 | **已修复（2026-11-29）** | `PLAYBOOK` §2.4 已补 `0x072895F8/0x0728962E/0x0728A3B8`，恢复状态标 `⚠️ 无 restore` |
 
-> 未修项不会影响本次高风险修复；F10 需要测试代码改动，按用户约束不在本轮处理。
+> F10/F13 已于 2026-11-29 后续补修；截至本记录，高风险项无剩余。
 
 ### 6.4 与基础设施线改动的关系
 
