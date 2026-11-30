@@ -1,87 +1,55 @@
-# START HERE — 5 分钟上手卡
+# START HERE — 研究仓库上手卡与当前基线（2026-11-30）
 
-<!-- facts: luminol_bin_size=34488 luminol_bin_crc32=0xc8eddded -->
-> 本页由 `make doctor`(`docs.integrity`)自动校验:上面的 facts 标记必须与 `output/luminol/LUMINOL.BIN` 一致,重编译后忘改本页会直接 FAIL。
-> **读文档的规则**:一次只读一个文件的指定章节(见 §5 路由表),不要通读 `notes/`(共 ~740 KB)。
+> 本页由 `make doctor` 与 `make docs-check` 自动校验。
+> **读文档规则**：按 §4 路由表只读对应 1 篇的指定章节，不要通读全库。
 
-## 1. 这是什么
+## 1. 仓库定位与分工
 
-**Luminol** = 松下 LUMIX **DC-S5**(V2.90)的自定义固件研究项目:
-- 一个 1,382 B 常驻 **SD 模组加载器**(`0x06351000`)+ 从 SD 卡加载的 `LUMINOL.BIN` 控制中心(壁纸/自定义音效/规格解锁/3D LUT/调试报告)。
-- 一个全系统 **QEMU `pvc03v`** 模拟器(跑官方固件链),用来在不碰真机的情况下做回归。
-- 完整解密 + 重建的参考源码、防砖/救砖手册。
+| 仓库 | 本地路径 | 远端 | 职责 |
+|---|---|---|---|
+| **研究仓库（本仓库）** | `/work` | `mide233/lumix_s5_research` | **DC-S5 V2.90 底层逆向知识库（精简 10 篇）、14 模块 C 参考源码 (`src/`)、全系统 QEMU `pvc03v` (`qemu/`)、Service-USB 取证工具 (`tools/`) 与只读真机转储 (`output/`)** |
+| **正式产品仓库** | `/work/playground/Luminol` | `LumiMod/Luminol` | **正式 Luminol 固件、Safe-Updater v2.1 底座、`S5_DK.BIN` 核心运行时、`16 MiB` 官方动态 DRAM 堆 (`s5_heap`)、USB-C PTP DevLink、`.s5p` 插件套件与 5-Gate 自动化测试** |
 
-## 2. 铁律(违反即停,先问人)
+> 旧版单片原型（`luminol/`、`tools/luminol_*.py`、旧定制打包器、`notes/archive/` 及 `output/` 中 285 MiB 废弃构建产物）均已清理（历史留存于 git log）。**固件与插件开发请直接在 `playground/Luminol/` 进行。**
 
-1. **不改** `official_firmware/`、`output/decrypted/`;**不刷 NAND**(`loader1/2/3`、`eep_*`、`dram_sleep`、`usbcharge`);**不 `git push`**。
-2. `qemu/pvc03v.c` 必须与 `tools_re/qemu-8.2.2/hw/arm/pvc03v.c` **逐字节一致**(doctor 检查)。
-3. `notes/QEMU_PHASE5_READONLY.md` 保持**未追踪**(doctor 检查)。
-4. 不要调用官方 `0x068324CB`(640 KiB 提交,曾污染 `lens_hist` 并致真机重启);持久化只走 SD / RAM 影子 / 512 B `commit-lite`。
-5. 不动 `luminol_cfg_t`:`sizeof==64`、`version==1`、哨兵 `0x062BA1FE==0xDF19`。
-6. 模块 `__bss_end < 0x06380000`;固定 scratch 地址必须登记;**`0x0F000000..` 与 `0x8F000000..` 是同一块 DRAM**,且 `0x8F000000..0x8F800000` 是官方活跃音频池,**不能随便当测试内存用**。
-7. 测试只用 `/tmp` 下的私有 flash 副本(`prepare_private_flash()`);测试里不得硬编码模块 `.bss` 地址(用 `elf_symbols()`)。
-8. 只做本地 commit;结论必须带证据标签:**【已实测】/【代码推导】/【待验证】**。
+## 2. 铁律（违反即停）
 
-## 3. 当前状态(仓库 HEAD)
+1. **严禁修改** `official_firmware/` 与 `output/decrypted/`；**严禁删除** `output/` 中的唯一真机 RAM/NAND 转储（`s5_*_ram.bin`、`s5_flash_*.bin`、`output/qemu/resource_real.bin`）。
+2. **严禁刷写** `loader1/2/3`、`eep_*`、`dram_sleep`、`usbcharge`；严禁在 SD 卡放置 `MC801e.upd`；变更固件前必读 [`notes/RECOVERY_AND_SAFETY.md`](notes/RECOVERY_AND_SAFETY.md)。
+3. `qemu/pvc03v.c` 必须与 `tools_re/qemu-8.2.2/hw/arm/pvc03v.c` **逐字节一致**（`make doctor` 强检）；修改 `pvc03v.c` 后请同步至 `playground/Luminol/qemu/pvc03v.c`。
+4. 仅本地提交（未经明确授权不 `git push`）；所有结论标注证据等级（**【已实测】/【反汇编】/【QEMU】/【待验证】**）。
 
-| 项 | 值 |
-|---|---|
-| `LUMINOL.BIN` | 34,488 B,payload 36,444 + BSS 7,335,`CRC32=0xc8eddded`,`__bss_end=0x0637EB03`,余量 5,373 B |
-| 持久化(默认) | `persist_mode=2` **SD + AUTO**:瞬时写 `\LUMINOL\LUMINOL.CFG` + 官方 `eep_ow` RAM 影子,**0 次直接 NAND 写**;`1`=RAM ONLY;`0`=显式 512 B EEP LITE(仅 `L=109/110`) |
-| 回归 | `make doctor` 全 PASS;`make test-qemu` 5/5 PASS(phase2/commit-lite/menu/phase5/phase6) |
-| 真机 | 真机安装的是 **Phase 4(3,640 B)**;Phase 5/6/SD+AUTO 真机测试中(已发现并修复 1 个 Hub 重入锁死,见 DEBUG_CARDS C4) → 见 [REAL_HARDWARE_TEST_PLAN.md](notes/REAL_HARDWARE_TEST_PLAN.md) |
-| 未决 | 真机验证 SD+AUTO(首次建目录/拔电池恢复/关机同步);QEMU 无 SDHI,SD 路径仅用 Cortex-A7 内存 VFS mock 验证 |
+## 3. 当前同步基线与研究待办
 
-## 4. 六条命令(在 `/work`)
+- **正式仓库同步点**：`LumiMod/Luminol` `main @ 34dd9f2`（PR #10 合并：三层内存架构 + `16 MiB` 官方 1.75 GiB DRAM 堆实机验收）。
+- **`qemu/pvc03v.c` 一致性**：`/work/qemu/pvc03v.c` == `tools_re/qemu-8.2.2/hw/arm/pvc03v.c` == `playground/Luminol/qemu/pvc03v.c`（逐字节一致）。
+- **已同步回流实证**（详见 [`notes/VERIFIED_FACTS.md`](notes/VERIFIED_FACTS.md) §13 & [`notes/DC_S5_FIRMWARE_KNOWLEDGE_MAP.md`](notes/DC_S5_FIRMWARE_KNOWLEDGE_MAP.md) §16）：官方 1.75 GiB DRAM 分配器（`0x067E2E80` 族）、48 kHz 音频时钟（`0x064C034A`）、CDU JPEG（`0x06890D38`）、RTOS `ter_tsk`/`0x0640308A`、VFPv4-D32/NEONv2、USB-C PTP（`0x07F6943E`）、`07_postboot3` `4.92 MiB` 尾洞、6K Open Gate / 400M ALL-I。
+- **后续纯研究待办（反哺正式仓库）**：
+  - **P1**：QEMU `pvc03v` 块级 SDHI（`0x7C300000`）建模，使 L3 全启动链可直接挂载真实 FAT32/exFAT SD 镜像；
+  - **P1**：Core-3 Linux 3.18.18 核间 IPC 与无线/网络子系统逆向（Wi-Fi / BLE / PTP-IP）；
+  - **P2**：`07_postboot3` VCL 视频内存池（`0x0773E3A0`）与 NAND 剩余芯片 ID / 协处理器私有流分析；
+  - **P3**：QEMU 传感器帧注入与 USB 设备控制器建模。
+
+## 4. 常用命令与任务路由
 
 ```sh
-make doctor           # <2 s 静态预检,必须先全 PASS
-make module           # 零警告重建 LUMINOL.BIN
-make repro            # 最小复现(PHASE=p6|p5),调试迭代用这个
-make test-commit-lite # 持久化 NAND 迹证明(~16 s)
-make test-wallpaper   # 壁纸解码器:JPEG 各采样格式 + BMP + 拒绝用例(~150 s,首跑)
-make test-qemu        # 全部 5 套规范回归(~5.5 min;不是迭代循环,失败即停)
-make docs-check       # 文档链接/孤儿/facts 校验
+make doctor         # <1 s 静态体检（pvc03v 一致性 / 核心转储 / 文档完整性 / git 卫生）
+make docs-check     # 校验全部活跃文档断链与孤儿文档
+make qemu-build     # 编译 tools_re/qemu-build/qemu-system-arm (pvc03v)
+make qemu-smoke     # 45 s 全启动链 QEMU UI 冒烟
+make test-svc       # QEMU 带外服务通道 PVC03V_SVC=1 自检
 ```
-失败会生成 `/tmp/luminol_failures/<ts>_<suite>_<rc>/`,先看其中的 `SUMMARY.md`。
-
-## 5. 任务路由表(只读右列的指定章节)
 
 | 我要… | 读这个 | 章节 |
 |---|---|---|
-| **排错 / 某测试挂了** | [DEBUG_CARDS.md](notes/DEBUG_CARDS.md) | 按症状找卡片 |
-| 跑/写测试、理解 SVC/GDB 协议 | [LUMINOL_DEV_HARNESS_AND_ASSETS.md](notes/LUMINOL_DEV_HARNESS_AND_ASSETS.md) | §1 工作流、§3 协议 |
-| 新增功能、需要内存/scratch | [LUMINOL_STABILITY_PLAYBOOK.md](notes/LUMINOL_STABILITY_PLAYBOOK.md) | §0.3 六铁律、§1 内存图、§12 速查、§9 提交清单 |
-| 改保存/配置/持久化 | [OFFICIAL_SETTINGS_PERSISTENCE.md](notes/OFFICIAL_SETTINGS_PERSISTENCE.md) | §0 结论、§14 SD+AUTO |
-| 改模块代码/ABI | [luminol/README.md](luminol/README.md) + `luminol/include/luminol_api.h` | 全文(短) |
-| 刷机/改固件/救砖 | [RECOVERY_AND_SAFETY.md](notes/RECOVERY_AND_SAFETY.md) | **全文必读** |
-| **使用某功能 / 准备真机测试**(壁纸、自定义音、LUT…) | [LUMINOL_USER_GUIDE.md](notes/LUMINOL_USER_GUIDE.md) | 对应功能章节 |
-| 真机验证 | [REAL_HARDWARE_TEST_PLAN.md](notes/REAL_HARDWARE_TEST_PLAN.md) | Batch 1 起 |
-| 查某个固件地址/子系统 | [DC_S5_FIRMWARE_KNOWLEDGE_MAP.md](notes/DC_S5_FIRMWARE_KNOWLEDGE_MAP.md) | §0 排障清单、§8 地址索引 |
-| 查 NAND/FTL/擦写 | [NAND_CONTROLLER_AND_LAYOUT.md](notes/NAND_CONTROLLER_AND_LAYOUT.md) | §0、§5、§7 |
-| 两文档冲突时 | [VERIFIED_FACTS.md](notes/VERIFIED_FACTS.md) | 以它为准 |
-| 找任何其它文档 | [notes/INDEX.md](notes/INDEX.md) | 分层目录 |
-
-## 6. 仓库地图
-
-| 目录 | 内容 |
-|---|---|
-| `luminol/` | **主产品代码**:`firmware/`(常驻 stub)、`mod/`(控制中心,6 个 C 模块)、`include/`(ABI/cfg) |
-| `tools/` | 测试基础设施(`luminol_test_{support,doctor,runner}.py` + 6 个套件)、打包器 `mk_*.py`、相机 USB 工具;见 [tools/README.md](tools/README.md) |
-| `qemu/` | `pvc03v.c` 模拟器源与构建/运行脚本;见 [qemu/README.md](qemu/README.md) |
-| `notes/` | 全部知识库(`INDEX.md` 为入口;`archive/` 为历史) |
-| `src/` | 14 模块固件重建参考源码 |
-| `payloads/` | Service-USB 暂存载荷(`s5_upd_*.c`) |
-| `analysis/` | 分区/psm 类型表 JSON |
-| `output/`(gitignore) | 构建产物、解密分区、QEMU flash、真机转储(**唯一数据,勿删**) |
-| `official_firmware/`(gitignore) | 官方包(**只读**) |
-| `playground/`、`third_part_information/`、`tools_re/` | 外部参考仓库/截图/QEMU 源码与 Ghidra(**不要在其中开发**) |
-
-## 7. 给小上下文模型的工作方式
-
-1. 开工先 `make doctor`;不过就先修它,**不要**启动 QEMU。
-2. 一个假设一次实验;**连续两次假设失败 → 停止改代码**,加 telemetry 或读反汇编。
-3. 先落盘证据再断言;失败现场在 `/tmp/luminol_failures/`。
-4. 改了模块 → `make module && make doctor`;改了测试 → 先单跑该套件再跑 `make test-qemu`。
-5. 收尾:`make doctor`、`make docs-check`、`git status`(确认只含预期文件)。
-6. 新增知识 **写进现有文档对应章节**,并在 `notes/INDEX.md` 登记;不要新建"交接/审计/总结"类散文。
+| 开发 / 调试正式 Luminol 固件、DevLink 或 `.s5p` 插件 | `playground/Luminol/AGENTS.md` | 全文（短） |
+| 查真机与反汇编实证总账（冲突以此为准） | [`notes/VERIFIED_FACTS.md`](notes/VERIFIED_FACTS.md) | §0–§13（**§13 为最新同步**） |
+| 查固件架构、内存所有权与子系统地址 | [`notes/DC_S5_FIRMWARE_KNOWLEDGE_MAP.md`](notes/DC_S5_FIRMWARE_KNOWLEDGE_MAP.md) | §0、§4–§5、§8 & **§16** |
+| 查 NAND 控制器、稀疏 FTL 与擦写路径 | [`notes/NAND_CONTROLLER_AND_LAYOUT.md`](notes/NAND_CONTROLLER_AND_LAYOUT.md) | §0、§2、§5、§7 |
+| 查官方设置持久化与 `eep_ow` 刷盘机制 | [`notes/OFFICIAL_SETTINGS_PERSISTENCE.md`](notes/OFFICIAL_SETTINGS_PERSISTENCE.md) | §0、§2、§14 |
+| 查刷机红线与四通道救砖 | [`notes/RECOVERY_AND_SAFETY.md`](notes/RECOVERY_AND_SAFETY.md) | **全文必读** |
+| 改 / 跑 QEMU `pvc03v` 与外设硬件事实 | [`qemu/README.md`](qemu/README.md) + [`notes/QEMU_HW_MODEL_FACTS.md`](notes/QEMU_HW_MODEL_FACTS.md) | 对应外设章节 |
+| 查 boot 链 / program / exFAT / PSM / Linux 逆向细节 | [`notes/RE_SUBSYSTEMS.md`](notes/RE_SUBSYSTEMS.md) | 按目录跳节 |
+| 查 48 分区解密逐项结构 | [`notes/DECRYPTED_PRODUCTS_ANALYSIS.md`](notes/DECRYPTED_PRODUCTS_ANALYSIS.md) | 按分区查表 |
+| 查全部 10 篇文档目录与高频地址速查 | [`notes/INDEX.md`](notes/INDEX.md) | 全文 |
+| 查 Service-USB / 离线逆向工具 | [`tools/README.md`](tools/README.md) | 按风险分级查表 |

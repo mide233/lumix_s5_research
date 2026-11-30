@@ -1430,7 +1430,7 @@ wallpaper hook restore → eep_ow 真机 A/B → 块级虚拟 SD → media event
 
 ## 14. EXP-01..04 实验结果（2026-11-29）
 
-四条 P0 实验的详细报告分别已归档在 [`archive/EXP01_06320000_CONSUMERS.md`](archive/EXP01_06320000_CONSUMERS.md)、[`archive/EXP02_PAGE_COMPOSITOR_FB.md`](archive/EXP02_PAGE_COMPOSITOR_FB.md)、[`archive/EXP03_AUDIO_POOL_MAP.md`](archive/EXP03_AUDIO_POOL_MAP.md)、[`archive/EXP04_SDHCI_MEDIA_TIMEOUT.md`](archive/EXP04_SDHCI_MEDIA_TIMEOUT.md)。本节只汇总对二次开发最直接的结论。
+四条 P0 实验的原始日志（`EXP01_06320000_CONSUMERS`、`EXP02_PAGE_COMPOSITOR_FB`、`EXP03_AUDIO_POOL_MAP`、`EXP04_SDHCI_MEDIA_TIMEOUT`）保存在 git 历史中；本节汇总全部对二次开发最直接的结论。
 
 ### 14.1 EXP-01：`0x06320000..0x06350400` 不是对象表，也不是空闲区
 
@@ -1479,3 +1479,21 @@ wallpaper hook restore → eep_ow 真机 A/B → 块级虚拟 SD → media event
 3. **EXP-03 真机**：录像/电影音频 canary，确认 `0x8F0E0000..0x8F1F0000` 是否可交给 SFX。
 4. **EXP-04 E1–E3**：先定位 SDHCI MMIO，再决定是否补 QEMU 模型。
 5. 所有结论继续按本文 §1 的证据等级标注；不要把 QEMU 实测直接当成真机结论。
+
+---
+
+## 16. 正式仓库 `LumiMod/Luminol` 新增已验证子系统地址索引（2026-11-30 同步）
+
+以下关键固件地址已由反汇编与 DC-S5 V2.90 实机双验证（唯一符号真源维护在正式仓库 `playground/Luminol/registry/s5_v29.json` 的 69 符号注册表中，完整实证见 [`VERIFIED_FACTS.md`](VERIFIED_FACTS.md) §13）：
+
+| 子系统 | 虚拟地址 (Thumb-2) | 角色与实证要点 |
+| :--- | :--- | :--- |
+| **1.75 GiB DRAM 分配器** | `0x067E2E80` / `0x067E2F40` / `0x067E30C8` / `0x067E310C` | `dram_alloc(size, tag, flags)` / `dram_free(h)` / `get_addr(h)` / `get_size(h)`；就绪标志 `0x08AB0F98 == 1`，状态表 `0x08AB103C`，1,000 槽句柄表 `0x090504A8`；`tag=1` 分配 Bank 0 Cached (`0x0FC00000..0x3FFFFFFF`)，实机已验证 `16 MiB` 批发与关机回收 |
+| **RTOS 任务控制** | `0x0640308A` / `0x0658E418` | 任务返回进入 `0x0640308A` 自动转 `DORMANT`；`0x0658E419` (Thumb) 为 `ter_tsk(tid)`（固件未链接 `del_tsk`） |
+| **VFPv4/NEON 上下文** | `0x068E4684..0x068F9CFC` | μITRON 完整保存/恢复 `d0..d31` 与 `FPSCR`（需 `-mfloat-abi=softfp`） |
+| **CDU JPEG 编码器** | `0x06890D38` (`BL 0x068243C0`) | 静态拍照唯一 100% 命中编码入口（6000×4000 / 1920×1280 / 1620×1080 / 160×120） |
+| **USB-C PTP 派发点** | `0x07F6943E` (`BL 0x07F81578`) | `09_postboot5` PTP 命令派发调用点，Luminol DevLink 热加载与实时内存/文件服务入口 |
+| **48 kHz 音频定时器** | `0x064C034A` | SP804 Timer #3 常量 `0x44AA2` 实证 28 槽提示音硬件原生采样率为 `48,000 Hz` 16-bit mono |
+| **`07_postboot3` 尾洞** | `0x079FC000..0x07EE6FFF` (`4.92 MiB`) | 实机全工况验证未触碰（`0x07707000 == "LOAD"` 守卫），用作 `s5_heap` 兜底池 |
+| **热待机/电源关机** | `0x0644F9BE` (`dram_sleep`) | 电源拨杆关机入口，Luminol Core 用于纯内存拆卸 Hook、调用插件 `deinit`、归还 `16 MiB` DRAM 句柄 |
+| **原生 FDL 矢量字库** | `0x072A09B6` / `09BE` / `09F0` (`0x0B14BF4C`) | `05_postboot1` 矢量字库引擎，复用 `20_osdover` 全量 `20,902` 简中汉字 |

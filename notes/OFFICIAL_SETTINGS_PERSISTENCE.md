@@ -775,7 +775,7 @@ env PVC03V_FLASH_ALLOW_WRITE=1 PVC03V_FLASH_SAVE=/tmp/eepq2/saved.bin \
 
 - **Case 1 (`RAM ONLY`, `persist_mode=1`)**：`rc=0`，**`PROGRAM=0`, `ERASE=0`**，RAM A/B 均更新 `save_count=1`、CRC 合法、`0xDF19` 完整。**【已实测】**
 - **Case 2 (`EEP LITE`, `persist_mode=0`)**：`rc=0`，**精确 `PROGRAM=128`, `ERASE=2`**，擦除物理块仅 `page 10944`（`phys blk 171 = L=109 eep_ow_a @ 0x1FE0000`）与 `page 11072`（`phys blk 173 = L=110 eep_ow_b @ 0x2000000`）；FTL 对两个块各做一次 64 页 COW 搬移，**零触碰 `history`（`L=115..116`）、零触碰 `lens_hist`（`L=117..119`）、零触碰 `eep_act`、零进入 `0x073113EC`**。**【已实测】**
-- **QEMU `PVC03V_FLASH_ALLOW_WRITE=1` 已知限制**：`pvc03v` 伪造芯片 ID `0x98/0xD3`（8000 块级），而 `flash_full.bin` 仅 1024 块（65,536 页）；启动期开写会因 FTL 预擦 `page 65536` 越界触发 `st[+0x0A]=0x30`（开 `PVC03V_NAND_EXTEND=1` 则启动期遍历 7,500+ 块耗时过长）。因此 QEMU 侧以 `PVC03V_NAND_TRACE=1` 验证完整硬件控制器命令流，**真机仍须按 [`REAL_HARDWARE_TEST_PLAN.md`](REAL_HARDWARE_TEST_PLAN.md) 做真机复测**。**【已实测 / 待真机验证】**
+- **QEMU `PVC03V_FLASH_ALLOW_WRITE=1` 已知限制**：`pvc03v` 伪造芯片 ID `0x98/0xD3`（8000 块级），而 `flash_full.bin` 仅 1024 块（65,536 页）；启动期开写会因 FTL 预擦 `page 65536` 越界触发 `st[+0x0A]=0x30`（开 `PVC03V_NAND_EXTEND=1` 则启动期遍历 7,500+ 块耗时过长）。因此 QEMU 侧以 `PVC03V_NAND_TRACE=1` 验证完整硬件控制器命令流，实机持久化现统一由正式仓库 `LumiMod/Luminol` 的 A/B 乒乓 KV（`A:\S5_UD_A/B.BIN`）零 NAND 写实现。**【已实测】**
 
 ---
 
@@ -883,6 +883,6 @@ env PVC03V_FLASH_ALLOW_WRITE=1 PVC03V_FLASH_SAVE=/tmp/eepq2/saved.bin \
 | 现象 | 真正原因 | 该做什么 |
 |---|---|---|
 | 相机某些设置不生效 / 菜单显示异常 | 多半是 `eep_ow` **内存影子**里的旧值，不是 NAND 残留 | 官方「恢复默认设置」（方案 C） |
-| Hub 里设置保存后重启丢失 | 检查 SD 上 `\LUMINOL\LUMINOL.CFG` 是否存在、是否 64 B；无卡时新版只在内存生效 | 见 [DEBUG_CARDS.md](DEBUG_CARDS.md) C7 |
+| 历史原型设置保存后重启丢失 | 检查 SD 上配置是否落盘；正式版 `LumiMod/Luminol` 已改用 A/B 乒乓 KV (`A:\S5_UD_A/B.BIN`) | 见正式仓库 `playground/Luminol/docs/DEVKIT_ENGINEERING_GUIDE.md` §3.4 |
 | 只是想把 Luminol 痕迹清干净 | NAND 上的 512 B 残留无害且不可见 | 方案 A 或 B |
 | 相机出现真正的硬件异常（对焦/测光不准等） | **与 Luminol 无关**（`eep_adj`/`eep_fix` 从未被改） | 送官方检修，不要再刷第三方固件 |

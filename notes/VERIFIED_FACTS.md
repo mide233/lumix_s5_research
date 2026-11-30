@@ -1,8 +1,8 @@
 # S5 真机已验证事实（VERIFIED FACTS）
 
-> 创建：2026-11-24（probe 轮1 实测后）；**最近更新：2026-11-27（补充 QEMU 硬件实证索引 & 校正产物路径）**  
+> 创建：2026-11-24（probe 轮1 实测后）；**最近更新：2026-11-30（同步正式仓库 `LumiMod/Luminol` `main @ 34dd9f2` 的全部实机与反汇编实证）**  
 > 原则：**本文档只收录真机或固件反汇编/仿真交叉实证过的结论**，每条附证据。与旧文档冲突时以本文档为准。  
-> 旧约定作废声明见 §6。相关：`notes/SD_MODLOADER_PLAN.md`（Luminol 架构与计划）、`notes/RECOVERY_AND_SAFETY.md`（防砖与四通道恢复）、`notes/DECRYPTION_WORKLOG.md`（解密记录）、`notes/QEMU.md`（QEMU 硬件模型与外设寄存器实证）。
+> 旧约定作废声明见 §6。相关：`notes/RECOVERY_AND_SAFETY.md`（防砖与四通道恢复）、`notes/DECRYPTION_WORKLOG.md`（解密记录）、`notes/QEMU.md`（QEMU 硬件模型与外设寄存器实证）、正式固件仓库 [`LumiMod/Luminol`](https://github.com/LumiMod/Luminol)（本地 `playground/Luminol/`）。
 
 ---
 
@@ -147,7 +147,7 @@ r3 = start_lba     （SDHC 卡地址=扇区单位）
 - 表物理地址 **0x86E35100**，28 项 × 32B：`+0`=id、`+4`=采样地址、`+0x14`=PCM 字节数、`+0x18`=配置指针。
 - **播放时实时读表 → 改 RAM 表项立即生效**（不改固件的声音自定义已实证）。
 - ID1=半按对焦音（实测）；ID20≠快门；快门在表内（28 项全改同 PCM 则全变）。
-- 采样格式：44100Hz 单声道 s16le；+0x14 写字节数（=点数×2）。
+- 采样格式：~~44100Hz~~ **已于 2026-11-30 反汇编+真机修正为原生 48,000 Hz 单声道 s16le**（`0x064C034A` SP804 Timer #3 常量 `0x44AA2 = 281,250 ticks/page @ 27 MHz`，详见 §13）；+0x14 写字节数（=点数×2，128 B 对齐，尾须补 `>= 2,048 B` 全零静音防环形 DMA 爆音）。
 
 ## 8. 固件/key 相关实证（2026-11-24）
 
@@ -218,7 +218,39 @@ r3 = start_lba     （SDHC 卡地址=扇区单位）
   - 在 `program.bin` 中定位并经 **QEMU + 真机实测双闭环**验证了独立于 `postboot`/`osdover`/UI 的**早启动紧急 SD 盲刷通道**（`0x063C8A58 → 0x063C8BE2 → 0x063CA7A6`）：
     - 真机实测按键 GPIO：`0x7F080420` (`raw 0x2000`) = **`AF-ON`**，`0x7F080050` (`raw 0x0400`) = **`PLAY`（回放键）**；左肩驱动模式拨盘 5 档实测：`单拍=670→2`（`AF-ON + PLAY` 进通道 3 服务模式 `0x062B5C26=2`）、`连拍I=490→0`、`连拍II=319→7`（`AF-ON + PLAY + SD` 置 `0x08AA96F4=1`，实证为 **L 卡口镜头强制刷机/镜头救砖模式**：`0x068C5646` 跳过 `.lin` 镜头型号/版本校验返回 `0x33` 强制放行，并屏蔽坏镜头 AF/OIS 报错）、`定格动画=160→4`、**`自拍计时=0→3`**（`AF-ON + PLAY` + SD 插卡进**通道 4 机身盲刷**）。
     - 通道 4 在加载 `osdover`/`postboot` 前自动依次挂载槽 1 (`a:\`) / 槽 2 (`b:\`) 并盲刷 `MC801e.upd` 或 `MC801.upd`（`req->min_ver=0` **完全绕过版本门**；真机实测 `S5___V28.bin` 改名 `MC801.upd` 成功盲刷：黑屏约 30 秒 + 蓝灯慢闪 → 自动重启正常开机，FTL `L=215` 更新至 `P=353`；QEMU 实测 `osdover` 448 页清零变砖仍零崩溃进入）。原厂零补丁永久可用。
-- **Luminol 常驻 SD 加载器真机实证（2026-11-27）**（详见 `notes/SD_MODLOADER_PLAN.md` 与 `luminol/README.md`）：
-  - **不可变 ROM 洞 & `dram_sleep` 启动锁存实证**：`0x06351000..0x0635F000`（56 KiB 全 `0xFF`，`program.bin == s5_program_ram.bin`，全镜像 0 引用，MMU `XN=0, AP=3`）用于驻留 1,382 B Luminol Stub（`data=0, bss=0`）；**实机完全下电实证发现 `0x06370000..0x063AFFFF` 会跨下电保留（稀疏零块不被 NAND 重载 / 受休眠区保留），而 `program.bin` 代码区（`0x06351000`、`0x068A35A6`）每次重启均从 NAND 全新重载**，因此 `once_flag`/`mount_calls` 必须置于 **`0x06351FF0`**（NAND 中为 `0xFFFFFFFF`，随 `program.bin` 同步复位），`0x06370000` 仅作运行时 `ctx` 与 252 KiB 模块运行窗（`0x06371000`）。
-  - **绿区挂载 Hook & 官方 VFS API**：正常模式存储任务两处 `bl 0x065d3fba`（`vfs_mount`）调用点为 `0x0646F8DC`（`64f16dfb`）与 `0x0646FE98`（`64f18ff8`），挂载返回 0 时驱动器表已就绪且无调用者持锁；官方 VFS 文件包装位于 `0x0685C661`（`open`）/ `0x0685C813`（`close`）/ `0x0685C821`（`read`）/ `0x0685C851`（`write`）/ `0x0685C881`（`seek`）/ `0x0685C905`（`size`），原生支持 FAT32 + exFAT + `a:\` / `b:\`。
-  - **当前真机基线（当前 `main`；真机验收 @ `104d994`，2026-11-27）**：机身永久运行 **Luminol `Ver.2.0`（`0x0200`）+ 菜单项「`原神，启动!`」+ Plan B + 1,382 B 绿区常驻 SD 加载器**（`output/luminol/S5___V20_luminol.bin`，`CRC32=0x3d402b2f`，`once_flag @ 0x06351FF0` 跨完全下电/`dram_sleep` 稳定重载）+ **Phase 4 控制中心（`mod_luminol_menu.c`, 3,640 B `LUMINOL.BIN`）**，对焦 hook 原厂纯净（`f0b591b00d460446`）；实测零 USB、完全下电冷启自动加载并执行 `a:\LUMINOL.BIN`，控制中心渲染/交互/电源开关即时退出及官方 `eep_ow` A/B 持久化（`0x062BA000..0x062BA1FD` + `0x068324CB`，严守哨兵 `0x062BA1FE == 0xDF19`）全部真机验收通过；按住 `Q.MENU`（`0x7F08106C` bit 4 active-low）或拔卡即可 1 秒回纯净状态，官方 `S5___V29.bin` 一键回滚与通道 3/4 100% 完好。
+- **历史原型注（Luminol v1 常驻加载器，2026-11-27，现已归档）**（历史计划归档至 `notes/archive/SD_MODLOADER_PLAN.md`）：
+  - **不可变 ROM 洞 & `dram_sleep` 启动锁存实证**：`0x06351000..0x0635F000`（56 KiB 全 `0xFF`，`program.bin == s5_program_ram.bin`，全镜像 0 引用，MMU `XN=0, AP=3`）曾用于早期 1,382 B 单片原型；**实机完全下电实证发现 `0x06370000..0x063AFFFF` 会跨下电保留，而 `program.bin` 代码区（`0x06351000`、`0x068A35A6`）每次冷启均从 NAND 全新重载**。
+  - **绿区挂载 Hook & 官方 VFS API**：正常模式存储任务两处 `bl 0x065d3fba`（`vfs_mount`）调用点为 `0x0646F8DC`（`64f16dfb`）与 `0x0646FE98`（`64f18ff8`）；官方 VFS 文件包装位于 `0x0685C661`（`open`）/ `0x0685C813`（`close`）/ `0x0685C821`（`read`）/ `0x0685C851`（`write`）/ `0x0685C881`（`seek`）/ `0x0685C905`（`size`）。
+  - **架构演进**：旧单片 `0x06351000` / `LUMINOL.BIN` 原型已于 2026-11-30 由正式仓库 [`LumiMod/Luminol`](https://github.com/LumiMod/Luminol) 的模块化三层 DevKit 架构（Safe-Updater v2.1 + `S5_DK.BIN` + `.s5p` 插件 + `16 MiB` 官方动态 DRAM 堆 + USB-C PTP DevLink）完全取代，详见下方 §13。
+
+---
+
+## 13. 正式仓库 `LumiMod/Luminol` 实机与反汇编核心实证同步（2026-11-30，`main @ 34dd9f2`）
+
+以下结论均已在正式仓库 `LumiMod/Luminol`（本地 `playground/Luminol/`）经反汇编、QEMU 7 套件与 **DC-S5 V2.90 实机** 交叉验证：
+
+### 13.1 官方 1.75 GiB 统一动态 DRAM 分配器（`0x0646ADF0` / `0x067E2E80` 族）【已实测】【反汇编】
+- **全系统共享池**：开机早期由 `uiTSK001`（`0x063C8982 → 0x067E2E5C → 0x0646ADF0`）**一次性**初始化（模式切换不会清空），覆盖物理地址 `0x0FC00000..0x7FFE0000`（`0x703E0000 B = 1,795.875 MiB ≈ 1.75 GiB`，39 个超级块，开机仅静态占 8 槽约 `17.26 MiB`）。
+- **状态与句柄表**：初始化就绪标志位于 **`0x08AB0F98`**（实机直读 `== 1`）；分配器状态头位于 `0x08AB103C`（实机直读 7 个 tag 类、`0x27` = 39 超级块）；全局句柄表位于 `0x090504A8..0x090B9A78`（上限 **1,000 槽**，`stride = 0x1B0`）。外层 API 自动加解 RTOS 互斥锁 `0x0668076C(0x14)` / `0x066807E4(0x14, ...)`，且全部在 49 保护区外。
+- **4 个已核验 Thumb-2 API**：
+  - `0x067E2E80`: `uint32_t dram_alloc(uint32_t size, uint32_t tag, uint32_t flags)` — 失败返 `0` 或 `>= 0xFFFF0000`（如未初始化返 `0xFFFF00FE`）。
+  - `0x067E2F40`: `uint32_t dram_free(uint32_t handle)`
+  - `0x067E30C8`: `uint32_t dram_get_addr(uint32_t handle)`
+  - `0x067E310C`: `uint32_t dram_get_size(uint32_t handle)`
+- **Bank 0 vs Bank 1 铁律**：`tag = 1`（Class 0）从 Superblock 0 向上分配 **Bank 0 Cached RWX**（`0x0FC00000..0x3FFFFFFF`），CPU 可直接按低 VA 访问；`tag = 0x11 / 0x31` 从 Bank 1 向下分配（`>= 0x40000000` 无低 VA 映射，必须拒绝或经 `+0x80000000` 访问）。
+- **实机验证**：Luminol Core (`s5_heap`) 采用「单句柄批发 `16 MiB`（`tag=1, flags=0`）+ 内部 64B 对齐 Best-Fit 零售 + `0x07200000` (`"S5HP"`+CRC32) 热重启防泄漏守卫」，实机成功获配 **`handle=0x19059AD8, base=0x10E00180, size=16,777,216 B`**，热卸载后 100% 合并归零，关机 `dram_sleep` 自动 `0x067E2F40` 归还。
+
+### 13.2 `07_postboot3` 尾洞、文件系统与 Cache 硬件约束【已实测】【反汇编】
+- **`07_postboot3` 尾洞**：`0x079FC000..0x07EE6FFF`（`5,156,864 B = 4.92 MiB`，`0x07707000 == "LOAD"` 守卫）实机验证在 24MP 拍照 / 录像 / 回放 / 休眠全程 100% `0xFF`，现作为 `s5_heap` 在 QEMU `-M none` 或早启动时的自动兜底池；`0x879F7900`（16 KiB）作 High-VA 跳板池。
+- **FAT32 8.3 硬约束 & `FS_OPEN` 标志**：`0x067DBF38 → 0x06678908` 仅支持严格 ASCII 8.3 文件名（`<= 32 GB` FAT32 SDHC 遇 LFN 必返 `0xA402`）；只读 `FS_OPEN (0x067DC0D4)` 必须传 **`0x0001`**（`0x0401` 返 `0xA403`）；写前必调 `FS_SEEK(fd, 0, 1)`。
+- **Cortex-A7 L1 D-Cache 线宽 = 64 B**：所有 SDMMC / 音频 / 显示 DMA 缓冲必须 **`aligned(64)`**（仅 32B 对齐会导致 `dcache_clean_inv` 污染同缓存行相邻全局状态）；DMP OpenVG 纹理与音频 DMA 需 **`128 B`** 对齐。
+
+### 13.3 RTOS 任务、SMP NEON、CDU JPEG、USB-C PTP 与视频解锁实证【已实测】【反汇编】
+- **μITRON 任务退出**：固件未链接 `del_tsk`；任务函数 `return` 后由原厂封装 **`0x0640308A`** 将 TCB 置回 `DORMANT`；**`0x0658E418`**（Thumb `0x0658E419`）为 `ter_tsk(tid)`。
+- **ARMv7-A VFPv4-D32 + NEONv2 & 3 核 SMP**：RTOS 上下文切换（`0x068E4684..0x068F9CFC`）完整保存/恢复 `d0..d31` 与 `FPSCR`；真机 15/15 NEON 自检 + 3 核 SMP 并发 `17³/33³` Direct-YCbCr 3D LUT 验收通过（必须 `-mfloat-abi=softfp`，严禁 `hard`）。
+- **CDU 硬件 JPEG 编码入口**：静态拍照（6000×4000 / 1920×1280 / 1620×1080 / 160×120）唯一 100% 命中入口为 **`03_program @ 0x06890D38 (BL 0x068243C0)`**（旧 `07_postboot3 @ 0x877537A2` 静态拍照 0 次触发）。
+- **原生 FDL 矢量字库**：`05_postboot1` (`0x072A09B6/09BE/09F0`，守卫 `*(void**)0x0B14BF4C != NULL`) + `20_osdover` 内置 `2,411` 基础字形 + **`20,902/20,902` 全量基本汉字**，可零 TTF 依赖直接渲染任意中英文。
+- **USB-C PTP DevLink**：`09_postboot5 @ 0x07F6943E (BL 0x07F81578)` 自愈挂接，支持 0.2 ms 延迟热加载/卸载 `.s5p`、实时内存/日志读取、OSD 抓屏与不限大小流式 SD 读写（`0x9D01..0x9D0B`）。
+- **音频 28 槽原生采样率**：反汇编 `0x064C034A` SP804 Timer #3 常量 `0x44AA2` 确认原生硬件采样率为 **48,000 Hz 16-bit mono**（取代早期 44.1 kHz 估算）。
+- **视频规格原地解锁**：校验 13 处固件锚点后原地写入 79 处（0 视频函数 Hook，含 `0x068261B6` 不限时 + 4 份等长联动表 + 6 处 `0x067E6DD8` MOV 跳转表），NTSC MOV 下实机解锁 **6K Open Gate (`5952×3968 23.98p`) / 5.9K (`5888×3312 23.98p`) 200M HEVC** 与 **6 组 4K/C4K/4K-A 400M 4:2:2 10-bit ALL-I**。
+- **Safe-Updater v2.1 与现行三层架构**：`0x070F8000` 机内硬门禁（`5,224 B`，锁死 48 处核心保护区 `1,965,678 B` + 23 硬锁分区）+ `0x070FA000` Stage-1 + SD 卡 `A:\S5_DK.BIN`（`0x07100000`, `256 KiB` 槽位）+ `A:\MODS\*.s5p`（`1,012 KiB` 3 段可合并竞技场 + `16 MiB` 官方动态 DRAM 堆）。
