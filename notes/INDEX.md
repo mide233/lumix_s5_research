@@ -1,26 +1,23 @@
-# S5 研究仓库文档索引（精简 10 篇）
+# S5 研究仓库文档索引（精简 7 篇）
 
 > 最后更新：2026-12-10 ｜ **总入口 [`START_HERE.md`](../START_HERE.md)**（分工 / 铁律 / 基线 / 待办 / 任务路由）
 > 校验：`make docs-check`（断链 / 孤儿文档）已并入 `make doctor`。**新增 `notes/*.md` 必须在本文登记，否则 doctor FAIL。**
 > 正式固件与 `.s5p` 插件开发文档见 [`LumiMod/Luminol`](https://github.com/LumiMod/Luminol)（本地 `playground/Luminol/docs/`）。
 
-## 1. 活跃文档目录（共 9 篇专题 + 本索引）
+## 1. 活跃文档目录（共 6 篇纯底层专题 + 本索引）
 
-冲突仲裁优先级：**[`VERIFIED_FACTS.md`](VERIFIED_FACTS.md)**（实机与反汇编交叉实证，含 §13 最新同步）> 其它专题文档。
+冲突仲裁优先级：**[`VERIFIED_FACTS.md`](VERIFIED_FACTS.md)**（实机与反汇编交叉实证，含 §13–§14 最新同步与勘误）> 其它专题文档。
 
 | 文件 | 定位 | 何时读 / 关键章节 |
 |---|---|---|
-| [`VERIFIED_FACTS.md`](VERIFIED_FACTS.md) | 权威实证总账 | 真机与反汇编实证结论；**§13–§14 同步了 `LumiMod/Luminol` 阶段性验收实证与 6 处历史误判勘误** |
-| [`DC_S5_FIRMWARE_KNOWLEDGE_MAP.md`](DC_S5_FIRMWARE_KNOWLEDGE_MAP.md) | 固件全景图 | §0 排障、§4–§5 内存所有权与安全区、§8 & **§16**（最新同步）子系统地址索引 |
-| [`RECOVERY_AND_SAFETY.md`](RECOVERY_AND_SAFETY.md) | 防砖与救砖手册 | 刷机/改固件前**必读**：四级故障边界、四条救砖通道（含通道 4 盲刷）、不可刷分区红线 |
+| [`VERIFIED_FACTS.md`](VERIFIED_FACTS.md) | 权威实证总账 | 真机与反汇编实证结论；**§13–§14 同步了 `LumiMod/Luminol` 阶段性验收实证、6 处历史误判勘误与保留底层地址** |
+| [`RECOVERY_AND_SAFETY.md`](RECOVERY_AND_SAFETY.md) | 防砖与救砖手册 | 刷机/改固件前**必读**：四级故障边界、四条救砖通道（含通道 4 盲刷与 L 卡口镜头强刷）、不可刷分区红线 |
 | [`NAND_CONTROLLER_AND_LAYOUT.md`](NAND_CONTROLLER_AND_LAYOUT.md) | NAND 与 FTL | 控制器寄存器、稀疏 FTL、`lens_hist` 簇、读写擦路径 |
-| [`OFFICIAL_SETTINGS_PERSISTENCE.md`](OFFICIAL_SETTINGS_PERSISTENCE.md) | 官方持久化机制 | `eep_ow` RAM 影子、关机刷盘、FTL 64 页整块写放大实证 |
-| [`QEMU.md`](QEMU.md) | `pvc03v` 仿真指南 | 全启动链架构、DMP OpenVG GPU、按键/定时器/服务通道回归说明 |
-| [`QEMU_HW_MODEL_FACTS.md`](QEMU_HW_MODEL_FACTS.md) | 硬件建模事实库 | `pvc03v` 内存图、GPU 寄存器/opcode、ADC·GPIO 按键映射逐项实证 |
+| [`OFFICIAL_SETTINGS_PERSISTENCE.md`](OFFICIAL_SETTINGS_PERSISTENCE.md) | 官方持久化机制 | `eep_ow` RAM 影子、关机刷盘、FTL 64 页整块写放大实证、64-bit VFS & `twai_sem` |
 | [`RE_SUBSYSTEMS.md`](RE_SUBSYSTEMS.md) | 子系统逆向合集 | 合并原 boot 链、`03_program`、exFAT、PSM/CGI、Core-3 Linux (`vmlinux`) 五篇逆向笔记 |
 | [`DECRYPTED_PRODUCTS_ANALYSIS.md`](DECRYPTED_PRODUCTS_ANALYSIS.md) | 48 分区结构表 | 官方 V2.90 全部解密分区逐项分析与映射 |
 
-其它入口文档：[`../README.md`](../README.md)、[`../START_HERE.md`](../START_HERE.md)、[`../tools/README.md`](../tools/README.md)、[`../qemu/README.md`](../qemu/README.md)、[`../src/README.md`](../src/README.md)。
+其它入口文档：[`../README.md`](../README.md)、[`../START_HERE.md`](../START_HERE.md)、[`../qemu/README.md`](../qemu/README.md)（已合并原 `QEMU.md` 与 `QEMU_HW_MODEL_FACTS.md`）、[`../tools/README.md`](../tools/README.md)、[`../src/README.md`](../src/README.md)。
 
 ---
 

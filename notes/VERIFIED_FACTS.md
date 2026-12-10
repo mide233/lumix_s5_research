@@ -2,7 +2,7 @@
 
 > 创建：2026-11-24（probe 轮1 实测后）；**最近更新：2026-12-10（同步正式仓库 `LumiMod/Luminol` `main @ cfb5296` 阶段性验收实证与 6 处历史误判勘误）**  
 > 原则：**本文档只收录真机或固件反汇编/仿真交叉实证过的结论**，每条附证据。与旧文档冲突时以本文档为准。  
-> 旧约定作废声明见 §6。相关：`notes/RECOVERY_AND_SAFETY.md`（防砖与四通道恢复）、`notes/DECRYPTION_WORKLOG.md`（解密记录）、`notes/QEMU.md`（QEMU 硬件模型与外设寄存器实证）、正式固件仓库 [`LumiMod/Luminol`](https://github.com/LumiMod/Luminol)（本地 `playground/Luminol/`）。
+> 旧约定作废声明见 §6。相关：[`RECOVERY_AND_SAFETY.md`](RECOVERY_AND_SAFETY.md)（防砖与四通道恢复）、[`../qemu/README.md`](../qemu/README.md)（QEMU `pvc03v` 硬件模型、DMP GPU 寄存器与外设实证）、正式固件仓库 [`LumiMod/Luminol`](https://github.com/LumiMod/Luminol)（本地 `playground/Luminol/`）。
 
 ---
 
@@ -192,7 +192,7 @@ r3 = start_lba     （SDHC 卡地址=扇区单位）
 
 ## 11. QEMU 端到端仿真交叉实证的硬件事实（2026-11-25..27）
 
-以下硬件寄存器与外设事实已由官方 V29 固件二进制反汇编 + `qemu/pvc03v.c` 端到端全 UI 交互验收双向验证（完整映射与调试说明见 `notes/QEMU.md`）：
+以下硬件寄存器与外设事实已由官方 V29 固件二进制反汇编 + `qemu/pvc03v.c` 端到端全 UI 交互验收双向验证（完整内存图、DMP 寄存器与调试说明见 [`../qemu/README.md`](../qemu/README.md)）：
 
 - **2 GiB DDR 内存布局**（表 `0x06FF11B0`）：Bank 0 `0x80000000..0xBFFFFFFF`（低别名 `0x00000000..0x3FFFFFFF`），Bank 1 `0xC0000000..0xFFFFFFFF`（别名 `0x40000000..0x6FFFFFFF`）。
 - **26 路 SP804 定时器**（表 `0x06FF2A50` / IRQ 映射 `0x06FF1240`）：`0x7F020000 + (ch/2)*0x1000 + (ch%2)*0x20` → GIC INTID `36..61`；AVIO VD INTID `196/230/231/232/233`、Sensor SOF/EOF VD INTID `192/193`。
@@ -269,3 +269,18 @@ r3 = start_lba     （SDHC 卡地址=扇区单位）
 | **4** | 外设、协处理器与内核归属误判 | ① `0x08AB472C` 实为 7 路 **PL022 SPI**（非 UART）；② `0x7F058000..0x7F058400` 实为 5 路 **I²C**；③ `usbcharge` 实为 **STM32 Cortex-M0**（非 F1/M3）；④ `41_hm_c_ddr` 实为 **CEVA-XM4 DSP @ `0x84268000`**；⑤ 主系统为 **3 核 RTOS（ThreadX SMP 内核 + μITRON/T-Kernel OSAL）+ Core 3 Linux 3.18.18**（非 4 核纯 ThreadX）；⑥ `0x06549C14` 实为 PMIC GPIO，`0x066C23AC` 实为 `wai_sem`，`0x06479F66` 实为 `set_tsk_aff`。 |
 | **5** | 救砖与更新器细节遗漏 | ① 通道 4 **严禁使用 `MC801e.upd`**（会跳过 Phase C 永久擦除 `eep_adj` 校准），且须待 `TID 254` 校验完全部 5 个 `postboot1..5` 后解阻塞、Slot 1 有卡绝不回退 Slot 2；② `hdr+0x40` 为 IEEE CRC32（非 SHA-256）；③ `0x0631801C=1` 为放行；④ Safe-Updater v2.1 将 ECDSA 绕过点升级至 `0x068C704E` 并锁死 `0x068C70A4`。 |
 | **6** | 音频 ID 1/2/3 与缓存别名 | ID 1/2/3 由 SP804 Timer #3 按 `1×size` 停止（原生 **48,000 Hz**，无需减半 `+0x14`，尾补 `>= 2 KiB` 静音垫即可）；`0x0xxx`（Cached WBWA）与 `0x8xxx`（Uncached）不可混用，Bank 1 无 `0x40000000` 低地址别名。 |
+
+### 14.1 并入保留的独立底层地址档案（自退役知识地图汇总）
+
+原 `notes/DC_S5_FIRMWARE_KNOWLEDGE_MAP.md` 中大量属于 Luminol v1 历史过程，已归档于 git 历史；以下经实证且未被其他文档覆盖的底层地址保留于此：
+
+- **`program` 内运行期 DMA/影子红区（严禁当作空闲 RAM 写入）**：
+  - `0x0628015C..0x06280383`（552 B）：启动期填充的 24 B 记录链表（镜像全 `0xFF`，RAM 非零）。
+  - `0x06320000..0x06320400`（1 KiB）：`eep_act` A/B 运行期影子（稳定 CPU 读点 `0x066B941E` @ `+0x02`、`0x066BAF22` @ `+0x00`）。
+  - `0x06320400..0x06350400`（192 KiB）：`[17] history` 运行期 DMA 镜像（`0x068321B2` 8 路分发器经 `0x068321F4` / `0x06832340` 搬运 `0x30000` B，含快门数/开机数/历史故障记录）。
+  - `0x06360000..0x063B0000`（320 KiB）：`lens_hist` 运行期 DMA 镜像（`0x068321FE` 搬运 `0x50000` B，静态全 `0xFF`、运行期清零，**严禁复用**）。
+- **原厂内建加密原语（`03_program` 只读调用可用）**：AES 密钥扩展 `0x068C044A`、AES-CBC 初始化 `0x068C05B2`、AES 虚表 `0x068550D4`（set IV）/ `0x068550EC` / `0x068551A4`（decrypt）、S-box `0x06F50454` / Te0 `0x06F50654`、ECDSA-P256 验签 `0x068C08C6`、SHA-256 `0x068C32FA`。
+- **原厂 LUT 槽位与 FDL 字形低层入口**：
+  - 原厂 V-Log_709 监看 LUT 槽 0 位于 `0x062B6000..0x062B6C00`（头魔数 `0x0001BEEF`，每槽 `0xC00` B，指针表 `0x08A9D47C[0..4]` ROM 初值 `0x070BDE34`，View Assist 状态 `0x08BDC310` / 槽号 `0x08BDC330`）。
+  - FDL 底层字形解码 `0x072A7E6A`、单字形绘制 `0x072A7F8A` / `0x072A810A`、VG Path 封装 `0x072A3296` / `0x072A336A` / `0x072A33C4`、OSD FDL 头校验 `0x06867C82`（比较 `"FDL Font"` @ `0x06867E50`）。
+- **exFAT 驱动核心入口**：VBR 校验 `0x06429DB2`、挂载 `0x06429E1C`、字段解析 `0x0642978A`。

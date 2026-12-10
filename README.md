@@ -14,9 +14,9 @@ End-to-end firmware reverse-engineering repository, reconstructed C reference so
 
 ## Core Assets
 
-- **Full-System QEMU `pvc03v` Emulator**: Boots the unmodified official chain (`loader1 -> loader2 -> image3 -> program`) + 567 NAND resource blocks, DMP SMAPH-H OpenVG GPU rendering, hardware ADC/GPIO button matrix, PL022 SSP + SSP3 RTC peer, five I2C error controllers, out-of-band service channel (`PVC03V_SVC=1`), audio DMA WAV capture, and NAND write/cold-boot support. See [`qemu/README.md`](qemu/README.md), [`notes/QEMU.md`](notes/QEMU.md), and [`notes/QEMU_HW_MODEL_FACTS.md`](notes/QEMU_HW_MODEL_FACTS.md).
+- **Full-System QEMU `pvc03v` Emulator**: Boots the unmodified official chain (`loader1 -> loader2 -> image3 -> program`) + 567 NAND resource blocks, DMP SMAPH-H OpenVG GPU rendering, hardware ADC/GPIO button matrix, PL022 SSP + SSP3 RTC peer, five I2C error controllers, out-of-band service channel (`PVC03V_SVC=1`), audio DMA WAV capture, and NAND write/cold-boot support. See [`qemu/README.md`](qemu/README.md).
 - **Complete V2.90 Decryption & Reconstructed Reference Source**: 5-round AES-128-CBC key recovered, all 48 partitions decrypted and SHA-verified, and 14-module reference C source tree in [`src/`](src/README.md).
-- **Lean Verified Knowledge Base (`notes/`, 10 focused docs)**: Real-hardware verified facts ([`notes/VERIFIED_FACTS.md`](notes/VERIFIED_FACTS.md), synced through `LumiMod/Luminol` `main @ cfb5296` with §14 errata), subsystem knowledge map ([`notes/DC_S5_FIRMWARE_KNOWLEDGE_MAP.md`](notes/DC_S5_FIRMWARE_KNOWLEDGE_MAP.md)), NAND/FTL internals ([`notes/NAND_CONTROLLER_AND_LAYOUT.md`](notes/NAND_CONTROLLER_AND_LAYOUT.md)), official persistence ([`notes/OFFICIAL_SETTINGS_PERSISTENCE.md`](notes/OFFICIAL_SETTINGS_PERSISTENCE.md)), consolidated RE notes ([`notes/RE_SUBSYSTEMS.md`](notes/RE_SUBSYSTEMS.md)), and 4-channel brick recovery manual ([`notes/RECOVERY_AND_SAFETY.md`](notes/RECOVERY_AND_SAFETY.md)).
+- **Lean Verified Knowledge Base (`notes/`, 7 focused docs)**: Real-hardware verified facts & errata ([`notes/VERIFIED_FACTS.md`](notes/VERIFIED_FACTS.md), synced through `LumiMod/Luminol` `main @ cfb5296`), NAND/FTL internals ([`notes/NAND_CONTROLLER_AND_LAYOUT.md`](notes/NAND_CONTROLLER_AND_LAYOUT.md)), official persistence ([`notes/OFFICIAL_SETTINGS_PERSISTENCE.md`](notes/OFFICIAL_SETTINGS_PERSISTENCE.md)), consolidated RE notes ([`notes/RE_SUBSYSTEMS.md`](notes/RE_SUBSYSTEMS.md)), 48-partition catalog ([`notes/DECRYPTED_PRODUCTS_ANALYSIS.md`](notes/DECRYPTED_PRODUCTS_ANALYSIS.md)), and 4-channel brick recovery manual ([`notes/RECOVERY_AND_SAFETY.md`](notes/RECOVERY_AND_SAFETY.md)).
 - **Service-USB & Offline RE Tooling**: Camera diagnostics, volatile RAM probes, 5-round AES verifier, and QEMU runners in [`tools/`](tools/README.md).
 
 ---
@@ -45,7 +45,7 @@ make test-svc                                      # QEMU out-of-band service ch
 |---|---|
 | Official Luminol firmware / DevKit / `.s5p` plugin dev | [`LumiMod/Luminol`](https://github.com/LumiMod/Luminol) (local `playground/Luminol/`) |
 | Authoritative hardware & firmware verified facts | [`notes/VERIFIED_FACTS.md`](notes/VERIFIED_FACTS.md) |
-| Complete 10-doc index & quick address reference | [`notes/INDEX.md`](notes/INDEX.md) |
+| Complete 7-doc index & quick address reference | [`notes/INDEX.md`](notes/INDEX.md) |
 | Flashing boundaries & 4-channel brick recovery | [`notes/RECOVERY_AND_SAFETY.md`](notes/RECOVERY_AND_SAFETY.md) |
 | Dev container / Ghidra / QEMU provisioning | [`.devcontainer/README.md`](.devcontainer/README.md) |
 
@@ -57,7 +57,7 @@ make test-svc                                      # QEMU out-of-band service ch
 |---|---|---|
 | `qemu/` | Yes | `pvc03v.c` machine model (synced byte-for-byte with `tools_re` & `Luminol`), QEMU 8.2.2 patches, flash builders, runners, `screen.py`, `keys.py` |
 | `src/` | Yes | Reconstructed C reference source across 14 firmware subsystems ([`src/README.md`](src/README.md)) |
-| `notes/` | Yes | 10 focused RE knowledge-base documents ([`notes/INDEX.md`](notes/INDEX.md)) |
+| `notes/` | Yes | 7 focused RE knowledge-base documents ([`notes/INDEX.md`](notes/INDEX.md)) |
 | `tools/` | Yes | `research_doctor.py`, `check_docs.py`, QEMU runners, Service-USB diagnostics, AES verifier ([`tools/README.md`](tools/README.md)) |
 | `analysis/` | Yes | Structured JSON datasets (`partitions.json`, `psm_type_table.json`) & UPD parser (`upd_parse.py`) |
 | `payloads/` | Yes | Historical NAND resource-partition dumper (`s5_res_dump.c`, `payload_86370000.ld`) |

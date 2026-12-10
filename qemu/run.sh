@@ -4,7 +4,7 @@
 #   ./qemu/run.sh              # UART on stdio (Ctrl-A X to quit)
 #   ./qemu/run.sh /tmp/uart.log # UART to a file, no monitor
 #
-# The machine model and shim images are documented in notes/QEMU.md.
+# The machine model and shim images are documented in qemu/README.md.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$here/.." && pwd)
