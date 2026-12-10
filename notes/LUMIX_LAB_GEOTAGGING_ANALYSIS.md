@@ -1,10 +1,10 @@
-# LUMIX Lab Android App (v3.1.0) 分析环境与「地理标记 (Geotagging)」全栈逆向手册
+# LUMIX Lab Android App (v3.1.0) 分析环境与「地理标记 / 自动时钟同步」全栈逆向手册
 
-> **研究目标**：在 `/work` 研究仓库建立可复现、零污染的 LUMIX Lab Android APK 逆向环境，并完整逆向 **LUMIX Lab v3.1.0「地理标记 (Geotagging)」**（手机端 BLE + USB-C PTP 双通道）与 **Panasonic LUMIX DC-S5 V2.90 官方固件原生 RTOS GPS / EXIF 管线**，为正式仓库 `playground/Luminol` (`lumixlab.s5p`) 实现原生 JPEG/RW2/视频地理标记提供字节级规格。
+> **研究目标**：在 `/work` 研究仓库建立可复现、零污染的 LUMIX Lab Android APK 逆向环境，并完整逆向 **LUMIX Lab v3.1.0「地理标记 (Geotagging)」与「自动时钟同步 (Auto Clock Sync)」**（手机端 BLE + USB-C PTP 双通道）以及 **Panasonic LUMIX DC-S5 V2.90 官方固件原生 RTOS GPS / RTC / EXIF 管线**，在正式仓库 `playground/Luminol` (`lumixlab.s5p`) 落地并通过真机实测。
 > **分析对象（本地只读归档，已 `.gitignore`）**：
 > - Android APK：`output/lumix_lab/Panasonic_LUMIX_Lab_3.1.0.apk`（`377 MiB`，SHA-256 `262335c3032c82fc...`，JADX `1.5.7` 导出 `13,496` `.java` + `10,311` 资源）
 > - 相机固件：`output/decrypted/{program,postboot1,postboot3,postboot5}.bin`（DC-S5 `MC801` V2.90）
-> **证据标注**：`[APK反编译]`（JADX 源码实证）、`[固件反汇编]`（ARMv7 Thumb-2 反汇编实证）、`[待真机验证]`（需上真机实测确认的边界）。
+> **证据标注**：`[APK反编译]`（JADX 源码实证）、`[固件反汇编]`（ARMv7 Thumb-2 反汇编实证）、`[真机实证]`（Panasonic DC-S5 V2.90 实机实测确认）。
 
 ---
 
@@ -71,8 +71,8 @@ bash tools_re/setup_lumix_lab_env.sh --apk /path/to/Panasonic_LUMIX_Lab_3.1.0.ap
 | `GPS_ACTION_START_CMD` | `c289b6a4-b9ee-49ab-ab06-7099bb5edaa8` | Write No Resp (`type=1`) | `f7003l` | Phone → Camera：`{0x01}` 请求开启地理标记；`{0x02}` 请求关闭 |
 | `GPS_ACTION_NOTIFICATION` | `437e6512-321a-4a94-9281-fab1bff49a91` | Notify (CCCD) | — | Camera → Phone：`{0x01}` 已开启（开始推送）；`{0x02}` 已关闭（停止定位）；`{0x03}` 请求立即刷新一次坐标 |
 | `GPS_INFORMATION` | `565b4253-8bac-46ae-8c5d-ec6f94fc8714` | Write No Resp (`type=1`) | `f7001k` | Phone → Camera：**16 字节小端定位载荷**（见 §3.2） |
-| *(伴随)* `TIME_INFORMATION` | `39a02c41-c6e3-4b73-a3ea-537f23f0085a` | Write No Resp (`type=1`) | `f7005m` | Phone → Camera：10 字节 UTC BCD 时间 + 时区偏移 + 夏令时（见 §3.5） |
-| *(伴随)* `TIME_ACTION_NOTIFICATION` | `289270d6-c07d-46de-bf70-70f5120234d1` | Notify (CCCD) | — | Camera → Phone：时钟同步完成回执（仅打埋点 `SettingClockSyncComplete`） |
+| *(伴随)* `TIME_INFORMATION` | `39a02c41-c6e3-4b73-a3ea-537f23f0085a` | Write No Resp (`type=1`) | `f7005m` | Phone → Camera：**10 字节纯二进制小端 (LE)** UTC 时间 + 有符号时区偏移 + 夏令时（非 BCD！见 §3.5） |
+| *(伴随)* `TIME_ACTION_NOTIFICATION` | `289270d6-c07d-46de-bf70-70f5120234d1` | Notify (CCCD) | — | Camera → Phone：`{0x01}` 时钟同步完成回执（触发 `SettingClockSyncComplete`） |
 
 ### 3.2 `GPS_INFORMATION` 16 字节二进制格式 (`p281z5/C2538k2.java:461-503`)
 
@@ -110,13 +110,27 @@ bash tools_re/setup_lumix_lab_env.sh --apk /path/to/Panasonic_LUMIX_Lab_3.1.0.ap
   - **120 秒保活心跳 (`RunnableC2457c1.java:45, 67`)**：只要距离上次发送 `epochMilli - f31578N >= 120000` (2 分钟)，即使相机静止未移动 10 m，也会强制重发一次当前/最后已知坐标 — **严格对齐 DC-S5 固件内部 120,000 ms GPS 过期定时器（见 §5.2）**！
 - **断连清理** (`C2626t1.java:42`)：BLE 断开时调用 `G()` 立即注销 `LocationListener` 与 `ScheduledExecutorService`（但保留 `f8318G` 状态供界面/重连使用）。
 
-### 3.5 伴随特征：`TIME_INFORMATION` 10 字节格式 (`C2538k2.java:421-459`)
+### 3.5 自动时钟同步：BLE `TIME_INFORMATION` 10 字节格式与 USB-C PTP 协议 `[APK反编译]` `[真机实证]`
 
-当用户在同弹窗打开「自动时钟同步」时，手机向 `TIME_INFORMATION` (`39a02c41-...`) 写入 **10 字节**：
-- `[0..1]`：UTC 4 位十进制年份按 2 字节 BCD 小端交换（`C1410v.b("2026") → "2620"` → `{0x26, 0x20}`）
-- `[2..6]`：UTC `month(1..12)`, `day`, `hour(0..23)`, `minute`, `second` 各 1 字节 BCD（如 `18` → `0x18`）
-- `[7..8]`：本地时区 `rawOffset / 60000`（分钟）4 位十进制 BCD 字节交换（如东八区 `+480` → `"0480"` → `{0x80, 0x04}`）
-- `[9]`：夏令时标志（`0x00` 或 `0x01`）
+> **关键纠偏**：`C1410v.J0()` 内部调用 `Integer.toHexString()` 后再由 `C1410v.b()` 交换字节序，因此 BLE `TIME_INFORMATION`（`39a02c41-...`）是 **100% 纯二进制 Little-Endian（非 BCD！）**。
+
+1. **BLE GATT (`C2538k2.l` / `C1410v.J0` / `H5/d.java:715-726`)**：
+   - `TIME_INFORMATION`（10 B LE，明文）：
+     - `[0..1]` `uint16_t` LE：UTC 年份（`2000..2099`，例：`2026 = 0x07EA` → `{0xEA, 0x07}`）
+     - `[2..6]` `uint8_t × 5`：UTC `month(1..12)`, `day(1..31)`, `hour(0..23)`, `minute(0..59)`, `second(0..59)`
+     - `[7..8]` `int16_t` LE：有符号时区偏移分钟数（二进制补码，例：东八区 `+480 = 0x01E0` → `{0xE0, 0x01}`；西五区 `-300 = 0xFED4` → `{0xD4, 0xFE}`）
+     - `[9]` `uint8_t`：夏令时标志（`0` 或 `1`）
+   - `TIME_ACTION_NOTIFICATION`（`289270d6-...`）：相机同步完成后回发 `{0x01}`（App 记录 `SettingClockSyncComplete`）。
+   - 开启「自动时钟同步」（`c0643o.f8329j == true`）后，BLE 每次重连由 `M1.java:306` 自动下发。
+2. **USB-C PTP (`A6/r.java:1817, 2576` / `C2536k0.java:53-66` / `C2636u1.java:25`)**：
+   - `0x940B` `TimeSetting (0x08000011)`：20 B LE = `u32 0x08000011`, `u32 12`, `6 × u16` **本地** `Y/M/D/H/M/S`；
+   - `0x9107` / `0x9108`（`group = 0x08000010` `w.All`）：返回 `HomeSetting (0x08000014)` `UINT16 ENUM [0..38]`（与 DC-S5 40 项时区表 `0x06EE5CF0` 前 39 项 1:1 对齐）；
+   - `0x940B` `HomeSetting (0x08000014)`：12 B LE = `u32 0x08000014`, `u32 4`, `u16 area_idx (0..38)`, `u16 dst (0..1)`。
+3. **DC-S5 V2.90 原生固件时钟调用链（对照原厂 BLE 同步入口 `0x06778E92`）`[固件反汇编]`**：
+   - `0x06795AD8(int16_t tz_min)`：查 40 项表 `0x06EE5CF0` 返回时区索引 `0..38`（未命中返回合法兜底项 `39` = `UTC+0`）；
+   - `0x08CC637E` / `0x062B08FE`：Home 时区索引（RAM + `eep_ow_a` RAM 镜像）；`0x064642EA(uint8_t dst)` 写 `0x08CC637F`/`0x062B08FF` 并更新世界时间上下文 `0x06860040`；
+   - `0x06860286(&utc_dt12, area)`（UTC 同步）或 `0x0685FF0E(&local_dt12)`（本地时间同步）：换算并经 `0x067955A0 → 0x06795482 → 0x064D08A2`（核间硬件自旋锁 #17）写入 PMIC RTC 并通过 `0x064D0848/0x064D0764` 回读校验；
+   - `0x0686003C()` 刷新本地显示时间 `0x08CC0DA0`，`0x06795E7C()` 刷新 EXIF 时区偏移 `0x08AA96F6`（`int16_t tz_min, uint8_t dst`）。
 
 ---
 
@@ -184,7 +198,7 @@ DC-S5 (`MC801`, V2.90) 原厂固件（`program.bin`）**完整内置了 BLE 位�
 | **`0x08D0B800`** | `uint8_t[2][0x590]` (2,848 B) | EXIF GPS 双缓冲本体（每槽 1,424 B `ExifGpsOut`） |
 | **`0x08CC5F00`** (`0x08CC5DA0 + 0x160`) | `uint32_t` | 原厂蓝牙菜单开关位图：bit 1 (`0x02`) = Bluetooth ON、**bit 5 (`0x20`) = Location Logging ON**、bit 6 (`0x40`) = Auto Clock Set ON |
 | **`0x08AA6CC5`** (`0x08AA6CB4 + 17`) | `uint8_t` | 原厂 BT 链路激活标志（`0x06685E1E` 读取，`0x06685E24` 与 `0x08CC5DA0+0x1AC` 联合用于 OSD 图标状态） |
-| **`0x090C95B5`** (`0x090C9408 + 0x1AD`) | `uint8_t` | 主拍摄元数据镜像 `+0x1AD`；被 5 处 `0x0653BFEE` 调用点中的 4 处（`0x065B7C08`、`0x0674156A`、`0x067526B6`、`0x06759AC6`）用作 `enable` 门控（另 1 处 `0x066D06DA` 硬编码 `enable=1`）`[待真机验证]` |
+| **`0x090C95B5`** (`0x090C9408 + 0x1AD`) | `uint8_t` | 主拍摄元数据镜像 `+0x1AD`；被 5 处 `0x0653BFEE` 调用点中的 4 处用作 `enable` 门控（另 1 处 `0x066D06DA` 硬编码 `enable=1`）。**`[真机实证]`**：即便原厂蓝牙完全关闭（`0x08CC5F00 = 0x0BF00081`），实机 `0x090C95B5` 默认值恒为 **`0x01`**，无需改动任何原厂蓝牙开关位图即可直接触发 EXIF GPS 写入。 |
 
 ### 5.3 原生 EXIF GPS IFD 产出字段与重要发现 (`0x067ADFF0`)
 
@@ -208,36 +222,24 @@ DC-S5 (`MC801`, V2.90) 原厂固件（`program.bin`）**完整内置了 BLE 位�
 
 ---
 
-## 6. Luminol `lumixlab.s5p` 落地蓝图（下一对话直接实施）
+## 6. Luminol `lumixlab.s5p` 落地与真机实证 `[真机实证]`
 
-### 6.1 涉及文件（均位于 `/work/playground/Luminol`）
+两项功能已于正式仓库 `/work/playground/Luminol` 分支 `feat/lumixlab-geotagging`（`89a5cf4`）完整落地，并通过 5-Gate + Host ASan/UBSan + Cortex-A7 QEMU（`lumixlab` Test `6e`/`6f` + `allplg` 18/18 共载）+ 独立 AI Code Review（两轮均 `APPROVE`，0 P0/P1/P2）及 **DC-S5 真机实测**：
 
-1. **`registry/s5_v29.json` → `python3 tools/sdkgen.py`**（或 `lumixlab.c` 内部地址常量 + 同步 `s5_v29.json`）：
-   - 注册 `s5_gps_apply_16b_packet` (`0x066F0D72`, Thumb `0x066F0D73`) 及 `S5_RAM_GPS_VALID` (`0x08CC1E7E`)。
-   - **重要**：`0x066F0D72` 内部栈帧 `sub sp, #432`（`+8` push = `440 B`），调用时确保调用线程剩余栈空间充足（`lumixlab` 工作/回调线程栈需检查，单函数栈合规）。
-2. **`plugins/lumixlab_inc/s5_lab_ble.h`**：
-   - 在 `LabBleState` 新增字段：`uint8_t gps_enabled`、`uint8_t gps_has_fix`、`uint32_t gps_last_rx_ms`、`int32_t gps_lat_1e7`、`int32_t gps_lon_1e7`、`int16_t gps_alt_m`、`uint32_t gps_epoch_sec`（供 Luminol UI 状态行展示经纬度/过期倒计时）。
-   - **`LAB_CH_GPS_START_CMD` 写处理**（当前行 407 硬编码回 `0x02`）：
-     - `data[0] == 0x01`：置 `b->gps_enabled = 1`，回复 `s5_gatt_notify(&b->gatt, LAB_CH_GPS_NOTIFY, &on(0x01), 1)`。
-     - `data[0] == 0x02`：置 `b->gps_enabled = 0`，调用 `s5_gps_apply_16b_packet(NULL)` 清除原生 GPS 状态，回复 `LAB_CH_GPS_NOTIFY = {0x02}`。
-   - **`LAB_CH_GPS_INFO` 写处理**（当前忽略）：
-     - 校验 `len >= 16u` 且 `b->gps_enabled != 0`。
-     - 过滤无效兜底包：若 `data[14] != 'A'` 或 `(lat_1e7 == 0 && lon_1e7 == 0)`，不写入有效坐标（避免污染真实 EXIF）。
-     - 否则更新缓存字段与 `gps_last_rx_ms = api->get_time_ms()`，并调用 `s5_gps_apply_16b_packet(data)`。
-   - **重连同步与 120 s / 150 s 看门狗**：
-     - BLE 建链且 CCCD 开启后，若 `gps_enabled == 1`（可持久化至 KV，默认关闭），回推 `LAB_CH_GPS_NOTIFY = {0x01}` 让手机自动恢复推送。
-     - 在 `lumixlab` 周期 tick 中：若 `gps_has_fix && (now - gps_last_rx_ms) > 150000u`（略宽于手机 120 s 心跳防抖），先尝试推 `LAB_CH_GPS_NOTIFY = {0x03}` 请求刷新；若超过 `180000u` 仍无新包则调用 `s5_gps_apply_16b_packet(NULL)` 清除过期坐标。
-   - **安全清理**：BLE 断开、`POWER_OFF` / `dram_sleep`、`plugin_deinit()` 时调用 `s5_gps_apply_16b_packet(NULL)`（或保留待重连时按 `dram_sleep` 原则确保纯 RAM 清理、零 NAND/I/O）。
-3. **`plugins/lumixlab.c`（USB-C PTP Route B 同步支持）**：
-   - `0x940A` (`LumixGetSetupInfo`, `0x0800001C`)：返回实际 `s_gps_enabled`（不再硬编码 `0`）。
-   - `0x940B` (`LumixSetSetupInfo`, `0x0800001C`)：解析 10 B Data-OUT 的 `u16 val`，切换 `s_gps_enabled`（关停时调 `s5_gps_apply_16b_packet(NULL)`）。
-   - `0x9411` (`LumixSendGPSData`, `Param1 == 0x01000021`)：解析 30 B Data-OUT，提取 `+0x0C..+0x1A`，将 `status == '4'` (`network`) 归一为 `'A'`（`'V'` 视为无效），校验非 `(0,0)` 后喂给 `s5_gps_apply_16b_packet(pkt16)`。
+### 6.1 落地文件（`/work/playground/Luminol`）
 
-### 6.2 真机验证首测清单 `[待真机验证]`
+1. **`registry/s5_v29.json`**：登记 `s5_fw_gps_apply_16b` (`0x066F0D72`)、`s5_var_gps_valid` (`0x08CC1E7E`) 及 10 个原生时钟/时区符号（`0x064642EA`、`0x06795AD8`、`0x06795E7C`、`0x0685FF0E`、`0x0686003C`、`0x06860286`、`0x08CC637E..7F`、`0x062B08FE..FF`）。
+2. **`plugins/lumixlab_inc/s5_lab_gps.h`**：BLE 16B & USB-C PTP 30B（`'4' → 'A'` 归一化、4B 对齐拷贝、Null Island `(0,0)` 与范围/纪元溢出过滤）解析、`< 2 us` 关中断自旋锁、单写者 `uiTSK` 消费、`150 s` BLE `0x03` 刷新提醒与 `180 s` 过期清理、`S5_DEINIT_POWER_OFF` 纯 RAM 双槽无锁清理。
+3. **`plugins/lumixlab_inc/s5_lab_clk.h`**：BLE 10B LE & USB-C PTP `TimeSetting (0x08000011)` / `HomeSetting (0x08000014)` 解析与日历/闰年校验、独立挂起标志（防止连续 `TimeSetting` + `HomeSetting` 互相覆盖并在 5 s 内按新时区重算本地时间）、在 `s_lab_state_lock` 之外由 `uiTSK` 单写者同步原生 RTC/时区/DST/EXIF 偏移、BLE `TIME_ACTION_NOTIFICATION` (`0x0066`) 回执与断连/关机清理。
+4. **`plugins/lumixlab_inc/s5_lab_ble.h` / `s5_lab_style.h` / `plugins/lumixlab.c`**：打通 BLE GATT 与 USB-C PTP 回调（含 `0x9107/0x9108` `0x08000010 → HomeSetting 0..38` 能力集）、KV 持久化（`"en_gps"` 默认关、`"en_clk"` 默认开）及插件菜单项（`地理标记(GPS)`、`GPS坐标`、`自动时钟同步`）。
 
-1. 实机连接 USB-C DevLink，先读 `s5_dev.py mem 0x090C95B0 16`、`0x08CC1E7E 2`、`0x08AA78B0 16`，确认未开原厂蓝牙时 `0x090C95B5` (`0x090C9408 + 0x1AD`) 的默认值是否为 `1`（若为 `0`，需进一步确认实拍 JPEG/RW2 是否走 `0x066D06DA` 还是需要同步 `0x090C95B5` / `0x08CC5F00` bit 5）。
-2. 在 Android LUMIX Lab 3.1.0 打开「地理标记」，验证：
-   - App 弹窗开关切 ON、收到 `GPS_ACTION_NOTIFICATION = 0x01` 后 `GPS_INFORMATION` 16 B 坐标到达 `lumixlab.s5p` 日志；
-   - 切后台后 `LocationForegroundService` 正常拉起并按 120 s 心跳持续送包；
-   - 拍摄 JPEG + RW2 + MP4，拉回文件用 `exiftool` 验证 `GPSLatitude`、`GPSLongitude`、`GPSDateStamp`、`GPSTimeStamp`、`GPSMapDatum`；
-   - 关闭开关或断开 BLE 后坐标及时清除，后续新拍照片不残留旧位置。
+### 6.2 真机实测实证记录 `[真机实证]`
+
+1. **地理标记（BLE → DC-S5 原生 EXIF GPS）**：
+   - 实机环日志完整观测到 `[lab] BLE GPS:ON → [lab] BLE GPS:drop (Null Island 实机拦截!) → [lab] BLE GPS:rx → [lab] BLE GPS:OFF`。
+   - 实拍对比 `B:\DCIM\100_PANA\P1000608..P1000611`（JPEG + `.RW2` 内嵌 `JpgFromRaw`）：
+     - 开启时（`P1000608`/`P1000609`）：JPEG 与 `.RW2` 均精准写入原生 EXIF GPS（`37°59'57.74"N, 114°30'45.53"E`、UTC `2026:12:10 11:28:48`、`Status='A'`、`WGS-84`、`ASCII GPS`）；
+     - 关闭后（`P1000610`/`P1000611`）：`0x08CC1E7E = 0x00`，JPEG 与 `.RW2` 均零 GPS 残留（`CLEAN`）。
+2. **自动时钟同步（BLE → DC-S5 原生 RTC / 时区 / EXIF OffsetTime）**：
+   - 实机环日志完整观测到 `[lab] BLE GPS:rx` 与 `[lab] BLE CLK:rx → [lab] CLK sync OK` 并发正常。
+   - 实机读回 `0x08CC0DA0 = 2026-12-10 20:09:37`（与实时时间误差 `<= 1 s`）、`0x08CC637E / 0x062B08FE = 0x0D 0x00`（`area=13 UTC+8, dst=0`）、`0x08AA96F6 = +480 min, dst=0`。
