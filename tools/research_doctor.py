@@ -100,7 +100,7 @@ def run_checks() -> list[dict]:
             [
                 "git", "-C", str(ROOT), "ls-files",
                 "official_firmware", "output", "playground",
-                "tools_re/qemu-8.2.2", "tools_re/qemu-build", "tools_re/ghidra_install",
+                "tools_re/qemu-8.2.2", "tools_re/qemu-build", "tools_re/ghidra_install", "tools_re/jadx",
             ],
             text=True,
         ).strip()

@@ -1,4 +1,4 @@
-# S5 固件与硬件全栈研究档案索引（16 篇，无死角接管级工程资料库）
+# S5 固件与硬件全栈研究档案索引（17 篇，无死角接管级工程资料库）
 
 > 最后更新：2026-12-10 ｜ **总入口 [`START_HERE.md`](../START_HERE.md)**（双轨分工 / 铁律 / 环境 / 任务路由）
 > 校验：`make docs-check`（断链 / 孤儿文档）已并入 `make doctor`。**新增 `notes/*.md` 必须在本文登记，否则 doctor FAIL。**
@@ -28,11 +28,12 @@
 | **[`SENSOR_ISP_RAW_AND_LIVEVIEW.md`](SENSOR_ISP_RAW_AND_LIVEVIEW.md)** | **IMX410 传感器、ISP 寄存器、RAW/96MP 与 Live View/视频流手册** | `0x06FB0770` 22 子表 / 24 档 IMX410 读出模式全解（含 5.4K OG 缺键 `0x2E` 根因）；`0x7B19`/`0x7C00`/`0x7C18`/`0x7C19` ISP 寄存器模型与 3A/直方图 SRAM；RAW `.RW2` 缓冲 (`0x08FAC7C4`)；**96MP 手持高像素 `HandHeldModeSW` (`*(u8*)0x08CC57C8 = 1`) 实证未阉割（仅软隐藏 UI）**；Live View YUV 环 (`0x09117788` FBDC 警告 vs `ccd_mon_out->sMon8x8YcInfo` 线性帧)；**视频录播实时 3D-LUT 硬件终判（不可行，但 ISP 3×3 矩阵 + 16 色相 + 28 点 Gamma 100% 可行）**；2 通道音频电平表 RAM (`0x08A94FDE/94/A4`) |
 | **[`COPROC_CDNN_USBCHARGE_AND_FORMATS.md`](COPROC_CDNN_USBCHARGE_AND_FORMATS.md)** | **CDNN 格式、`usbcharge`↔`UART2` 协议、双核 `0x7B` 与 `DYC0` 手册** | **CDNN v3 (`hm_d_nw` 117 层 / `hm_d_nw_sng` 97 层) 零字节误差全解析**（无 CRC/签名，可自制模型）；**STM32L0 `usbcharge` ↔ SoC `UART2` 全部 19 条二进制协议指令** + `I2C1 0x32` 充电 IC + 双配置 USB HID `04DA:2381`；**双核 `0x7B` DSP 集群（Core #0 IBIS + Core #1 L 卡口）**指令集画像与邮箱布局；**`koutei_kao` (`DYC0`) 实为 320×240 未压缩灰度人脸图**（推翻 `0x00F00140` 虚拟地址误读）；`I2C2/3/4` 与 `SPI0/2/5` 全拓扑闭环 |
 
-### 双仓库交叉审计总账（1 篇）
+### 专题逆向与配套 App 协议（2 篇）
 
 | 文件 | 定位 | 核心内容 |
 |---|---|---|
 | **[`ERRATA_AND_CROSS_AUDIT.md`](ERRATA_AND_CROSS_AUDIT.md)** | **双仓 49 项实证勘误总账** | 汇总 **30 项本仓库已推翻修正的错误**（R-01..R-30）与 **19 项正式仓 `LumiMod/Luminol` 勘误**（L-01..L-19，已全部在 `Luminol fix/hw-audit-hardening` 与 `/work a2361af` 落地闭环，含 `pvc03v.c` 48 kHz、`0x066C1958` 实为 `gui_get_screen_state`、`twai_sem=-50`、`psnd_dtq`、ICC SGI 14、`0x00F00140` 非虚拟地址等） |
+| **[`LUMIX_LAB_GEOTAGGING_ANALYSIS.md`](LUMIX_LAB_GEOTAGGING_ANALYSIS.md)** | **LUMIX Lab v3.1.0 Android 分析环境与「地理标记」全栈手册** | `make lab-setup` 可复现 JADX 1.5.7 / `libllc.so` 分析环境；BLE GATT（`GPS_ACTION_START_CMD` / `GPS_ACTION_NOTIFICATION 0x01/0x02/0x03` / 16B `GPS_INFORMATION` + `1980-01-06` 纪元 / 120 s 心跳 / `LocationForegroundService`）与 USB-C PTP（`0x940A`/`0x940B` `0x0800001C` + `0x9411` `0x01000021` 30B）；**DC-S5 原生一站式 GPS/EXIF 入口 `0x066F0D72(pkt16)`**、无锁双缓冲 `0x08D0B800`、`0x067ADFF0` EXIF GPS 生成器与 `lumixlab.s5p` 落地蓝图 |
 
 ---
 
@@ -60,6 +61,7 @@
 | `output/s5_loader_region_ram.bin` / `s5_program_ram.bin` / `s5_postboot_ram.bin` / `s5_flash_*.bin` | 相机实机活体 RAM（`0x00000000+`、`program`、`postboot1..5`）与 NAND 转储（**唯一不可再生**；注：`s5_low_ram.bin` 为未初始化噪声） | **永久保留** |
 | `output/mmu_l1_table.bin` / `output/s5_aes_key_region.bin` | 真机 L1 页表（16 KiB，4,096 section）与 5 轮 AES 密钥槽区取证 | **永久保留** |
 | `output/qemu/` | 132 MiB QEMU 全链 NAND 镜像（`flash_full.bin`）与 567 块真实资源分区/FTL 映射 | **保留** |
+| `output/lumix_lab/` | LUMIX Lab v3.1.0 APK 原件（`377 MiB`）、JADX 反编译 Java/资源树（`jadx_src/`）与 `libllc.so` 符号/反汇编（`make lab-setup` 一键重建） | **可重建** |
 
 ---
 
@@ -87,4 +89,6 @@ DMP GPU / 126 符号表      0x7C168000 / 0x070D58E4..0x070D7A43 (36 EGL + 83 GL
 声音表 (28 项, 48 kHz)    0x06E35100 (SP804 Timer #3 @ 0x064C034A, 主动停 0x064783DA)
 按键表 (129 项) & 消费    0x06F1003C ({u32 code, char* name}, 池 0x0664C04C -> 消费者 0x0664BF94 -> Q#0x115)
 64-bit VFS / unlink       0x0685C660(open) / C812(close) / C820(read) / C850(write) / C880(seek64) / C904(size64) / 0x065C6CD2(unlink)
+原生 BLE GPS / EXIF GPS   0x066F0D72(apply_16b_pkt, 传NULL清除) / 0x066F0C58(16B->432B) / 0x0679740E(publish) / 0x067ADFF0(build_exif)
+                          双缓冲 0x08D0B800 (控制 0x08AA78B0) / 有效标志 0x08CC1E7E / BT位图 0x08CC5F00(bit1=BT,bit5=GPS,bit6=Time)
 ```

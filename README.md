@@ -16,7 +16,7 @@ End-to-end firmware reverse-engineering repository, reconstructed C reference so
 
 - **Full-System QEMU `pvc03v` Emulator**: Boots the unmodified official chain (`loader1 -> loader2 -> image3 -> program`) + 567 NAND resource blocks, DMP SMAPH-H OpenVG GPU rendering, hardware ADC/GPIO button matrix, PL022 SSP + SSP3 RTC peer, five I2C error controllers, out-of-band service channel (`PVC03V_SVC=1`), audio DMA WAV capture, and NAND write/cold-boot support. See [`qemu/README.md`](qemu/README.md).
 - **Complete V2.90 Decryption & Reconstructed Reference Source**: 5-round AES-128-CBC key recovered, all 48 partitions decrypted and SHA-verified, and 14-module reference C source tree in [`src/`](src/README.md).
-- **Full-Stack Takeover-Grade Firmware & Hardware Reference Suite (`notes/`, 16 docs, ~550 KB)**: 8 comprehensive binary-verified engineering manuals covering every corner of the camera — SoC hardware/MMU/448-IRQ/MMIO ([`notes/SOC_HARDWARE_AND_MMIO_MANUAL.md`](notes/SOC_HARDWARE_AND_MMIO_MANUAL.md)), ThreadX SMP + μITRON + all 287 tasks + allocators + SGI-14 ICC ([`notes/RTOS_KERNEL_TASKS_AND_IPC.md`](notes/RTOS_KERNEL_TASKS_AND_IPC.md)), uncompressed `postboot1/3/5` + imaging/video/MSHUT/flash ([`notes/POSTBOOT_IMAGING_VIDEO_LENS.md`](notes/POSTBOOT_IMAGING_VIDEO_LENS.md)), 126-symbol GPU/OSD/audio/VFS64/64-opcode PTP/Core-3 Linux ([`notes/DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md`](notes/DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md)), live camera telemetry/exposure/thermal/OSDMSG/touchscreen ([`notes/CAMERA_STATE_TELEMETRY_AND_TOUCH.md`](notes/CAMERA_STATE_TELEMETRY_AND_TOUCH.md)), L-Mount `0x090C5D30`/focus & aperture motor APIs/IBIS/XM4 real-time detection boxes ([`notes/LENS_AF_MOTOR_AND_XM4_BOXES.md`](notes/LENS_AF_MOTOR_AND_XM4_BOXES.md)), IMX410 24 modes/ISP registers/RAW/96MP `HandHeldModeSW`/Live View YUV/audio meters ([`notes/SENSOR_ISP_RAW_AND_LIVEVIEW.md`](notes/SENSOR_ISP_RAW_AND_LIVEVIEW.md)), and CDNN 117/97-layer spec/`usbcharge`↔`UART2` 19-cmd protocol/dual-core `0x7B`/`DYC0` ([`notes/COPROC_CDNN_USBCHARGE_AND_FORMATS.md`](notes/COPROC_CDNN_USBCHARGE_AND_FORMATS.md)) — plus a 49-item cross-repository errata ledger ([`notes/ERRATA_AND_CROSS_AUDIT.md`](notes/ERRATA_AND_CROSS_AUDIT.md)), verified facts, NAND/FTL, official persistence, RE notes, 48-partition catalog, and 4-channel brick recovery.
+- **Full-Stack Takeover-Grade Firmware & Hardware Reference Suite (`notes/`, 17 docs)**: 8 comprehensive binary-verified engineering manuals covering every corner of the camera — SoC hardware/MMU/448-IRQ/MMIO ([`notes/SOC_HARDWARE_AND_MMIO_MANUAL.md`](notes/SOC_HARDWARE_AND_MMIO_MANUAL.md)), ThreadX SMP + μITRON + all 287 tasks + allocators + SGI-14 ICC ([`notes/RTOS_KERNEL_TASKS_AND_IPC.md`](notes/RTOS_KERNEL_TASKS_AND_IPC.md)), uncompressed `postboot1/3/5` + imaging/video/MSHUT/flash ([`notes/POSTBOOT_IMAGING_VIDEO_LENS.md`](notes/POSTBOOT_IMAGING_VIDEO_LENS.md)), 126-symbol GPU/OSD/audio/VFS64/64-opcode PTP/Core-3 Linux ([`notes/DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md`](notes/DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md)), live camera telemetry/exposure/thermal/OSDMSG/touchscreen ([`notes/CAMERA_STATE_TELEMETRY_AND_TOUCH.md`](notes/CAMERA_STATE_TELEMETRY_AND_TOUCH.md)), L-Mount `0x090C5D30`/focus & aperture motor APIs/IBIS/XM4 real-time detection boxes ([`notes/LENS_AF_MOTOR_AND_XM4_BOXES.md`](notes/LENS_AF_MOTOR_AND_XM4_BOXES.md)), IMX410 24 modes/ISP registers/RAW/96MP `HandHeldModeSW`/Live View YUV/audio meters ([`notes/SENSOR_ISP_RAW_AND_LIVEVIEW.md`](notes/SENSOR_ISP_RAW_AND_LIVEVIEW.md)), and CDNN 117/97-layer spec/`usbcharge`↔`UART2` 19-cmd protocol/dual-core `0x7B`/`DYC0` ([`notes/COPROC_CDNN_USBCHARGE_AND_FORMATS.md`](notes/COPROC_CDNN_USBCHARGE_AND_FORMATS.md)) — plus a 49-item cross-repository errata ledger ([`notes/ERRATA_AND_CROSS_AUDIT.md`](notes/ERRATA_AND_CROSS_AUDIT.md)), LUMIX Lab v3.1.0 Android APK RE environment & Geotagging/GPS-EXIF manual ([`notes/LUMIX_LAB_GEOTAGGING_ANALYSIS.md`](notes/LUMIX_LAB_GEOTAGGING_ANALYSIS.md)), verified facts, NAND/FTL, official persistence, RE notes, 48-partition catalog, and 4-channel brick recovery.
 - **Service-USB & Offline RE Tooling**: Camera diagnostics, volatile RAM probes, 5-round AES verifier, and QEMU runners in [`tools/`](tools/README.md).
 
 ---
@@ -33,6 +33,7 @@ make docs-check
 make qemu-smoke                                    # 45 s full-chain UI boot smoke test
 PVC03V_VNC=:1 ./qemu/run_full.sh /tmp/s5.uart      # interactive UI (QMP @ /tmp/pvc03v.qmp)
 make test-svc                                      # QEMU out-of-band service channel self-test
+make lab-setup                                     # Provision JADX & decompile LUMIX Lab APK into output/lumix_lab/
 ```
 
 ---
@@ -45,7 +46,8 @@ make test-svc                                      # QEMU out-of-band service ch
 |---|---|
 | Official Luminol firmware / DevKit / `.s5p` plugin dev | [`LumiMod/Luminol`](https://github.com/LumiMod/Luminol) (local `playground/Luminol/`) |
 | Authoritative hardware & firmware verified facts | [`notes/VERIFIED_FACTS.md`](notes/VERIFIED_FACTS.md) |
-| Complete 16-doc index & quick address reference | [`notes/INDEX.md`](notes/INDEX.md) |
+| Complete 17-doc index & quick address reference | [`notes/INDEX.md`](notes/INDEX.md) |
+| LUMIX Lab v3.1.0 Android RE env & Geotagging / S5 GPS-EXIF | [`notes/LUMIX_LAB_GEOTAGGING_ANALYSIS.md`](notes/LUMIX_LAB_GEOTAGGING_ANALYSIS.md) |
 | Flashing boundaries & 4-channel brick recovery | [`notes/RECOVERY_AND_SAFETY.md`](notes/RECOVERY_AND_SAFETY.md) |
 | Dev container / Ghidra / QEMU provisioning | [`.devcontainer/README.md`](.devcontainer/README.md) |
 
@@ -57,15 +59,15 @@ make test-svc                                      # QEMU out-of-band service ch
 |---|---|---|
 | `qemu/` | Yes | `pvc03v.c` machine model (synced byte-for-byte with `tools_re` & `Luminol`), QEMU 8.2.2 patches, flash builders, runners, `screen.py`, `keys.py` |
 | `src/` | Yes | Reconstructed C reference source across 14 firmware subsystems ([`src/README.md`](src/README.md)) |
-| `notes/` | Yes | 16 RE knowledge-base documents & takeover-grade engineering manuals ([`notes/INDEX.md`](notes/INDEX.md)) |
+| `notes/` | Yes | 17 RE knowledge-base documents & takeover-grade engineering manuals ([`notes/INDEX.md`](notes/INDEX.md)) |
 | `tools/` | Yes | `research_doctor.py`, `check_docs.py`, QEMU runners, Service-USB diagnostics, AES verifier ([`tools/README.md`](tools/README.md)) |
 | `analysis/` | Yes | Structured JSON datasets (`partitions.json`, `psm_type_table.json`) & UPD parser (`upd_parse.py`) |
 | `payloads/` | Yes | Historical NAND resource-partition dumper (`s5_res_dump.c`, `payload_86370000.ld`) |
 | `.devcontainer/` | Yes | Reproducible dev container + RE tool provisioning |
 | `playground/` | Ignored | External checkouts — includes official production repo `playground/Luminol/` (`LumiMod/Luminol`) |
 | `official_firmware/` | Ignored | Official Panasonic firmware packages (**strictly read-only**) |
-| `output/` | Ignored | Decrypted partitions (`output/decrypted/`), **irreplaceable real-camera RAM/NAND dumps**, `output/qemu/` |
-| `tools_re/` | Ignored | Local QEMU 8.2.2 source/build tree (and optional Ghidra installation via `reinstall_ghidra.sh`) |
+| `output/` | Ignored | Decrypted partitions (`output/decrypted/`), **irreplaceable real-camera RAM/NAND dumps**, `output/qemu/`, and `output/lumix_lab/` (LUMIX Lab APK + JADX decomp) |
+| `tools_re/` | Ignored | Local QEMU 8.2.2 source/build tree, JADX (`tools_re/jadx/` via `make lab-setup`), and optional Ghidra (`reinstall_ghidra.sh`) |
 
 ---
 

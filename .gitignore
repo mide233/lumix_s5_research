@@ -60,7 +60,7 @@ Thumbs.db
 *~
 .idea/
 .vscode/
-# --- RE 工具链大文件（ghidra/JDK 安装体，可重新下载）---
+# --- RE 工具链大文件（ghidra/JDK/jadx 安装体，可重新下载）---
 tools_re/ghidra.zip
 tools_re/*.part
 tools_re/ghidra_install/
@@ -71,3 +71,5 @@ tools_re/jdk25/
 tools_re/*.tar.gz
 tools_re/ghidra_projects/
 tools_re/gh_release.json
+tools_re/jadx/
+tools_re/jadx*.zip

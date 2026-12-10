@@ -8,7 +8,7 @@
 
 PYTHON ?= python3
 
-.PHONY: help doctor doctor-json check docs-check qemu-build qemu-smoke test-svc clean-runs
+.PHONY: help doctor doctor-json check docs-check qemu-build qemu-smoke test-svc lab-setup clean-runs
 
 help:
 	@echo "Lumix DC-S5 Research & QEMU pvc03v targets:"
@@ -18,6 +18,7 @@ help:
 	@echo "  make qemu-build   build tools_re/qemu-build/qemu-system-arm (pvc03v)"
 	@echo "  make qemu-smoke   45s full-chain pvc03v UI boot smoke test"
 	@echo "  make test-svc     QEMU PVC03V_SVC=1 out-of-band service channel self-test"
+	@echo "  make lab-setup    install JADX & decompile LUMIX Lab Android APK into output/lumix_lab/"
 	@echo "  make clean-runs   remove temporary /tmp/s5_* & /tmp/luminol_* scratch runs"
 
 doctor:
@@ -39,6 +40,9 @@ qemu-smoke: doctor
 
 test-svc: doctor
 	$(PYTHON) tools/s5_svc_selftest.py
+
+lab-setup:
+	bash tools_re/setup_lumix_lab_env.sh
 
 clean-runs:
 	rm -rf /tmp/luminol_runs /tmp/luminol_failures /tmp/luminol_repro_* /tmp/s5_qemu_*
