@@ -54,10 +54,9 @@ typedef struct {
 /*
  * 音效表本体（从 program.bin 0x06E35100 逐字节 dump，勿凭记忆重写）
  *
- * PCM 格式（sfx-wav/ 转换版头部实锤）：44100 Hz / 单声道 / signed 16-bit LE。
- * "实际播放长度"列：id 1/2/3 因 s5_sound_play_one() 的 len×2 特例，
- * 实际可听 PCM = 2×pcm_bytes（后一半紧跟在 A 库后面，dump 已验证含音频数据）；
- * 其余 id 实际播放长度 = pcm_bytes。
+ * PCM 格式（【勘误已实证】）：原生硬件采样率为 **48,000 Hz** / 单声道 / signed 16-bit LE
+ * （`0x064C034A` SP804 Timer #3 常量 `0x44AA2` 实证，取代早期 sfx-wav 44100 Hz 估算）。
+ * id 1/2/3 时长由 Timer #3 按 `1×size` 停止，无需减半 `+0x14`，末尾补 `>= 2 KiB` 静音垫即可。
  * sfx 文件对应 output/decrypted_extracted/audio/sfx/sfx_idXX.pcm（wav 版在 sfx-wav/）。
  */
 static const s5_sound_entry s5_sound_table[S5_SOUND_TABLE_SIZE] = {

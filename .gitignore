@@ -23,9 +23,10 @@ analysis/program_keystream.bin
 notes/repos/
 playground/
 
-# --- vendored Python 库（56M，pip 可装 unicorn==2.1.4）---
+# --- vendored Python 库（pip 可装）---
 .pylib/
 .pylib2/
+.py_deps/
 
 # --- QEMU 源码/构建产物（自定义 machine 源码在 qemu/ 入库）---
 tools_re/qemu-8.2.2/

@@ -21,11 +21,11 @@
 | `boot/` | loader1/2/3、zboot、dram_sleep、usbcharge | 7 文件 | 四级加载器"发布入口→SGI 广播→mailbox 接力→到位屏障"协议、NAND 读原语、MMU 页表 0x86270000、多核交棒（program 入口 0x06280004）、深睡微码、充电 MCU 固件 |
 | `platform/` | vmlinux（Linux 3.18.18） | 3 .c + 脚本 | pvc 板级（map_desc 3 项）、SMP 从核 pen 自旋、sys_call_table 388 项、内核关键函数重建 |
 | `coproc/` | 协处理器容器 5 个 | 5 seed + 家族文档 | 容器 48B 头 typedef、家族判定（结构化私有流，非裸 Thumb；编码未解）、可改/不可改边界（hm_d_nw=CDNN 权重最现实自定义入口） |
-| `system/` | program（ThreadX 侧） | 2 .c + 服务清单 | UART 双表架构（0x08AB472C 七通道寄存器核 + 0x08AB4E00 辅助命令帧状态机）、EVM 工程菜单（TBB 29 项分发 + 90 参数 BSS 表）、ThreadX OSAL 封装簇清点 |
+| `system/` | program（RTOS 侧） | 2 .c + 服务清单 | 串行/SPI 驱动（**【勘误】`0x08AB472C` 实为 7 路 PL022 SPI、`0x7F058000` 实为 5 路 I²C**；`0x08AB4E00` 辅助命令帧状态机）、EVM 工程菜单（TBB 29 项分发 + 90 参数 BSS 表）、RTOS OSAL 封装簇清点 |
 | `updater/` | program | 5 .c + 工具 | `s5_upd_main` 四阶段全解、容器表项原语、ECDSA-P256 + 5 轮 AES-CBC 验签/解密链、三步 flash 编程、更新控制块 0x06318000 全图 |
 | `storage/` | program | 1 .c | SDD_Read/SDD_Ioctl 引擎与错误码、ioctl 53 项分发表、SD 更新文件探测链（MC801e.upd→MC801.upd）→拉起更新器 |
 | `koutei/` | program | 1 .c | DYC0 → JPEG 解码 → 缩放合成 → 三级质量重试编码 → 512 对齐 → 20 槽位 NAND 整块烧写的照片入库流水线 |
-| `input/` | program | 1 .c | keyevent_tbl 129 项字节级 dump（物理键位图/转盘档位/MODE/DRIVE/隐藏功能命令段） |
+| `input/` | program | 1 .c | keyevent_tbl 129 项（**【勘误】真实表始于 `0x06F1003C` `{u32 code, const char* name}`**，原 `0x06F10040` dump 错位 4B） |
 | `sound/` | program + audio 分区 | 2 .c | 28 项音效表（0x06E35100，运行时可热改）、播放全链（请求→队列#17→消费线程→VA→PA→avio DMA）、对焦音 id1/2/3 双段×2 长度真因 |
 | `psm/` | psm + cam.fcgi | 3 .c + API 参考 | 488B 消息/应答协议、28 mode + 236 CGI type + 238 NetType 两命名空间、GET 0x6000/POST 0x601E 全分发、内联/shm/X-Sendfile 应答 |
 | `upnp/` | dlna + link | 2 .c + 2 清点表 | dlna=松下自研 NCE UPnP SDK 三层栈；link=自研 C++ Wi-Fi 链路管理器（wpa_supplicant/hostapd 驱动）；协议骨架可完整驱动 |
@@ -44,7 +44,7 @@
 | 容器 AES key 槽 | 0x08AB4E88（slot88） | 值 `194364775255595d04e48de2b15e5c2c`；解密 5 轮 AES-128-CBC |
 | ECDSA 公钥 | 0x06F53764（主）/ 0x06F53800（驱动更新器） | slot88 主路径 / slot98 驱动路径分立 |
 | 音效表 | 0x06E35100 | 28 项 × 0x20B，播放瞬间读取（可热改） |
-| 按键事件表 | 0x06F10040 | 129 项 {name_ptr, event_code} |
+| 按键事件表 | 0x06F1003C | 129 项 `{u32 event_code, const char *name_ptr}`（原 `0x06F10040` 存在 4B 错位） |
 | koutei 解析缓冲 | 0x00F00140 | DYC0 头 +0x0C 指向 |
 | storage 缺省基址 | 0x1240000 | 更新器缺省 flash 基址（0x92<<0x11） |
 
@@ -60,7 +60,7 @@
 - **自定义对焦/快门音**：`sound/README.md`（表热改 + PCM 放 0x8F000000 映射区 + id1/2/3 双段×2 陷阱）。
 - **遥控客户端/UI**：`psm/psm_api_reference.md`（mode/type 矩阵 + curl 上手 + 只读探测纪律）。
 - **DOOM 等应用移植**：`input/`（按键注入）、`sound/`（音效）、`storage/`（SD 读写）、`platform/`（内存布局）、`boot/`（接管点）。
-- **自定义 AI（人体检测）**：`coproc/coproc_family.md`（hm_d_nw CDNN 权重可重训替换；hm_c_ddr/hr_c_ddr 编码未解不可替换）。
+- **自定义 AI（人体检测）**：`coproc/coproc_family.md`（`hm_d_nw`=CDNN 权重；`41_hm_c_ddr` 已实证为 **CEVA-XM4 DSP @ `0x84268000`**）。
 - **伪造更新容器**：`updater/README.md`（最小充分结构 = bit17 清零 + 任意条目子集；storage 必须 size==0；ECDSA 授权墙仍在）。
 
 ## 6. 质量与局限

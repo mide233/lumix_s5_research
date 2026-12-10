@@ -1,7 +1,16 @@
 /**
- * keyevent_tbl.c —— Panasonic LUMIX DC-S5 (program.bin V29) 按键事件表全量 dump
+ * keyevent_tbl.c —— Panasonic LUMIX DC-S5 (program.bin V29) 按键事件表参考 dump
  *
- * 表本体：VA 0x06F10040..0x06F10448（file offset 0xC90040..0xC90448），
+ * 【⚠ 勘误 2026-12-10 — 4 字节结构体错位】：
+ *   直接复核 output/decrypted/program.bin 确认真实表始于 VA 0x06F1003C
+ *   （file 0xC9003C），布局为 {uint32_t code; const char *name;}（129 项至
+ *   0x06F10444）。本文件早期按 0x06F10040 {name, code} 解析，导致全部 129 项
+ *   事件码整体错位 1 项（例如真值为 KEY_UP=0x4、KEY_DOWN=0x8、KEY_LEFT=0x1、
+ *   KEY_RIGHT=0x2、KEY_CENTER=0x10、KEY_PLAY=0x20、KEY_DISPLAY=0x40、
+ *   KEY_DELETE=0x80、KEY_SHUTTER_HALF=0x100）。请以 0x06F1003C {code, name}
+ *   为准，本文件仅保留 129 项名称清单与段划分参考！
+ *
+ * 历史解析注：VA 0x06F10040..0x06F10448（file offset 0xC90040..0xC90448），
  * 129 项 × 8B {u32 name_ptr → 0x0708xxxx 字符串簇; u32 event_code}。
  * 来源：直接从 output/decrypted/program.bin 按表布局解析（本文件即全量
  * 字节级 dump，非抽样），名字字符串逐个读出核对；与

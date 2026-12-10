@@ -1,7 +1,7 @@
 # DC-S5 固件 / RAM 知识地图（Luminol 与衍生项目共用）
 
-> 维护日期：2026-11-29  
-> 代码基线：`main @ 1d6a67e`（Phase 6 已本地提交，未 push）  
+> 维护日期：2026-12-10（已按正式仓库 `LumiMod/Luminol` 阶段性验收实证完成勘误与基线同步）  
+> 同步基线：`LumiMod/Luminol main @ cfb5296`（ABI v3 + Safe-Updater v2.1 + 16 插件套件）  
 > 第一目标：**让下一个 S5 modder 不必靠 20 小时试错。**  
 > 第二目标：把“完整理解官方固件”与“可直接用于 patch/hook/增强的知识”并列记录，不强行给每个子系统编造 mod 价值。  
 > 阅读顺序：§0 排障 → §4 内存所有权 → §5 危险区 → §6 子系统 → §10 下一批实验。  
@@ -17,9 +17,9 @@
 |---:|---|---|---|---|
 | 1 | 我读的是 `program.bin` 还是 `s5_program_ram.bin`？ | 把镜像当运行时真相；`0x06320000`、eep 影子、构建戳全错 | 代码地址看 `program.bin`；**运行期数据看 `s5_program_ram.bin`**；两文件 182/4071 页不同 | §2.3、§4.2、§7 |
 | 2 | 地址是否落在 `0x06320000..0x063B0000`？ | 覆盖官方运行期数据/清零区，延迟崩溃 | 该段一律视为官方所有；`0x06380000` 是硬红线 | §4.3、§5.1 |
-| 3 | 是否把 `0x0F000000..` 当成第二块独立内存？ | 与 8 MiB 音频池重叠，静默破坏音频 | `0x0Fxxxxxx` 是 `0x8Fxxxxxx` 的低位别名；WIN1 不是独立 RAM | §4.4、§7 |
+| 3 | 是否把 `0x0F000000..0x0F9FFFFF` 当成可用 Scratch RAM？ | 实为 `20_osdover.bin` 实时映射（`0x0F300000` 为英文 OSD 指针表），写入必致 UI 崩溃 | **严禁写入 `0x0F000000..0x0F9FFFFF`**；动态内存走官方 `0x067E2E80` (`tag=1`, Bank 0) | §4.4、§7、§16 |
 | 4 | 是否在 QEMU 里把 `eep_ow commit` 当成了 NAND 落盘？ | 只写了 RAM 影子，重启丢失；测试假通过 | 必须显式 `PVC03V_FLASH_ALLOW_WRITE=1` + `PVC03V_FLASH_SAVE=...` | §6.5、§7 |
-| 5 | 是否被 QEMU 的 media timeout 假错误误导？ | 以为固件/模块有 bug，实际是 QEMU 无 SDHCI/media 模型 | 约 boot 后 100 s 的 `0x067B0064` 错误是 QEMU 特有；真机不走该门控 | §6.3、§7 |
+| 5 | 是否被 QEMU 的 `0x067B0064` 超时假错误误导？ | 早期误认作 SDHCI 超时，**实为机械快门 MSHUT 驱动超时**（`0x08AB0EB4`） | QEMU 无物理机械快门硬件反馈；约 100 s 的 `0x067B0064` 是 QEMU 特有，真机不走该门控 | §6.3、§7 |
 | 6 | 是否依赖 `0x07299282` / `0x072994D4` 两个 eglSwap 站点？ | 以为壁纸/overlay 全覆盖，实际只有 `0x07290378` 命中 | 先用 hit 计数确认；不要用“同名三站点”推断覆盖率 | §6.1、§7 |
 | 7 | 是否还在 eglSwap 后写 FB，或以为当前是“pre-DMP blend”？ | 合成了又被 `irq surf`/DMP 重绘盖掉，表现为“写了但黑” | 当前有效路径是 page compositor hook：`orig()` → `vgFinish()` → blend（`0x072895F8/0x0728962E`；pre-composite 分支已禁用）；eglSwap 是 pass-through | §6.1、§7 |
 | 8 | 是否只改了一块 framebuffer？ | 另一块被扫描输出时黑屏/闪烁 | 不猜 front/back；两块都处理，或用 screendump 多点比对确认扫描源 | §6.1、§7 |
@@ -85,7 +85,7 @@ MMU                         4 GiB 平铺恒等映射；TTBR0 = 0x86270000；XN=0
 | 4 | **音频 / SFX** | `0x06E35100`、`0x06479E5E`、`0x0647994C` | 真机（Focus Beep Mute）；QEMU 自定义 SFX | 自定义提示音、静音、音频可视化 |
 | 5 | **eep_ow 持久化** | `0x062BA000..0x062BA1FD`、`0x068324CB` | 真机验收 | 模块配置、LUT 槽位、A/B 持久化 |
 
-> 第 6 个“持久化固件 patch 面”是**更新器/Plan B**（`0x068C70A4`），它改的是 NAND 中的 `program`，风险等级高于上面 5 个运行时 patch。见 §6.6。
+> 第 6 个“持久化固件 patch 面”是**更新器签名入口**（早期 Plan B 为 `0x068C70A4`，正式仓库 Safe-Updater v2.1 已升级至 `0x068C704E` 并硬锁 `0x068C70A4`），它改的是 NAND 中的 `program`，风险等级高于上面 5 个运行时 patch。见 §6.6 与 [`VERIFIED_FACTS.md`](VERIFIED_FACTS.md) §13。
 
 ### 1.5 子系统分类（双轨，不强行给每个子系统编 mod 价值）
 
@@ -366,9 +366,9 @@ RAM / 执行流
 - 结论：它是**官方 BSS/运行期复用区的一部分**，不是留给 Luminol 的扩展。  
 - 证据：playbook §1.2【已实测 + 代码推导】。
 
-### 4.4 8 MiB scratch pool 与 WIN1 别名
+### 4.4 `0x0F000000..0x0F9FFFFF` 禁写红线与早期 8 MiB 暂存池勘误
 
-`0x8F000000..0x8F800000`（8 MiB）是官方音频/暂存池；`0x0F000000..0x0F800000` 是它的低位别名。**WIN1 不是第二块内存。**
+> **【真机实证勘误 2026-12-10】**：正式仓库 `LumiMod/Luminol` 真机实证确认 **`0x0F000000..0x0F9FFFFF`（10 MiB）是 `20_osdover.bin` 的实时映射区（`0x0F300000` 为英文 OSD 指针表），严禁当作 Scratch RAM 写入（写入必致 UI 崩溃）**！早期 Luminol v1 对 `0x8F000000..0x8F800000` 的静态切分表仅保留作历史记录；现代开发应统一调用官方 1.75 GiB DRAM 分配器 `0x067E2E80`（`tag=1`，Bank 0 Cached `0x0FC00000..0x3FFFFFFF`，见 §16），且 `0x0xxx`（Cached WBWA）与 `0x8xxx`（Uncached）不可随意混用。
 
 | 子区 | 大小 | Owner | 用途 | 可分配 |
 |---|---:|---|---|---|
@@ -404,7 +404,7 @@ RAM / 执行流
 
 1. **镜像 FF ≠ 空闲**：只说明“官方镜像没写”，不说明运行期不用。  
 2. **RAM 00 ≠ 空闲**：`0x06380000` 就是反例。  
-3. **别名不是独立内存**：`0x0Fxxxxxx` 就是 `0x8Fxxxxxx`。  
+3. **严禁写 `0x0F000000..0x0F9FFFFF` 且不可混用缓存别名**：`0x0F000000..0x0F9FFFFF` 实为 `20_osdover.bin` 映射；`0x0xxx`（Cached WBWA）与 `0x8xxx`（Uncached）不可随意混用，且 Bank 1 无 `0x40000000` 低地址别名。  
 4. **DMP/JPEG/DMA 的 buffer 有生命周期**：CPU 写完必须 cache clean，且不能在 DMP 取走前被重绘。  
 5. **NAND 写入只走官方更新器**：`s5_upd_main` / `s5_flash_write_program` / `s5_flash_write_sectors`；不要裸写 FTL/页。
 
@@ -542,12 +542,11 @@ RAM / 执行流
 |---|---|---|---|
 | 音效表 | VA `0x06E35100`（PA `0x86E35100`），28×32 B | `+0` id；`+4` 采样 VA；`+0x14` PCM 字节数；`+0x18` 配置指针；`+0x1C` 标志=1 | 【已实测】真机+官方 V29 |
 | 表读取 | `0x06479E5E` | `DAT_06479EEC + id*0x20`；`id<0x1C` | 【代码推导】RE_PROGRAM §4 |
-| 播放控制 | `0x06479F66`；下游 `0x065084BA`、`0x0644DCB8` | 错误码 `ffee/ef/d6/d7/e7` | 【代码推导】 |
-| 播放包装/hook | `0x0647994C`（Thumb `0x0647994D`） | `r0=音效 ID`、`r1=参数`；Luminol live preview 使用 | 【已实测】真机 hook |
-| 采样格式 | 44.1 kHz、单声道、s16le；`+0x14`=点数×2 | 与 `music` 的 u8 不同 | 【已实测】 |
+| 线程核亲和 | `0x06479F66`；下游 `0x065084BA`、`0x0644DCB8` | **【勘误】实为 `s5_thread_core_allow()`（非播放控制）**；错误码 `ffee/ef/d6/d7/e7` | 【代码推导】src/sound |
+| 播放包装/hook | `0x0647994C`（Thumb `0x0647994D`） | `r0=音效 ID`、`r1=音量 vol`（`vol=0` 被静音过滤） | 【已实测】真机 hook |
+| 采样格式 | **48,000 Hz**（`0x064C034A` SP804 Timer #3 实证，取代旧 44.1 kHz 估算）、单声道、s16le；`+0x14`=点数×2，尾需 `>=2 KiB` 静音垫 | 与 `music` 的 u8 不同；ID 1/2/3 时长由 Timer #3 按 `1×size` 停止 | 【已实测】 |
 | `music` 分区 | 3.5 MB，头 0x80 静音中点 | unsigned 8-bit PCM | 【已实测】DECRYPTED_PRODUCTS_ANALYSIS §3.8 |
-| SFX 池 | `0x8F000000..0x8F800000` | 官方音频 + Luminol；当前 first-fit 从 `0x8F200000` 起，回绕才回池头；1 KiB 对齐；2 KiB 零尾 | 【已实测】Phase 5 + 代码推导 |
-| 池别名 | `0x0F000000..0x0F800000` | 同一物理内存 | 【已实测】playbook §1.4 |
+| SFX 池（历史） | 早期 v1 曾用 `0x8F000000..`；现代请用官方 `0x067E2E80` (`tag=1`) | **注意：`0x0F000000..0x0F9FFFFF` 实为 `20_osdover.bin` 映射，禁写** | 【已实测】Luminol |
 
 **可 hook 站点**
 
@@ -607,7 +606,7 @@ RAM / 执行流
 | 挂载 Hook #1 | `0x0646F8DC`（`bl 0x65d3fba`） | 正常模式存储任务挂载 | 【已实测】真机 |
 | 挂载 Hook #2 | `0x0646FE98`（`bl 0x65d3fba`） | 槽 1/2 自动挂载 | 【已实测】真机 |
 | exFAT 驱动 | `0x0642xxxx` | VBR 校验 `0x06429DB2`；挂载 `0x06429E1C`；字段解析 `0x0642978A` | 【代码推导】RE_EXFAT |
-| media 状态机 | `0x067AFE58` 轮询 `0x08AB0EB4+1` | 无卡/无 SDHCI 约 100 s 触发错误 | 【已实测】QEMU |
+| MSHUT 机械快门状态机 | `0x067AFE58` 轮询 `0x08AB0EB4+1` | **【勘误】实为机械快门 MSHUT 驱动**（非 SDHCI/media）；QEMU 无物理快门反馈约 100 s 触发错误 | 【已实测】真机+QEMU |
 | 错误分发 | `0x067B0064` | UI event 8 / code `0x201`：“请关闭相机，然后重新打开” | 【已实测】QEMU |
 
 **可 hook 站点**
@@ -617,7 +616,7 @@ RAM / 执行流
 | `0x0646F8DC/0x0646FE98` | 开机 SD 模块加载（Luminol） | 挂载返回 0 后、无锁；先调原 `vfs_mount` |
 | `0x0685C661..C905` | 文件读写/日志/配置 | 函数级 hook，保持 ABI；注意 share/mode |
 | `0x863C0504` | 直接扇区读写（exfat_load） | 低层、危险；ctx/bit31/unit 必须正确 |
-| `0x067AFE58` / `0x067B0064` | 媒体错误/超时处理 | 只建议 QEMU 门控；真机不要屏蔽 |
+| `0x067AFE58` / `0x067B0064` | MSHUT 机械快门超时错误分发 | 只建议 QEMU 门控；真机不要屏蔽（MSHUT 状态机实为 `0x08AB0EB4` + `0x0657A54E`/`0x0657A618`/`0x067B0A18`） |
 | `0x065D3FBA` | 挂载原语 | 不要在持锁上下文重入 |
 
 **所有权/生命周期**
@@ -932,7 +931,7 @@ RAM / 执行流
 | 主电池 ADC | Block 0 ch11 `0x7F030040` | 阈值表 `0x06319100..0x06319140`；满电 `>0x35E`；低于 `0x255` 自动关机 `0x066C1486(4)` | 【已实测】QEMU+真机 |
 | 热待机 | 电源 OFF 保留 DRAM | `0x8F300000` 标记区/缓存资源保留；拔电池 ≥3 s 才冷启 | 【已实测】真机 |
 | dram_sleep | 6,144 B Thumb；`0xb51f` 起手 | 深睡 DDR 保持微码；与 loader2 本体共享双通道模块驱动 `0x7C3C0000/0x7C3E0000` | 【代码推导】src/boot |
-| usbcharge | 131,072 B；magic `USBCHARGE` | 独立充电 MCU 固件（STM32F1 兼容外设布局）；与主 SoC 仅共享电源域 | 【代码推导】src/boot |
+| usbcharge | 131,072 B；magic `USBCHARGE` | 独立充电 MCU 固件（**STM32 Cortex-M0**，非 F1/M3）；与主 SoC 仅共享电源域 | 【已实测】Luminol |
 | 电源域/DMP | `0x7C160000..0x7C16013F` | 请求/应答寄存器 | 【代码推导】QEMU.md |
 
 **可 hook 站点**
@@ -993,7 +992,7 @@ RAM / 执行流
 **协处理器**
 
 - `ipu/rc/nr/hm/hr` 五族；统一容器头 12 B 零 + `0x92A0C000`@0x0C + `c03c`@0x28 区；`hm_d_nw`/`hm_d_nw_sng` 是 CDNN/PVANET-lite 权重（6 类/3 类）；`hm_d_ddr` 含 `MC891/hudet/detect.c`。  
-- `hm_c_ddr` 被判定为结构化私有流、非裸 Thumb；`ipu_data` 全 0；`nr/rc` data 有表结构。  
+- `41_hm_c_ddr` 经正式仓库实证为 **CEVA-XM4 DSP 固件（加载至 `0x84268000`）**，解释了为何此前按 ARM Thumb 反汇编 0 命中；`ipu_data` 全 0；`nr/rc` data 有表结构。  
 - 装载者/执行环境未完全定位；`0x92A0C000` 等字面量在 program/postboot/boot 静态引用为零 → 运行时指针或 Linux `request_firmware` 链。〔DECRYPTED_PRODUCTS_ANALYSIS §3.5；DEV_ASSIST §2.7〕
 
 **psm / cam.fcgi**
@@ -1004,7 +1003,7 @@ RAM / 执行流
 
 **按键/输入表**
 
-- `keyevent_tbl` VA `0x06F10040`，129 项 ×8 B（名字指针 + 事件码）；`0x08AA89E4` 是 23 项硬件 raw→cooked 表；轮询器 `0x06544974`；分发器 `0x0663EB5A`。  
+- `keyevent_tbl` **实际起始 VA `0x06F1003C`**（**【勘误】** 早期按 `0x06F10040` `{name_ptr, code}` 解析存在 4 字节错位；实证布局为 `0x06F1003C` 起 129 项 ×8 B **`{u32 code, const char* name}`**，与 `KEY_UP=0x4 / KEY_DOWN=0x8 / KEY_SHUTTER_HALF=0x100` 完全一致）；`0x08AA89E4` 是 23 项硬件 raw→cooked 表；轮询器 `0x06544974`；分发器 `0x0663EB5A`。  
 - 隐藏功能名：`COLOR_BAR`、`TEST_TONE`、`FORMAT_SD_CARD`、`FACTORY_WIFI_TEST`、`NOTIFY_OVERHEAT`、`SYSTEM_FREQUENCY`。  
 - 可作为按键注入/快捷键的通用 RE 资产；当前 Luminol 只用 GPIO 轮询。
 
@@ -1015,11 +1014,11 @@ RAM / 执行流
 | # | 错误假设 | 正确事实 | 如何快速验证 |
 |---:|---|---|---|
 | 1 | `0x06380000` 之后是一块独立 overlay，可以随便用 | 它是 `0x06360000..0x063B0000` 官方运行期清零/装入区的一部分；`0x06380000` 只是经验红线，不是架构边界 | 对 `s5_program_ram.bin` 统计：`0x06360000..0x063B0000` 全 0；镜像全 FF；官方 `0x068321FE` 搬运 `0x50000` B 到 `0x06360000` |
-| 2 | WIN1 `0x0F000000..0x0F1F0000` 是第二块独立内存 | 它是 8 MiB 音频池 `0x8F000000..` 的低位别名；写 WIN1 就是写音频池 | `alias_probe.py`：写 `0x0F0C0000`，读 `0x8F0C0000` 相同；负对照 `0x06374000→0x0F374000` 不同 |
+| 2 | `0x0F000000..0x0F9FFFFF` 是可用的 Scratch RAM / 音频池 | **【勘误】它是 `20_osdover.bin` 的 10 MiB 实时映射（`0x0F300000` 为英文 OSD 指针表），严禁写入，写入必致 UI 崩溃** | 在真机/QEMU 读 `0x0F300000` 可见英文 OSD 指针表；动态内存统一走 `0x067E2E80` (`tag=1`) |
 | 3 | `0x0D758200` 是 framebuffer/画面 | 它是 `surf+0x04` 的稀疏 UI 纹理/命令数据；按 960×640 解码与截图不符 | QEMU dump 该 3 MiB，统计非零块；与 screendump 逐像素比对，不匹配 |
 | 4 | `surf+0x0E` 表示当前显示/front/back | 它是 u16 轮转索引（f0/f1=0、f2=1）；`+0x10` 固定 B、`+0x14` 固定 A，不是 front/back 标志 | 三次采样 `surf+0x0E/+0x10/+0x14` + FB A/B 内容 + screendump 多点比对 |
 | 5 | 只要进 OnlineManual 就能一直停留/替换菜单不会被打断 | 用户线索/工程经验称约 50 s 会话超时；**当前 notes 无实测常数**，不能依赖长驻 | hook `0x068A35A6` 记录进入/退出时间；空闲 60 s 观察是否自动返回；按任意键看是否续期 |
-| 6 | QEMU 里弹出的“请关闭相机，然后重新打开”是固件/模块 bug | QEMU 无 SDHCI/media 模型；`0x067AFE58` 轮询 `0x08AB0EB4+1`，约 100 s 触发 `0x067B0064`（event 8/code 0x201）；真机不走该门控 | 看 `PVC03V` 日志/时间点；用 `drive==0xFF` + QEMU magic 门控；真机复测同模块 |
+| 6 | QEMU 里弹出的“请关闭相机，然后重新打开”是固件 bug 或 SDHCI 超时 | **【勘误】`0x08AB0EB4` / `0x067AFE58` 实为机械快门 MSHUT 驱动（非 SDHCI）**；QEMU 无物理机械快门反馈，约 100 s 触发 `0x067B0064`（event 8/code 0x201）；真机不走该门控 | 对比 `Luminol/plugins/shutoff.c` 对 `0x08AB0EB4` + `0x0657A54E`/`0x0657A618` 的实机控制 |
 | 7 | `program.bin` 与 `s5_program_ram.bin` 逐字节相同 | 4,071 页中 182 页不同（4.47%）；差异集中在 eep 影子、`0x06320000..0x06350400`、`0x06360000..0x063B0000`、构建戳 | 4 KiB 页比较；看 `PROGRAM_RAM_IMAGE_DELTA` 的 182 页表 |
 | 8 | 读出来是 `0x00`/`0xFF` 就是空闲 | `0x06380000` 运行期全 0 但官方复用；镜像 FF 也可能运行期装入 | 写 `0xA5` 哨兵 → 走完整 UI → 读回；或查官方装载器字面量 |
 | 9 | `0x06351000` 是空洞的起点 | 实测最后一个非 FF 字节在 `0x063503FF`；真正安全洞是 `0x06350400..0x06360000`（63 KiB），Stub 从 `0x06351000` 起留 3 KiB 安全带 | 全字节扫描 `0x06320000..0x06360000`；看 `set()` 是否为 `{0xFF}` |
@@ -1137,9 +1136,9 @@ RAM / 执行流
 |---|---|---|---|
 | `0x06E35100` | `0x86E35100` | 28 项音效表 | 【已实测】 |
 | `0x06479E5E` | `0x86479E5E` | 音效表读取 | 【代码推导】 |
-| `0x06479F66` | `0x86479F66` | 播放控制 | 【代码推导】 |
-| `0x0647994C` | `0x8647994C` | 播放包装/hook | 【已实测】 |
-| `0x06F10040` | `0x86F10040` | keyevent_tbl（129 项） | 【代码推导】 |
+| `0x06479F66` | `0x86479F66` | 线程核亲和 `s5_thread_core_allow`（非播放控制） | 【代码推导】 |
+| `0x0647994C` | `0x8647994C` | 播放包装/hook `(id, vol)` | 【已实测】 |
+| `0x06F1003C` | `0x86F1003C` | keyevent_tbl（129 项 `{code, name}`，旧 `0x06F10040` 错位 4B） | 【已实测】 |
 | `0x08AA89E4` | — | raw→cooked 表 | 【代码推导】 |
 | `0x06544974` | `0x86544974` | 按键轮询器 | 【已实测】 |
 | `0x0663EB5A` | `0x8663EB5A` | 按键分发器 | 【已实测】 |
@@ -1157,8 +1156,8 @@ RAM / 执行流
 | `0x065D3FBA` | `0x865D3FBA` | vfs_mount | 【代码推导】 |
 | `0x0646F8DC` | `0x8646F8DC` | 挂载 Hook #1 | 【已实测】 |
 | `0x0646FE98` | `0x8646FE98` | 挂载 Hook #2 | 【已实测】 |
-| `0x067AFE58` | `0x867AFE58` | media 状态机 | 【已实测】QEMU |
-| `0x067B0064` | `0x867B0064` | media 错误分发 | 【已实测】QEMU |
+| `0x067AFE58` | `0x867AFE58` | MSHUT 机械快门超时轮询（非 SDHCI） | 【已实测】真机+QEMU |
+| `0x067B0064` | `0x867B0064` | MSHUT/系统错误分发 | 【已实测】QEMU |
 | `0x062A0000` | `0x862A0000` | eep_ow_a 影子 | 【已实测】 |
 | `0x062C0000` | `0x862C0000` | eep_ow_b 影子 | 【代码推导】 |
 | `0x062E0000` | `0x862E0000` | eep_adj 影子 | 【代码推导】 |
@@ -1256,7 +1255,7 @@ RAM / 执行流
 | **EXP-01** | `0x06320000..0x06350400` 有一个稳定的消费者（对象表读取），不是纯 DMA | 能指出 1–3 个读该区的函数及其字段偏移 | QEMU 启动到 UI 后暂停；先静态搜 `0x0632xxxx/0x0634xxxx` 字面量找候选消费者；在候选入口断点；同时用 GDB 写观察 `0x06320400` 捕获写入者；记录 PC/LR；对照 `program` 反汇编 | 命中稳定 PC，能定位到 `0x0683xxxx`/`0x064Axxxx` 的读函数 | 只有 DMA/无命中，或命中随机 | 3–5 h | 高：决定该区能否安全复用；只读 |
 | **EXP-02** | 当前 page compositor `0x072895F8/0x0728962E` 的 `orig()`→`vgFinish()`→blend 路径是可靠合成点；`surf+0x0E` 选择“下一次写”的 FB | blend 结果在 DMP 后仍可见；能预测下一次消费的 FB | 在 `0x072890D8` 入口加临时 trace：记录 `surf+0x0E/+0x10/+0x14`、FB A/B 的 CRC/首像素；在 `orig()` 前、`vgFinish()` 后、blend 后各 dump 同一块；screendump 比对 | blend 后 dump 与屏幕一致；字段预测与实际消费一致 | blend 后仍被覆盖，或 `+0x0E` 与消费块无相关性 | 2–4 h | 高：壁纸/overlay/UI；QEMU 可回滚 |
 | **EXP-03** | 8 MiB 池的官方音频活跃区可用 DMA 写范围界定；`0x8F0E0000..0x8F1F0000` 旧 MemDiag 区与 `0x8F200000` first-fit 起点可区分 | 得到官方音频活跃区/空闲区图；SFX 分配可避开 live 区 | 开 `PVC03V_AUDIO_CAPTURE`/QEMU 写观察点，boot + 播放提示音 + 录像；记录 `0x8F000000..0x8F800000` 写命中；叠加 SFX 分配器注册表 | 活跃区可重复、边界稳定；SFX 分配不越界 | 全池都有写，无法区分 | 4–6 h | 高：SFX/音频安全；只读 |
-| **EXP-04** | QEMU media timeout 根因是 `0x067AFE58` 等 `0x08AB0EB4+1`，可用最小 SDHCI 状态模型消除，而不需要永久 guard | 无 guard 也不再弹 `0x067B0064` 假错误 | 记录 `0x7C304000` 的 MMIO 访问序列；在 QEMU 加只读寄存器桩（status=ready/no card 可切换）；对比 `0x067B0064` 触发时间 | 无 guard 也不再弹假错误；真机行为不变 | 仍超时，说明还有别的 media 依赖 | 1–2 天 | 高：SD/媒体测试；QEMU only |
+| **EXP-04** | ~~QEMU media timeout 根因是 `0x067AFE58` 等 SDHCI~~ **【已证伪关闭】** `0x08AB0EB4` 实为机械快门 MSHUT 对象（非 SDHCI） | 改以真机 MSHUT（`0x0657A54E`/`0x0657A618`/`0x067B0A18`）口径建模 | 已由 `Luminol/plugins/shutoff.c` 实机定性 | 无需再在 `0x08AB0EB4` 上找 SDHCI | — | — | 已关闭 |
 | **EXP-05** | CDU 描述符 `r0` 的字段足以区分照片/缩略图/回放，过滤条件可形式化 | 用 3–5 个字段即可 100% 分类 | 在 `0x068243C0` 记录 `r0[0..0x3F]`、宽高、Y/UV、`out_jpeg`，分别拍 RAW/JPEG/缩略图/回放；做字段相关性表 | 合成描述符验证通过；真实样本全分类正确 | 字段随路径变化无规律，需更多状态 | 3–5 h | 高：LUT/JPEG；只读日志 |
 | **EXP-06** | `0x068324CB` 在 `FLASH_ALLOW_WRITE=1` 时返回 0 并真正写 NAND；默认只写 RAM 影子 | 开写后重启仍保留 LMCF；默认重启丢失 | QEMU 写 LMCF 哨兵 → commit → 读返回 → 退出保存 NAND → 重启 → 读回；默认/开写各一次 | 开写后重启仍保留；默认不保留 | 开写仍不落盘，或返回非 0 | 1–2 h | 高：eep 持久化；QEMU 可回滚 |
 | **EXP-07** | OnlineManual 存在约 50 s 会话上限；进入/退出有可 hook 的生命周期 | 测得稳定上限与续期条件 | hook `0x068A35A6` 记录进入时间/返回；空闲 60 s，按键/不按键各一次；记录退出路径 | 稳定上限（如 45–55 s）且可解释 | 长时间不退出，或上限不固定 | 1–2 h | 中高：菜单替换；只读 |
@@ -1462,15 +1461,13 @@ wallpaper hook restore → eep_ow 真机 A/B → 块级虚拟 SD → media event
 
 **结论**：SFX 从 `0x8F200000` 起在当前 QEMU 下合理；`0x8F0E0000..0x8F1F0000` 仍未登记、未证明录像时安全，不能直接交给分配器。
 
-### 14.4 EXP-04：QEMU media timeout 是媒体模型缺失
+### 14.4 EXP-04（已证伪关闭）：`0x08AB0EB4` / `0x067AFE58` 实为机械快门 MSHUT 驱动
 
-- `0x067AFE58` 循环：`r5=0`、`r7=500`、`r8=7000`；500 次延时后调用 `0x657A476` 查询媒体事件。返回非零 → `0x067B0044` 正常路径；返回零 → `r2=0x201` → `0x067B0064` 错误对话框。
-- `0x08AB0EB4` 是媒体事件对象：`+0x01` pending、`+0x09` done、`+0x05` busy、`+0x28` 时间戳/计数、`+0x2C/+0x30/+0x34/+0x38` 回调指针。
+> **【勘误 2026-12-10】**：下述早期实验将 `0x08AB0EB4` 误认作 SDHCI/media 事件对象。后续正式仓库 `Luminol/plugins/shutoff.c` 真机实证确认 **`0x08AB0EB4` 是机械快门（MSHUT）状态对象**（配套 `0x0657A54E` / `0x0657A618` / `0x067B0A18`）。因此 `EXP-04` 将 `0x067B0064` 归因于 SDHCI 的前提不成立，真实原因是 QEMU 缺少物理机械快门反馈。
+
+- `0x067AFE58` 循环：`r5=0`、`r7=500`、`r8=7000`；500 次延时后调用 `0x657A476` 查询 MSHUT 事件对象 `0x08AB0EB4`。返回非零 → `0x067B0044` 正常路径；返回零 → `r2=0x201` → `0x067B0064` 错误对话框。
+- `0x08AB0EB4` 是机械快门（MSHUT）事件对象：`+0x01` pending、`+0x09` done、`+0x05` busy、`+0x28` 时间戳/计数、`+0x2C/+0x30/+0x34/+0x38` 回调指针。
 - `0x657A476` consumer：若 `[+1]!=0`，则 `[+9]=1`、`[+1]=0`、返回 1；否则返回 0。
-- `qemu/pvc03v.c` 没有 SDHCI 字符串、`0x7C304000` 或 `0x08AB0EB4` 字面量；`0x7C30A000` 是另一个外设寄存器块，不是 SDHCI。官方 SDHCI MMIO 基址尚未定位。
-- 待做：E1 对 `0x08AB0EB4+1` 设写观察点，捕获媒体初始化写入 PC/LR；E2 追踪 `0x647F626/0x653EFEA/0x67B787E` 调用图并搜 `0x7C2xxxxx/0x7C4xxxxx` MMIO 字面量；E3 在 `/tmp/exp04_qemu` 私有副本加最小 SDHCI 只读寄存器桩，验证无 Luminol guard 时是否仍弹 `0x067B0064`（不得改仓库 `qemu/pvc03v.c`）。
-
-**结论**：当前 Luminol 的 QEMU media-timeout guard 只能作为 `drive==0xFF` + `"QEMU"` magic 双门控的测试 workaround；要移除 guard，必须先补 SDHCI 状态模型或确认媒体事件源。
 
 ### 14.5 对下一轮二次开发的优先级
 
@@ -1482,18 +1479,21 @@ wallpaper hook restore → eep_ow 真机 A/B → 块级虚拟 SD → media event
 
 ---
 
-## 16. 正式仓库 `LumiMod/Luminol` 新增已验证子系统地址索引（2026-11-30 同步）
+## 16. 正式仓库 `LumiMod/Luminol` 新增已验证子系统地址索引（2026-12-10 同步）
 
-以下关键固件地址已由反汇编与 DC-S5 V2.90 实机双验证（唯一符号真源维护在正式仓库 `playground/Luminol/registry/s5_v29.json` 的 69 符号注册表中，完整实证见 [`VERIFIED_FACTS.md`](VERIFIED_FACTS.md) §13）：
+以下关键固件地址已由反汇编与 DC-S5 V2.90 实机双验证（唯一符号真源维护在正式仓库 `playground/Luminol/registry/s5_v29.json`，现含 **97 符号 / 19 变量 / 30 Hook / 49 条红线**，完整实证见 [`VERIFIED_FACTS.md`](VERIFIED_FACTS.md) §13–§14）：
 
 | 子系统 | 虚拟地址 (Thumb-2) | 角色与实证要点 |
 | :--- | :--- | :--- |
 | **1.75 GiB DRAM 分配器** | `0x067E2E80` / `0x067E2F40` / `0x067E30C8` / `0x067E310C` | `dram_alloc(size, tag, flags)` / `dram_free(h)` / `get_addr(h)` / `get_size(h)`；就绪标志 `0x08AB0F98 == 1`，状态表 `0x08AB103C`，1,000 槽句柄表 `0x090504A8`；`tag=1` 分配 Bank 0 Cached (`0x0FC00000..0x3FFFFFFF`)，实机已验证 `16 MiB` 批发与关机回收 |
-| **RTOS 任务控制** | `0x0640308A` / `0x0658E418` | 任务返回进入 `0x0640308A` 自动转 `DORMANT`；`0x0658E419` (Thumb) 为 `ter_tsk(tid)`（固件未链接 `del_tsk`） |
-| **VFPv4/NEON 上下文** | `0x068E4684..0x068F9CFC` | μITRON 完整保存/恢复 `d0..d31` 与 `FPSCR`（需 `-mfloat-abi=softfp`） |
+| **RTOS 核与同步原语** | `0x0640308A` / `0x0658E419` / `0x066C23AC` / `0x066C2558` | 3 核 RTOS（ThreadX SMP 内核 + μITRON/T-Kernel OSAL）+ Core 3 Linux 3.18.18；`0x0640308A` 自动转 `DORMANT`；`0x0658E419` 为 `ter_tsk`；`0x066C23AC` / `0x066C2558` 为 `wai_sem` / `sig_sem`（另有非阻塞 `twai_sem @ 0x0677BAE2`） |
+| **VFPv4/NEON 上下文** | `0x068E4684..0x068F9CFC` | RTOS 完整保存/恢复 `d0..d31` 与 `FPSCR`（需 `-mfloat-abi=softfp`） |
 | **CDU JPEG 编码器** | `0x06890D38` (`BL 0x068243C0`) | 静态拍照唯一 100% 命中编码入口（6000×4000 / 1920×1280 / 1620×1080 / 160×120） |
-| **USB-C PTP 派发点** | `0x07F6943E` (`BL 0x07F81578`) | `09_postboot5` PTP 命令派发调用点，Luminol DevLink 热加载与实时内存/文件服务入口 |
+| **USB-C PTP 派发点** | `0x07F6943E` (`BL 0x07F81578`) | `09_postboot5` PTP 命令派发调用点，Luminol DevLink 热加载、实时内存/文件服务与 S5D/LUMIX Lab Route B 入口 |
 | **48 kHz 音频定时器** | `0x064C034A` | SP804 Timer #3 常量 `0x44AA2` 实证 28 槽提示音硬件原生采样率为 `48,000 Hz` 16-bit mono |
-| **`07_postboot3` 尾洞** | `0x079FC000..0x07EE6FFF` (`4.92 MiB`) | 实机全工况验证未触碰（`0x07707000 == "LOAD"` 守卫），用作 `s5_heap` 兜底池 |
-| **热待机/电源关机** | `0x0644F9BE` (`dram_sleep`) | 电源拨杆关机入口，Luminol Core 用于纯内存拆卸 Hook、调用插件 `deinit`、归还 `16 MiB` DRAM 句柄 |
+| **`07_postboot3` 尾洞** | `0x079FC000..0x07EE6FFF`（`4.53 MiB` 可用 + `384 KiB` `s5_net` SHM） | 实机全工况验证未触碰（`0x07707000 == "LOAD"` 守卫），用作 `s5_heap` 兜底池与 Core 0–2 ↔ Core 3 SHM |
+| **热待机与关机刷盘** | `0x0644F9BE` (`dram_sleep`) / `0x066C0D9C` / `0x066C113C` / `0x066BFE9A` | `0x066BFE9A` EEPROM 刷盘早于 `dram_sleep`；关机前恢复钩子用 `0x066C0D9C`/`0x066C113C` |
+| **机械快门 MSHUT** | `0x08AB0EB4` / `0x0657A54E` / `0x0657A618` / `0x067B0A18` | 机械快门状态与驱动控制（非 SDHCI）；断电保护帘实机验证 |
+| **CPU3 无线与 ICC 桥** | `0x068DA728` (`icc_write`) / `0x068DA7B0` (`icc_reg_cb`) / `0x06549C14` (PMIC GPIO) / `0x06745B84` (WLAN 电源轨) | Core 3 `s5_sae.ko`（WPA3-SAE/MFP/5 GHz VHT80 + `/proc/s5_dma`）+ 直驱 `/dev/stpbt` BLE GATT + ICC Ch2 (`0xC002`) 零拷贝桥 |
 | **原生 FDL 矢量字库** | `0x072A09B6` / `09BE` / `09F0` (`0x0B14BF4C`) | `05_postboot1` 矢量字库引擎，复用 `20_osdover` 全量 `20,902` 简中汉字 |
+| **协处理器 / MCU 实证** | `41_hm_c_ddr @ 0x84268000` / `usbcharge` | `41_hm_c_ddr` 实为 **CEVA-XM4 DSP**；`usbcharge` 实为 **STM32 Cortex-M0**；`0x08AB472C` 为 7 路 **PL022 SPI**，`0x7F058000` 为 5 路 **I²C** |

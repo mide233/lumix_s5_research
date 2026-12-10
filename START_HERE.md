@@ -1,4 +1,4 @@
-# START HERE — 研究仓库上手卡与当前基线（2026-11-30）
+# START HERE — 研究仓库上手卡与当前基线（2026-12-10）
 
 > 本页由 `make doctor` 与 `make docs-check` 自动校验。
 > **读文档规则**：按 §4 路由表只读对应 1 篇的指定章节，不要通读全库。
@@ -8,9 +8,9 @@
 | 仓库 | 本地路径 | 远端 | 职责 |
 |---|---|---|---|
 | **研究仓库（本仓库）** | `/work` | `mide233/lumix_s5_research` | **DC-S5 V2.90 底层逆向知识库（精简 10 篇）、14 模块 C 参考源码 (`src/`)、全系统 QEMU `pvc03v` (`qemu/`)、Service-USB 取证工具 (`tools/`) 与只读真机转储 (`output/`)** |
-| **正式产品仓库** | `/work/playground/Luminol` | `LumiMod/Luminol` | **正式 Luminol 固件、Safe-Updater v2.1 底座、`S5_DK.BIN` 核心运行时、`16 MiB` 官方动态 DRAM 堆 (`s5_heap`)、USB-C PTP DevLink、`.s5p` 插件套件与 5-Gate 自动化测试** |
+| **正式产品仓库** | `/work/playground/Luminol` | `LumiMod/Luminol` | **正式 Luminol 固件（已阶段性验收）：Safe-Updater v2.1、ABI v3 `S5_DK.BIN`、`16 MiB` 官方 DRAM 堆、USB-C PTP DevLink、CPU3 无线/BLE 栈、OpenVG 控制面板与 16 插件套件** |
 
-> 旧版单片原型（`luminol/`、`tools/luminol_*.py`、旧定制打包器、`notes/archive/` 及 `output/` 中 285 MiB 废弃构建产物）均已清理（历史留存于 git log）。**固件与插件开发请直接在 `playground/Luminol/` 进行。**
+> 旧版单片原型与阶段性实验目录（`luminol/`、`tools/af_sim/`、`output/af_sim/`、`.py_deps/` 等）均已清理，本仓精简为**纯底层研究参考库 + QEMU `pvc03v` 仿真实验室**。**固件与插件开发请直接在 `playground/Luminol/` 进行。**
 
 ## 2. 铁律（违反即停）
 
@@ -19,16 +19,16 @@
 3. `qemu/pvc03v.c` 必须与 `tools_re/qemu-8.2.2/hw/arm/pvc03v.c` **逐字节一致**（`make doctor` 强检）；修改 `pvc03v.c` 后请同步至 `playground/Luminol/qemu/pvc03v.c`。
 4. 仅本地提交（未经明确授权不 `git push`）；所有结论标注证据等级（**【已实测】/【反汇编】/【QEMU】/【待验证】**）。
 
-## 3. 当前同步基线与研究待办
+## 3. 当前同步基线与剩余纯研究面
 
-- **正式仓库同步点**：`LumiMod/Luminol` `main @ 34dd9f2`（PR #10 合并：三层内存架构 + `16 MiB` 官方 1.75 GiB DRAM 堆实机验收）。
-- **`qemu/pvc03v.c` 一致性**：`/work/qemu/pvc03v.c` == `tools_re/qemu-8.2.2/hw/arm/pvc03v.c` == `playground/Luminol/qemu/pvc03v.c`（逐字节一致）。
-- **已同步回流实证**（详见 [`notes/VERIFIED_FACTS.md`](notes/VERIFIED_FACTS.md) §13 & [`notes/DC_S5_FIRMWARE_KNOWLEDGE_MAP.md`](notes/DC_S5_FIRMWARE_KNOWLEDGE_MAP.md) §16）：官方 1.75 GiB DRAM 分配器（`0x067E2E80` 族）、48 kHz 音频时钟（`0x064C034A`）、CDU JPEG（`0x06890D38`）、RTOS `ter_tsk`/`0x0640308A`、VFPv4-D32/NEONv2、USB-C PTP（`0x07F6943E`）、`07_postboot3` `4.92 MiB` 尾洞、6K Open Gate / 400M ALL-I。
-- **后续纯研究待办（反哺正式仓库）**：
-  - **P1**：QEMU `pvc03v` 块级 SDHI（`0x7C300000`）建模，使 L3 全启动链可直接挂载真实 FAT32/exFAT SD 镜像；
-  - **P1**：Core-3 Linux 3.18.18 核间 IPC 与无线/网络子系统逆向（Wi-Fi / BLE / PTP-IP）；
-  - **P2**：`07_postboot3` VCL 视频内存池（`0x0773E3A0`）与 NAND 剩余芯片 ID / 协处理器私有流分析；
-  - **P3**：QEMU 传感器帧注入与 USB 设备控制器建模。
+- **正式仓库同步点**：`LumiMod/Luminol` `main @ cfb5296`（阶段性验收：ABI v3 + Safe-Updater v2.1 + 97 符号 SSOT + 16 插件套件 + CPU3 WPA3-SAE/BLE/ICC 无线栈 + 抖动防断层 LUT + OpenVG 控制面板/HUD）。
+- **`qemu/pvc03v.c` 一致性**：`/work/qemu/pvc03v.c` == `tools_re/qemu-8.2.2/hw/arm/pvc03v.c` == `playground/Luminol/qemu/pvc03v.c`（逐字节一致，`make doctor` 8/8 PASS）。
+- **已同步回流实证与历史勘误**（详见 [`notes/VERIFIED_FACTS.md`](notes/VERIFIED_FACTS.md) §13–§14 & [`notes/DC_S5_FIRMWARE_KNOWLEDGE_MAP.md`](notes/DC_S5_FIRMWARE_KNOWLEDGE_MAP.md) §16）：已修正 6 处历史误判（`0x0F000000` 为 `20_osdover.bin` 禁写、`0x08AB0EB4` 为机械快门 MSHUT、`keyevent_tbl` 实始于 `0x06F1003C`、PL022 SPI / I²C / Cortex-M0 / CEVA-XM4 DSP / μITRON OSAL、严禁 `MC801e.upd`、48 kHz 音频）。
+- **剩余未开发的底层研究面（可供后续按需立项反哺正式仓）**：
+  - **P1**：官方 64-bit VFS（`0x0685C661..C905`）+ `unlink (0x065C6CD2)`、非阻塞 `twai_sem (0x0677BAE2)`、音频主动停止 API (`0x064783DA`) 与 `koutei` 硬件 JPEG 解码 (`0x067C0F7A`) 的接入评估；
+  - **P1**：QEMU `pvc03v` 块级 SDHI（`0x7C300000`）建模、传感器帧注入与 USB 设备控制器建模；
+  - **P2**：CPU3 Wi-Fi STA 客户端（`wpa_supplicant`）、`psm` 238 项控制总线与 LVDP 无水印实时流、RTOS 侧 OpenGL ES 1.1 符号表（`0x070D58E4`）、HDMI-CEC 与 EVM 工程参数；
+  - **P3**：CEVA-XM4 DSP（`41_hm_c_ddr @ 0x84268000`）与 CDNN（`hm_d_nw`）自定义检测权重研究。
 
 ## 4. 常用命令与任务路由
 
@@ -43,7 +43,7 @@ make test-svc       # QEMU 带外服务通道 PVC03V_SVC=1 自检
 | 我要… | 读这个 | 章节 |
 |---|---|---|
 | 开发 / 调试正式 Luminol 固件、DevLink 或 `.s5p` 插件 | `playground/Luminol/AGENTS.md` | 全文（短） |
-| 查真机与反汇编实证总账（冲突以此为准） | [`notes/VERIFIED_FACTS.md`](notes/VERIFIED_FACTS.md) | §0–§13（**§13 为最新同步**） |
+| 查真机与反汇编实证总账（冲突以此为准） | [`notes/VERIFIED_FACTS.md`](notes/VERIFIED_FACTS.md) | §0–§14（**§13–§14 为最新同步与历史勘误**） |
 | 查固件架构、内存所有权与子系统地址 | [`notes/DC_S5_FIRMWARE_KNOWLEDGE_MAP.md`](notes/DC_S5_FIRMWARE_KNOWLEDGE_MAP.md) | §0、§4–§5、§8 & **§16** |
 | 查 NAND 控制器、稀疏 FTL 与擦写路径 | [`notes/NAND_CONTROLLER_AND_LAYOUT.md`](notes/NAND_CONTROLLER_AND_LAYOUT.md) | §0、§2、§5、§7 |
 | 查官方设置持久化与 `eep_ow` 刷盘机制 | [`notes/OFFICIAL_SETTINGS_PERSISTENCE.md`](notes/OFFICIAL_SETTINGS_PERSISTENCE.md) | §0、§2、§14 |

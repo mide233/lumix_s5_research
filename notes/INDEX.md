@@ -1,6 +1,6 @@
 # S5 研究仓库文档索引（精简 10 篇）
 
-> 最后更新：2026-11-30 ｜ **总入口 [`START_HERE.md`](../START_HERE.md)**（分工 / 铁律 / 基线 / 待办 / 任务路由）
+> 最后更新：2026-12-10 ｜ **总入口 [`START_HERE.md`](../START_HERE.md)**（分工 / 铁律 / 基线 / 待办 / 任务路由）
 > 校验：`make docs-check`（断链 / 孤儿文档）已并入 `make doctor`。**新增 `notes/*.md` 必须在本文登记，否则 doctor FAIL。**
 > 正式固件与 `.s5p` 插件开发文档见 [`LumiMod/Luminol`](https://github.com/LumiMod/Luminol)（本地 `playground/Luminol/docs/`）。
 
@@ -10,7 +10,7 @@
 
 | 文件 | 定位 | 何时读 / 关键章节 |
 |---|---|---|
-| [`VERIFIED_FACTS.md`](VERIFIED_FACTS.md) | 权威实证总账 | 真机与反汇编实证结论；**§13 同步了 `LumiMod/Luminol` 最新 1.75 GiB DRAM 分配器、48 kHz 音频、CDU、PTP、6K OG 等** |
+| [`VERIFIED_FACTS.md`](VERIFIED_FACTS.md) | 权威实证总账 | 真机与反汇编实证结论；**§13–§14 同步了 `LumiMod/Luminol` 阶段性验收实证与 6 处历史误判勘误** |
 | [`DC_S5_FIRMWARE_KNOWLEDGE_MAP.md`](DC_S5_FIRMWARE_KNOWLEDGE_MAP.md) | 固件全景图 | §0 排障、§4–§5 内存所有权与安全区、§8 & **§16**（最新同步）子系统地址索引 |
 | [`RECOVERY_AND_SAFETY.md`](RECOVERY_AND_SAFETY.md) | 防砖与救砖手册 | 刷机/改固件前**必读**：四级故障边界、四条救砖通道（含通道 4 盲刷）、不可刷分区红线 |
 | [`NAND_CONTROLLER_AND_LAYOUT.md`](NAND_CONTROLLER_AND_LAYOUT.md) | NAND 与 FTL | 控制器寄存器、稀疏 FTL、`lens_hist` 簇、读写擦路径 |
@@ -49,11 +49,13 @@ RTOS 任务退出 / ter_tsk   0x0640308A (DORMANT 封装) / 0x0658E419 (Thumb te
 电源热待机 (dram_sleep)   0x0644F9BE
 CDU 硬件 JPEG 编码调用点  0x06890D38 (BL 0x068243C0)
 USB-C PTP 派发调用点      0x07F6943E (09_postboot5: BL 0x07F81578)
-07_postboot3 核验尾洞     0x079FC000..0x07EE6FFF (4.92 MiB, 0x07707000 == "LOAD")
+07_postboot3 核验尾洞     0x079FC000..0x07EE6FFF (4.53 MiB 堆兜底 + 384 KiB s5_net SHM, 0x07707000 == "LOAD")
 官方 FDL 矢量字库引擎     0x072A09B6 / 09BE / 09F0 (05_postboot1, 守卫 0x0B14BF4C)
 DMP SMAPH-H GPU / FB0/1   0x7C168000 / 0x8DA0A800 / 0x8DD0A800 (960x640, stride 1024)
 声音表 (28 项, 48 kHz)    0x06E35100 (SP804 Timer #3 @ 0x064C034A)
-按键事件表 / 硬件映射表   0x06F10040 / 0x08AA89E4
-官方 VFS 文件 API         0x0685C661(open) / C813(close) / C821(read) / C851(write) / C881(seek) / C905(size)
+按键事件表 / 硬件映射表   0x06F1003C ({code, name}, 129 项) / 0x08AA89E4
+机械快门 MSHUT 状态对象   0x08AB0EB4 (非 SDHCI; 控制 0x0657A54E / 0x0657A618 / 0x067B0A18)
+官方 VFS 文件 API         0x0685C661(open) / C813(close) / C821(read) / C851(write) / C881(seek) / C905(size) / 0x065C6CD2(unlink)
 官方底层 FS API           0x06426DA6(parse) / 0x067DC0D4(open, rd=0x0001) / 0x06432F00(read) / 0x067DA160(close)
+非阻塞信号量 / RTOS 信号量 0x0677BAE2(twai_sem) / 0x066C23AC(wai_sem) / 0x066C2558(sig_sem)
 ```

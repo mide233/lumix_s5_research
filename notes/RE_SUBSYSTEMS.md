@@ -279,9 +279,11 @@ per-core GICC@0x70002000+core*0x8000（CTL=1、PMR=0xf0）→ 轮询 0x7c160148=
 - FUN_06479F66 = 播放控制（错误码 ffee/ef/d6/d7/e7）；下游 FUN_065084ba(id) + FUN_0644dcb8(id, mask&7)。
 - 与 SOUND_TABLE.md（装机实测表）**完美吻合**：表结构/步进/28 项/16-bit PCM 全一致——官方 V29 与装机音效链同源。
 
-## 5. 🔥 keyevent_tbl 按键事件表（129 项全 dump + 零静态引用终判）
+## 5. 🔥 keyevent_tbl 按键事件表（129 项全 dump + 4B 结构体勘误 + 零静态引用终判）
 
-- **表本体 = VA 0x06F10040..0x06F10448（file 0xc90040..0xc90448）**：8B/项 `{u32 name_ptr; u32 event_code}`，共 **129 项**；名字指针指向 0x0708xxxx 字符串簇（FORMAT_SD_CARD@0x07084d5e 等）。
+> **【字节级勘误 2026-12-10】**：直接核验 `output/decrypted/program.bin` 确认本表**真实起始地址为 VA `0x06F1003C`（file `0xC9003C`），布局为 `{u32 event_code; u32 name_ptr}`**（共 129 项，至 `0x06F10444`），而非旧记录的 `0x06F10040` `{name_ptr, event_code}`！早期按 `0x06F10040` 读取导致全部 129 项事件码整体向后错位 1 项（例如真值为 `KEY_UP=0x4, KEY_DOWN=0x8, KEY_LEFT=0x1, KEY_RIGHT=0x2, KEY_CENTER=0x10, KEY_PLAY=0x20, KEY_DISPLAY=0x40, KEY_DELETE=0x80, KEY_SHUTTER_HALF=0x100`，与真机 `cooked` 按键位图 100% 吻合）。引用码值时请按 `0x06F1003C` `{code, name_ptr}` 解析，切勿直接照搬下方旧错位表！
+
+- **表本体 = VA 0x06F1003C..0x06F10444（file 0xc9003c..0xc90444）**：8B/项 **`{u32 event_code; u32 name_ptr}`**，共 **129 项**；名字指针指向 0x0708xxxx 字符串簇（FORMAT_SD_CARD@0x07084d5e 等）。
 - **破案方法**：字面量/movw/movt 对表基址全负（movw #0x4e6a 仅 2 处数值巧合、movt #0x0708 全文件零）→ **把按键名字符串 VA 当指针值全文件反搜**，53 名全部命中 file 0xc90xxx。旧"字符串簇旁零指针表"误判系搜索窗口错（真表在 0x06F1xxxx）。
 - **消费者静态引用终判负**：表基址/表尾/0x06F10000 页基址/表内指针在全文件中的全部命中均为 misaligned 高熵数据流偶现（pre/post 无池特征）→ **keyevent_tbl 在 program.bin 内零静态引用**，引用方式为寄存器/参数传递（初始化代码运行时构造基址）或作为外部协议名字字典（psm/遥控协议匹配型）。
 
@@ -333,7 +335,7 @@ NEXT/PREV_LANGUAGE、SET_OSDDSPMODE/PC/MSG(_ONE_SHOT)/MD、CLEAR_OSDMSG、LED_PO
 
 1. CreateFunc seed 0x686749e → 更新器主函数完整反编译（48 表项循环/版本门/签名开关）。
 2. ~~0x06caecfc 引用者追踪~~ **已完成（负结果）**：高熵数据流偶现误判已排除；program 内 key 模板区字面量级引用为零（§6 终判）。搬运者候选收窄为 postboot 压缩体/表驱动/运行时派生/死数据四种假设（§7）。
-3. ~~按键表 0x06F10040 消费链~~ **已完成**：本体 129 项全 dump（§5）；零静态引用终判（引用=寄存器传递或外部协议字典）；待 0x686749e seed 反编译后从运行时数据流再追。
+3. ~~按键表 0x06F1003C（旧误记 0x06F10040）消费链~~ **已完成**：本体 129 项全 dump + 4B 结构体偏移已勘误（§5）；零静态引用终判（引用=寄存器传递或外部协议字典）。
 4. 0x06318000 更新控制其余消费者（FUN_0681e6ba/0681ef40/068c347c）逐个定性。
 5. EVM 工程菜单/工厂模式入口（DEV_ASSIST_FINDINGS §2 线索）。
 

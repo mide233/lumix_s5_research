@@ -60,8 +60,7 @@ loader2 本体写 **0x104**（每级把 VA0 窗切到刚装载的下一级镜像
    且 loader3 的 dabt 入口还解码 DFSR 故障码 —— 崩溃即挂死，恢复只能拔电池。
 5. dram_sleep / loader2 本体 / usbcharge 共享同一"双通道模块（0x7c3c0000/
    0x7c3e0000）驱动层"逐指令孪生副本 —— 睡眠收起的就是 boot 期初始化的那对模块。
-6. usbcharge 是独立充电 MCU 固件（STM32F1 兼容外设布局：RCC/ADC1/USART1/FLASH-IF
-   地址族 + 本 SoC 的 0x5000xxxx 端口窗），与主 SoC boot 链仅共享相机电源域。
+6. usbcharge 是独立充电 MCU 固件（**【勘误已实证】STM32 Cortex-M0**，非 STM32F1/M3；含 RCC/ADC1/USART1/FLASH-IF 地址族 + 0x5000xxxx 端口窗），与主 SoC boot 链仅共享相机电源域。
 
 ## 2. 文件清单
 

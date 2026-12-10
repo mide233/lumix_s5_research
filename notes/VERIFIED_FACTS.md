@@ -1,6 +1,6 @@
 # S5 真机已验证事实（VERIFIED FACTS）
 
-> 创建：2026-11-24（probe 轮1 实测后）；**最近更新：2026-11-30（同步正式仓库 `LumiMod/Luminol` `main @ 34dd9f2` 的全部实机与反汇编实证）**  
+> 创建：2026-11-24（probe 轮1 实测后）；**最近更新：2026-12-10（同步正式仓库 `LumiMod/Luminol` `main @ cfb5296` 阶段性验收实证与 6 处历史误判勘误）**  
 > 原则：**本文档只收录真机或固件反汇编/仿真交叉实证过的结论**，每条附证据。与旧文档冲突时以本文档为准。  
 > 旧约定作废声明见 §6。相关：`notes/RECOVERY_AND_SAFETY.md`（防砖与四通道恢复）、`notes/DECRYPTION_WORKLOG.md`（解密记录）、`notes/QEMU.md`（QEMU 硬件模型与外设寄存器实证）、正式固件仓库 [`LumiMod/Luminol`](https://github.com/LumiMod/Luminol)（本地 `playground/Luminol/`）。
 
@@ -253,4 +253,19 @@ r3 = start_lba     （SDHC 卡地址=扇区单位）
 - **USB-C PTP DevLink**：`09_postboot5 @ 0x07F6943E (BL 0x07F81578)` 自愈挂接，支持 0.2 ms 延迟热加载/卸载 `.s5p`、实时内存/日志读取、OSD 抓屏与不限大小流式 SD 读写（`0x9D01..0x9D0B`）。
 - **音频 28 槽原生采样率**：反汇编 `0x064C034A` SP804 Timer #3 常量 `0x44AA2` 确认原生硬件采样率为 **48,000 Hz 16-bit mono**（取代早期 44.1 kHz 估算）。
 - **视频规格原地解锁**：校验 13 处固件锚点后原地写入 79 处（0 视频函数 Hook，含 `0x068261B6` 不限时 + 4 份等长联动表 + 6 处 `0x067E6DD8` MOV 跳转表），NTSC MOV 下实机解锁 **6K Open Gate (`5952×3968 23.98p`) / 5.9K (`5888×3312 23.98p`) 200M HEVC** 与 **6 组 4K/C4K/4K-A 400M 4:2:2 10-bit ALL-I**。
-- **Safe-Updater v2.1 与现行三层架构**：`0x070F8000` 机内硬门禁（`5,224 B`，锁死 48 处核心保护区 `1,965,678 B` + 23 硬锁分区）+ `0x070FA000` Stage-1 + SD 卡 `A:\S5_DK.BIN`（`0x07100000`, `256 KiB` 槽位）+ `A:\MODS\*.s5p`（`1,012 KiB` 3 段可合并竞技场 + `16 MiB` 官方动态 DRAM 堆）。
+- **Safe-Updater v2.1 与现行三层架构**：`0x070F8000` 机内硬门禁（`5,224 B`，锁死 48 处核心保护区 `1,965,678 B` + 23 硬锁分区，ECDSA 入口升级至 `0x068C704E` 并锁死历史 `0x068C70A4`）+ `0x070FA000` Stage-1 + SD 卡 `A:\S5_DK.BIN`（`0x07100000`, `256 KiB` 槽位）+ `A:\MODS\*.s5p`（`1,012 KiB` 3 段可合并竞技场 + `16 MiB` 官方动态 DRAM 堆 + `07_postboot3` `4.53 MiB` 兜底池 + `384 KiB` `s5_net` 共享内存）。
+
+---
+
+## 14. 正式仓库阶段性验收同步与历史误判总勘误（2026-12-10，`LumiMod/Luminol main @ cfb5296`）
+
+正式仓库 `LumiMod/Luminol` 已完成 ABI v3 阶段性实机验收（`97 符号 / 19 变量 / 30 Hook / 49 条运行时红线`、16 个 `.s5p` 插件套件、16 套 L2 + 2 套 L3 QEMU 自动化测试、106 ms 快启、CPU3 无线栈 `s5_sae.ko` + 直驱 `/dev/stpbt` BLE GATT + ICC Ch2 `0xC002` + LUMIX Lab v3.1.0、Live View 9³ + 17³/33³ 抖动防断层 LUT、OpenVG 控制面板与插件 HUD）。同步以下 6 处经真机与反汇编终判的**研究仓库历史误判勘误**（全库冲突以此表为准）：
+
+| # | 研究仓库早期误判 | 真机 / 字节级实证真值 |
+|---:|---|---|
+| **1** | 将 `0x0F000000..0x0F9FFFFF` 当作 Scratch RAM / 音频池 | **严禁写入！** 该 10 MiB 区间实为 `20_osdover.bin` 实时映射（`0x0F300000` 为英文 OSD 指针表），写入必致 UI 崩溃；动态内存统一走官方 `0x067E2E80` (`tag=1`, Bank 0)。 |
+| **2** | 将 `0x08AB0EB4` / `0x067AFE58` 误认作 SDHCI / media 驱动 | 实为**机械快门（MSHUT）驱动**（配套 `0x0657A54E` / `0x0657A618` / `0x067B0A18`，已由 `Luminol/plugins/shutoff.c` 实机验证）；早期 `EXP-04` 推论关闭。 |
+| **3** | `keyevent_tbl @ 0x06F10040` `{name_ptr, code}` | **存在 4 字节结构体错位！** 直接核验 `program.bin` 确认真实表始于 **`0x06F1003C` `{u32 code, const char* name}`**（129 项至 `0x06F10444`，`KEY_UP=0x4 / KEY_DOWN=0x8 / KEY_SHUTTER_HALF=0x100`）。 |
+| **4** | 外设、协处理器与内核归属误判 | ① `0x08AB472C` 实为 7 路 **PL022 SPI**（非 UART）；② `0x7F058000..0x7F058400` 实为 5 路 **I²C**；③ `usbcharge` 实为 **STM32 Cortex-M0**（非 F1/M3）；④ `41_hm_c_ddr` 实为 **CEVA-XM4 DSP @ `0x84268000`**；⑤ 主系统为 **3 核 RTOS（ThreadX SMP 内核 + μITRON/T-Kernel OSAL）+ Core 3 Linux 3.18.18**（非 4 核纯 ThreadX）；⑥ `0x06549C14` 实为 PMIC GPIO，`0x066C23AC` 实为 `wai_sem`，`0x06479F66` 实为 `set_tsk_aff`。 |
+| **5** | 救砖与更新器细节遗漏 | ① 通道 4 **严禁使用 `MC801e.upd`**（会跳过 Phase C 永久擦除 `eep_adj` 校准），且须待 `TID 254` 校验完全部 5 个 `postboot1..5` 后解阻塞、Slot 1 有卡绝不回退 Slot 2；② `hdr+0x40` 为 IEEE CRC32（非 SHA-256）；③ `0x0631801C=1` 为放行；④ Safe-Updater v2.1 将 ECDSA 绕过点升级至 `0x068C704E` 并锁死 `0x068C70A4`。 |
+| **6** | 音频 ID 1/2/3 与缓存别名 | ID 1/2/3 由 SP804 Timer #3 按 `1×size` 停止（原生 **48,000 Hz**，无需减半 `+0x14`，尾补 `>= 2 KiB` 静音垫即可）；`0x0xxx`（Cached WBWA）与 `0x8xxx`（Uncached）不可混用，Bank 1 无 `0x40000000` 低地址别名。 |
