@@ -54,19 +54,19 @@
 |---|---|---|
 | TTBR0（L1 页表物理基址） | **0x86270000** | probe v2 MRC p15 直读（MK8），16KB 对齐 |
 | TTBCR | 0（N=0，TTBR1 未用，单地址空间） | MRC 直读（MK9） |
-| DACR | 0xFFFFFFFF（全域 client） | MRC 直读（MK10） |
-| L1 页表形态 | **4096 项全 section，4GB 平铺恒等映射，XN=0 处处** | `output/mmu_l1_table.bin`（16KB dump）全解码；低半区 idx<0x800 TEX=5 AP=1（priv rw），高半区 TEX=1 AP=3（全 rw） |
+| DACR | 0xFFFFFFFF（全域 **Manager**，跳过 AP 权限检查） | MRC 直读（MK10） |
+| L1 页表形态 | **4096 项全 section，XN=0 处处** | `output/mmu_l1_table.bin`（16KB dump）全解码：`0x00..3F` Cached WBWA Shareable (`TEX=5 C=0 B=1 S=1 AP=3`)；`0x40..7F` Non-shareable Device MMIO (`TEX=2 C=0 B=0 S=0 AP=0`，由 DACR Manager 放行)；`0x80..FF` Normal Non-Cacheable Shareable (`TEX=1 C=0 B=0 S=1 AP=3`) |
 | 页表位置 | 0x86270000（program RAM dump 起点 0x86280000 **之前** 16KB） | 解释此前 215MB 在线扫描零命中（扫描范围不含该地址） |
 
-**推论（全部落地）：**
-1. **全 RAM 可执行**——不存在 XN 限制。DOOM 级大二进制空间 = **scratch 0x8F000000..0x8F800000（8MB，可写已证）**；备选 0xFF 区 0x870dc95c（~1.5MB）。MMU/可执行空间问题**终结**。
-2. virtual == physical 处处成立（恒等映射）→ payload 直接用物理地址调用固件函数、读写任何 RAM。
+**推论与 2026-12-10 重大安全勘误（覆盖早期 §1/§2/§6）：**
+1. **全 RAM 可执行（XN=0），但 `0x0F000000..0x0F9FFFFF`（`0x8F000000+`）严禁当作 Scratch RAM 写入！** 早期推论误将该区当作 8 MiB 空闲 scratch；实机已证该 10 MiB 区间为 **`20_osdover.bin` 实时映射**（7 套 FDL 字库 + 29 语种表 @ `0x0F300000`），写入即毁原厂 OSD。安全可用空间为 `03_program` 尾洞 `0x070DD000..0x07266FFF`（`1,576 KiB`）、`07_postboot3` 尾洞 `0x079F7900..0x07EE6FFF`（`4.93 MiB`）与官方 1.75 GiB 动态 DRAM 分配器 `0x067E2E80`（`tag=1`, Bank 0 `0x0FC00000..0x3FFFFFFF`）。
+2. **`virtual == physical` 与 bit31 硬件镜像仅对 Bank 0 DDR 成立**：`0x00000000..0x3FFFFFFF`（Cached WBWA）↔ `0x80000000..0xBFFFFFFF`（Normal Non-Cacheable）共享物理 Bank 0（存在缓存一致性约束）；**`0x40000000..0x7FFFFFFF` 为 Device MMIO / 片上 SRAM**，Bank 1 DDR 仅在 `0xC0000000..0xFFFFFFFF` 可访（无低 VA 别名，`0x06FF11B0` 标 `0x0000DEAD`）。详见 [`SOC_HARDWARE_AND_MMIO_MANUAL.md`](SOC_HARDWARE_AND_MMIO_MANUAL.md) §1 与 [`ERRATA_AND_CROSS_AUDIT.md`](ERRATA_AND_CROSS_AUDIT.md)。
 
 ## 2. 硬件地址镜像（服务 USB 双向写读实证）
 
 - 写 **0x0F3000B0** → 在 **0x8F3000B0** 读回一致（0xBEEF/0x1234）；反向写 0x8F3000B4 → 0x0F3000B4 读回一致（0x5A5A）。
 - 0x0C000000 == 0x8C000000（内容 0xBAAB 相同）。
-- **结论：物理地址 bit31 被内存控制器忽略，0x0xxxxxxx 与 0x8xxxxxxx 是同一块 RAM**（硬件镜像，非 MMU 别名）。
+- **结论（已限缩至 Bank 0 DDR）**：仅对 **Bank 0 DDR**（`0x00000000..0x3FFFFFFF` Cached ↔ `0x80000000..0xBFFFFFFF` Non-Cacheable）物理地址 bit31 被忽略形成硬件镜像；`0x40000000..0x7FFFFFFF` 为 Device MMIO / SRAM，Bank 1 DDR 仅存在于 `0xC0000000..0xFFFFFFFF`（无低 VA 映射）。且写 `0x8F3000B0` 实为踩入 `20_osdover.bin` 英文 OSD 指针表，**现已列为绝对禁区**。
 - 意义：驱动里的"虚拟"指针（card_info 0x08AF57C8、缓冲 0x06/0x07 段等）**直接当物理地址用**，无需换算。
 
 ## 3. 代码执行链（多轮真机实证）
@@ -136,8 +136,8 @@ r3 = start_lba     （SDHC 卡地址=扇区单位）
 
 ## 6. 作废/修正声明（以本文档为准）
 
-1. ~~"virtual = phys − 0x80000000"~~ —— **误解**。bit31 硬件镜像 + 平铺恒等页表 → virtual==physical 处处成立（§1/§2）。
-2. ~~"scratch 可能 XN 不可执行"~~ —— XN=0 处处，scratch 可执行（§1）。
+1. ~~"virtual = phys − 0x80000000"~~ —— **局部勘误**：仅 Bank 0 DDR（`0x00..3F` ↔ `0x80..BF`）存在 bit31 镜像（Cached vs Non-Cacheable 不可混用）；`0x40..7F` 为 Device MMIO，Bank 1 DDR 仅在 `0xC0..FF`（无低 VA 别名）。
+2. ~~"scratch 可能 XN 不可执行"~~ —— L1 页表虽 XN=0 处处，但 **`0x0F000000..0x0F9FFFFF`（`0x8F000000+`）实为 `20_osdover.bin`，严禁写入或放代码**（详见 §14 与 `ERRATA_AND_CROSS_AUDIT.md` R-01）。
 3. ~~SD_EXECUTION.md 旧 ABI "(ctx, offset_ptr, buffer, count)"~~ —— **全错**，正确 ABI 见 §4（引擎 0x863c259e + 前端 0x863c2ce6 + 轮1 行为三重验证）。
 4. ~~"双映射 = MMU 别名"~~ —— 实为硬件镜像（§2）。
 5. ~~ctx 固定 = 0x88AB07A4~~ —— 仅服务模式成立；正常模式需扫描获取（§4）。
@@ -195,7 +195,7 @@ r3 = start_lba     （SDHC 卡地址=扇区单位）
 以下硬件寄存器与外设事实已由官方 V29 固件二进制反汇编 + `qemu/pvc03v.c` 端到端全 UI 交互验收双向验证（完整内存图、DMP 寄存器与调试说明见 [`../qemu/README.md`](../qemu/README.md)）：
 
 - **2 GiB DDR 内存布局**（表 `0x06FF11B0`）：Bank 0 `0x80000000..0xBFFFFFFF`（低别名 `0x00000000..0x3FFFFFFF`），Bank 1 `0xC0000000..0xFFFFFFFF`（别名 `0x40000000..0x6FFFFFFF`）。
-- **26 路 SP804 定时器**（表 `0x06FF2A50` / IRQ 映射 `0x06FF1240`）：`0x7F020000 + (ch/2)*0x1000 + (ch%2)*0x20` → GIC INTID `36..61`；AVIO VD INTID `196/230/231/232/233`、Sensor SOF/EOF VD INTID `192/193`。
+- **26 路 SP804 定时器**（表 `0x06EE6734` / `0x06FF2A50`；注：`0x06FF1240` 实为 SGI `0..15` + GPIO EXTI `400..423`，非 SP804 IRQ 表，SP804 经 `def_inh @ 0x063B4812` 与 `0x06FF2B20` 绑定）：`0x7F020000 + (ch/2)*0x1000 + (ch%2)*0x20` → GIC INTID `36..61`；AVIO VD INTID `196/230/231/232/233`、Sensor SOF/EOF VD INTID `192/193`。
 - **电源与主电池 ADC**：电源拨杆 `0x7F081000` bit 4 active-low；主电池电压为 ADC Block 0 ch 11 (`0x7F030040`)，阈值表 `0x06319100..0x06319140`（满电 `> 0x35E`，低于 `0x255` 触发自动关机 `0x066c1486(4)`）。
 - **23 项硬件按键矩阵**（表 `0x08AA89E4`，轮询器 `0x06544974` 输出 `raw0 @ 0x08E20F74`、`AF 摇杆 raw2 @ 0x08E20F7C`，分发器 `0x0663eb5a`）：`0x7F082814`=`MENU/SET`、`0x7F080050`=`PLAY`、`0x7F08106C`=`Q_MENU`、`0x7F08103C` (active-high)=`SHUTTER_HALF`（`raw0 0x1` → `cooked 0x100`）、`0x7F081038`=`SHUTTER_FULL`、`Block 2 ch 0` 后方向键阶梯 (`0`=LEFT, `184`=UP, `387`=RIGHT, `602`=DOWN)、`Block 1 ch 6`（RAM `0x08E21154`：`≤341`=`DISP` `raw0 0x20000`，`≥682`=**实机 `DELETE/BACK` `raw0 0x10000`**）。
 - **DMP SMAPH-H OpenVG/2D GPU**（`0x7C168000`, GIC INTID `256/257/258`）：`cmd1` 几何 + `cmd2` 着色/多矩形裁剪 (`0x0115 bit 0`, `0x0100`, `0x00c0..0x00ff`) + `SRC_OVER` (`0x01a5 bit 0`) + `irq surf` 硬件清屏；活跃双缓冲 `0x8DA0A800` / `0x8DD0A800`（实机直读验证：**顶向下 `row 0..639, col 0..959`**，stride 1024，像素格式 **`0xRRGGBBAA` / 小端 `[A,B,G,R]`**，如实机蓝扳手 `0x006effff`、黄选中条 `0xffb316ff`；`row 640..767` 为未初始化 `0xAAAAAAAA`）。
@@ -247,7 +247,7 @@ r3 = start_lba     （SDHC 卡地址=扇区单位）
 
 ### 13.3 RTOS 任务、SMP NEON、CDU JPEG、USB-C PTP 与视频解锁实证【已实测】【反汇编】
 - **μITRON 任务退出**：固件未链接 `del_tsk`；任务函数 `return` 后由原厂封装 **`0x0640308A`** 将 TCB 置回 `DORMANT`；**`0x0658E418`**（Thumb `0x0658E419`）为 `ter_tsk(tid)`。
-- **ARMv7-A VFPv4-D32 + NEONv2 & 3 核 SMP**：RTOS 上下文切换（`0x068E4684..0x068F9CFC`）完整保存/恢复 `d0..d31` 与 `FPSCR`；真机 15/15 NEON 自检 + 3 核 SMP 并发 `17³/33³` Direct-YCbCr 3D LUT 验收通过（必须 `-mfloat-abi=softfp`，严禁 `hard`）。
+- **ARMv7-A VFPv4-D32 + NEONv2 & 3 核 SMP**：RTOS 上下文切换（`0x068E4684..0x068F9CFC`）在 **IRQ 抢占**时完整保存/恢复 `d0..d31 + FPSCR`，在**主动切换**时按 AAPCS 保存/恢复 callee-saved `d8..d31 + FPSCR`（详见 [`RTOS_KERNEL_TASKS_AND_IPC.md`](RTOS_KERNEL_TASKS_AND_IPC.md) §1.2）。真机 15/15 NEON 自检 + 3 核 SMP 并发 `17³/33³` Direct-YCbCr 3D LUT 验收通过；**Luminol `main @ 745de37` (PR #112) 已废弃旧 Zero-FPU 默认约束，Core 与全部 `.s5p` 插件默认启用 `-mfpu=neon-vfpv4 -mfloat-abi=softfp`**（严禁 `hard`；仅 Stage-1 Loader 与 CPU3 Linux 内核模块保持 Zero-FPU）。
 - **CDU 硬件 JPEG 编码入口**：静态拍照（6000×4000 / 1920×1280 / 1620×1080 / 160×120）唯一 100% 命中入口为 **`03_program @ 0x06890D38 (BL 0x068243C0)`**（旧 `07_postboot3 @ 0x877537A2` 静态拍照 0 次触发）。
 - **原生 FDL 矢量字库**：`05_postboot1` (`0x072A09B6/09BE/09F0`，守卫 `*(void**)0x0B14BF4C != NULL`) + `20_osdover` 内置 `2,411` 基础字形 + **`20,902/20,902` 全量基本汉字**，可零 TTF 依赖直接渲染任意中英文。
 - **USB-C PTP DevLink**：`09_postboot5 @ 0x07F6943E (BL 0x07F81578)` 自愈挂接，支持 0.2 ms 延迟热加载/卸载 `.s5p`、实时内存/日志读取、OSD 抓屏与不限大小流式 SD 读写（`0x9D01..0x9D0B`）。
@@ -266,7 +266,7 @@ r3 = start_lba     （SDHC 卡地址=扇区单位）
 | **1** | 将 `0x0F000000..0x0F9FFFFF` 当作 Scratch RAM / 音频池 | **严禁写入！** 该 10 MiB 区间实为 `20_osdover.bin` 实时映射（`0x0F300000` 为英文 OSD 指针表），写入必致 UI 崩溃；动态内存统一走官方 `0x067E2E80` (`tag=1`, Bank 0)。 |
 | **2** | 将 `0x08AB0EB4` / `0x067AFE58` 误认作 SDHCI / media 驱动 | 实为**机械快门（MSHUT）驱动**（配套 `0x0657A54E` / `0x0657A618` / `0x067B0A18`，已由 `Luminol/plugins/shutoff.c` 实机验证）；早期 `EXP-04` 推论关闭。 |
 | **3** | `keyevent_tbl @ 0x06F10040` `{name_ptr, code}` | **存在 4 字节结构体错位！** 直接核验 `program.bin` 确认真实表始于 **`0x06F1003C` `{u32 code, const char* name}`**（129 项至 `0x06F10444`，`KEY_UP=0x4 / KEY_DOWN=0x8 / KEY_SHUTTER_HALF=0x100`）。 |
-| **4** | 外设、协处理器与内核归属误判 | ① `0x08AB472C` 实为 7 路 **PL022 SPI**（非 UART）；② `0x7F058000..0x7F058400` 实为 5 路 **I²C**；③ `usbcharge` 实为 **STM32 Cortex-M0**（非 F1/M3）；④ `41_hm_c_ddr` 实为 **CEVA-XM4 DSP @ `0x84268000`**；⑤ 主系统为 **3 核 RTOS（ThreadX SMP 内核 + μITRON/T-Kernel OSAL）+ Core 3 Linux 3.18.18**（非 4 核纯 ThreadX）；⑥ `0x06549C14` 实为 PMIC GPIO，`0x066C23AC` 实为 `wai_sem`，`0x06479F66` 实为 `set_tsk_aff`。 |
+| **4** | 外设、协处理器与内核归属误判 | ① `0x08AB472C` 实为 7 路 **PL022 SPI**（非 UART），`0x08AB4E00` 实为 5 路 **轮询 I²C 基址表**（`0x7F058000..400`，非 UART/非 `0x7B193400` 串口）；② `usbcharge` 实为 **STM32L0xx (Cortex-M0+)** @ Flash `0x08000C00`（非 F1/M3/F0）；③ `ipu/rc/nr/hm_c/hr_c` 全系共用 **CEVA-XM4 VLIW DSP** 指令集（`41_hm_c_ddr @ 0x84268000`）；④ 主系统为 **3 核 RTOS（ThreadX SMP G5.6.1.5.1 + μITRON 4.0 OSAL，287 任务）+ Core 3 Linux 3.18.18**（运行时 ICC 走 **SGI 14**，非 SGI 2）；⑤ `0x06549C14` 实为 PMIC GPIO，`0x066C23AC` 实为 `wai_sem`，`0x06479F66` 实为 `set_tsk_aff`，`twai_sem` 超时返 **`-50`**（非 `-31`）。完整 49 项双仓勘误见 [`ERRATA_AND_CROSS_AUDIT.md`](ERRATA_AND_CROSS_AUDIT.md)。 |
 | **5** | 救砖与更新器细节遗漏 | ① 通道 4 **严禁使用 `MC801e.upd`**（会跳过 Phase C 永久擦除 `eep_adj` 校准），且须待 `TID 254` 校验完全部 5 个 `postboot1..5` 后解阻塞、Slot 1 有卡绝不回退 Slot 2；② `hdr+0x40` 为 IEEE CRC32（非 SHA-256）；③ `0x0631801C=1` 为放行；④ Safe-Updater v2.1 将 ECDSA 绕过点升级至 `0x068C704E` 并锁死 `0x068C70A4`。 |
 | **6** | 音频 ID 1/2/3 与缓存别名 | ID 1/2/3 由 SP804 Timer #3 按 `1×size` 停止（原生 **48,000 Hz**，无需减半 `+0x14`，尾补 `>= 2 KiB` 静音垫即可）；`0x0xxx`（Cached WBWA）与 `0x8xxx`（Uncached）不可混用，Bank 1 无 `0x40000000` 低地址别名。 |
 

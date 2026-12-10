@@ -57,7 +57,7 @@ RAM:
 4. **拷内嵌参数块 file 0x6b0..0x844（0x194B）→ 0x70029d00..0x70029e94**（mailbox 消息体区）。
 5. SP = 0x7002bff0（片上 SRAM 顶部）。
 6. **blx 0x31a（Thumb 函数）参数 (r0=8, r1=0x1800, r2=0x70028000)** = 从 NAND 页 8 读 3 页 6KB（= loader2 头，与官方 loader2.bin 逐字节一致）到片上 SRAM 0x70028000。
-7. 注册 0x70028000 → 0x70029ce4/e8/ec 三个 mailbox 指针（入口指针发布）。
+7. 注册 **`0x70029D00`**（从核跳板，旧误记 `0x70028000`）→ `0x70029ce4/e8/ec` 三个 mailbox 指针（入口指针发布，此前先清零 `0x70029ce0` 与 `0x70029cf0`）。
 8. 写 1 → 0x70001000（GIC distributor）、0x01000000 → 0x70001f00。
 9. **ldr pc 跳 0x70029D00**（SRAM trampoline；0x70028000 是 loader2 头数据区——旧记 0x70028000 勘误）。
 
@@ -106,7 +106,7 @@ per-core GICC@0x70002000+core*0x8000（CTL=1、PMR=0xf0）→ 轮询 0x7c160148=
 - **capstone 坑：从 0x762 精确起始反汇编会空输出（对齐/入口问题），须从 0x700 起始**。
 - 外设归属（NAND 控制器 exact MMIO 窗）、方向、完整参数契约待 Ghidra 反编译定论。
 
-**其他初步**：@0x2E0 movt r0,#0x7f08、@0x2E8 movt r1,#0x7001 → UART（0x7f08xxxx）与 GIC（0x7001xxxx）地址装配；124 个 bl/blx 调用；@0x30c..0x336 独立小函数（构造命令半字，查表 [table+r0*4] 后写寄存器偏移 0/4/0x10）。
+**其他初步（2026-12-10 勘误）**：`@0x2E0 movt r0,#0x7f08`、`@0x2E8 movt r1,#0x7001` 实为 **GPIO/Pinmux 寄存器 (`0x7F08xxxx`) 与 32 位引脚配置值 (`0x70010110`)**（非 UART 与 GIC）；124 个 bl/blx 调用；@0x30c..0x336 独立小函数（构造命令半字，查表 [table+r0*4] 后写寄存器偏移 0/4/0x10）。
 
 ## 4. loader3 / zboot / dram_sleep 初步
 
@@ -181,10 +181,10 @@ per-core GICC@0x70002000+core*0x8000（CTL=1、PMR=0xf0）→ 轮询 0x7c160148=
 | 0x06318000 | 0x68c71cc | 0x68c7048（大 worker 验签开关读取） | 真消费者；0x68c6dfc 命中为 push.w 中间半字假阳性 |
 | 0x06318000 | 0x68c75bc | 0x68c750e（0x68c74fe 门函数） | 真消费者；thunk@068c73cc 只是 veneer b.w 0x78948da |
 | **0x08AB4E88 slot88 key** | **0x6867750** | 更新器主循环 0x686749e | **容器 AES key 槽** |
-| 0x08AB4E00 UART 表 | 0x644dcb4 | FUN_0644dc94 | UART 驱动指针表+状态机（非 ThreadX 区） |
-| 0x06E35100 音效表 | 0x6479eec | FUN_06479e5e | 音效表读取函数 |
-| 0x00F00140 koutei buf | （池零命中） | FUN_06771864:192 | ADR/立即数型，koutei 解析器 |
-| 0x06F10040 按键表 | （池零命中） | 表驱动/movw 型 | 待追 |
+| `0x08AB4E00` **5 路轮询 I²C 表** | `0x644dcb4` | `0x0644DB7C` / `0x0644DC42` | **【勘误 2026-12-10】** `ROM 0x070D57B8` 实证为 `{0x7F058000..0x7F058400}` 5 路轮询 I²C 基址表（`dram_sleep` 关机写 PMIC/充电器 `0xD0`/`0xD6`，非 UART） |
+| `0x06E35100` 音效表 | `0x6479eec` | `FUN_06479e5e` | 音效表读取函数 |
+| `0x00F00140` koutei buf | （池零命中） | `FUN_06771864:192` | ADR/立即数型，koutei 解析器 |
+| `0x06F1003C` 按键事件表 | **`0x0664C04C`** | **`0x0664BF94`** | **【勘误 2026-12-10】** 真实起点 `0x06F1003C` `{u32 code; char *name}`，存在直接静态字面量池引用 `0x0664C04C`，由 `0x0664BF94` 遍历 `[0..124]` 并投递 `0x0011F002` 至队列 `0x115` |
 | 0x070D57AD 模板区头 | 0x06caecfc | （无引用） | **高熵数据流偶现误判，已排除——见 §7** |
 
 > 注：上表 5 处归属已按 src/updater 的 pc 相对回扫实证修正（2026-11），证据见 `src/updater/update_control.c` 文件头。
@@ -276,7 +276,7 @@ per-core GICC@0x70002000+core*0x8000（CTL=1、PMR=0xf0）→ 轮询 0x7c160148=
 ## 4. 音效链（SOUND_TABLE.md 官方版交叉验证）
 
 - **FUN_06479E5E = 音效表读取函数**：`DAT_06479eec + id*0x20` 表步进（28 项，`param_1<0x1c`）；`+4`=采样 VA、`+0x14`=PCM 字节数（采样点×2，16-bit）。
-- FUN_06479F66 = 播放控制（错误码 ffee/ef/d6/d7/e7）；下游 FUN_065084ba(id) + FUN_0644dcb8(id, mask&7)。
+- `FUN_06479F66` = **【勘误 2026-12-10】实为 μITRON `set_tsk_aff(tid, cpu_mask)`**（非音效播放控制；错误码 `ffee/ef/d6/d7/e7` 为标准 `E_ID/E_PAR/E_NOEXS/E_OBJ/E_CTX`）。
 - 与 SOUND_TABLE.md（装机实测表）**完美吻合**：表结构/步进/28 项/16-bit PCM 全一致——官方 V29 与装机音效链同源。
 
 ## 5. 🔥 keyevent_tbl 按键事件表（129 项全 dump + 4B 结构体勘误 + 零静态引用终判）
@@ -285,7 +285,7 @@ per-core GICC@0x70002000+core*0x8000（CTL=1、PMR=0xf0）→ 轮询 0x7c160148=
 
 - **表本体 = VA 0x06F1003C..0x06F10444（file 0xc9003c..0xc90444）**：8B/项 **`{u32 event_code; u32 name_ptr}`**，共 **129 项**；名字指针指向 0x0708xxxx 字符串簇（FORMAT_SD_CARD@0x07084d5e 等）。
 - **破案方法**：字面量/movw/movt 对表基址全负（movw #0x4e6a 仅 2 处数值巧合、movt #0x0708 全文件零）→ **把按键名字符串 VA 当指针值全文件反搜**，53 名全部命中 file 0xc90xxx。旧"字符串簇旁零指针表"误判系搜索窗口错（真表在 0x06F1xxxx）。
-- **消费者静态引用终判负**：表基址/表尾/0x06F10000 页基址/表内指针在全文件中的全部命中均为 misaligned 高熵数据流偶现（pre/post 无池特征）→ **keyevent_tbl 在 program.bin 内零静态引用**，引用方式为寄存器/参数传递（初始化代码运行时构造基址）或作为外部协议名字字典（psm/遥控协议匹配型）。
+- **消费者静态引用已实证（推翻旧“零静态引用”结论）**：早期因按错位地址 `0x06F10040` 搜索才得零命中；以真实基址 **`0x06F1003C`** 搜索立即命中字面量池 **`0x0664C04C`**，消费者函数 **`0x0664BF94`** 遍历 `[0..124]` (`cmp r4, #0x7d`) 匹配名称并向队列 `0x115` 投递 `0x0011F002`（`[125..128]` 为动作修饰符 `OPEN/TRIGGER/REPEAT/ONE_SHOT`）。**完整 129 项精确码值表见 [`DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md`](DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md) §1.5**（下方旧表已作废，仅作历史对照存档）。
 
 ### 物理按键位图段
 | 键 | 码 | | 键 | 码 |
@@ -321,21 +321,21 @@ NEXT/PREV_LANGUAGE、SET_OSDDSPMODE/PC/MSG(_ONE_SHOT)/MD、CLEAR_OSDMSG、LED_PO
 
 ## 6. koutei.dyc 解析器（入口定位）
 
-- **FUN_06771864 = koutei 解析器入口**（`local_fc = 0xf00140` @ .c:192）——scratch 解析缓冲 VA 0x00F00140 的消费者，与 DECRYPTED_PRODUCTS_ANALYSIS §3.8 koutei_kao（DYC0 头 +0x0C=0x00F00140）闭环。
+- **【2026-12-10 勘误】** `DYC0` 头 `+0x0C = 0x00F00140` 并非虚拟地址，而是小端打包宽高 **`{ u16 width=320 (0x0140), u16 height=240 (0x00F0) }`**！`0x06771864` 实为活体人脸裁切/缩放提取器，真正的 `A:\koutei.dyc` / `DYC0` 消费函数位于 **`0x06772BDC..0x06772CA2`**（未压缩 320×240 8-bit 灰度人脸测试图，详见 [`COPROC_CDNN_USBCHARGE_AND_FORMATS.md`](COPROC_CDNN_USBCHARGE_AND_FORMATS.md) §4.1）。
 - 待深挖：解析器完整流程（TV_PIC/LCD_PIC DYC 格式字段消费）。
 
 ## 7. key 模板搬运者（负结果 + 修正）
 
 - ~~模板区头 0x070D57AD 的池引用 @0x06caecfc~~——**判定为高熵数据流偶现，非字面量引用**（0x06caecfc 周边 ±36B 全是 0xc6c98000/0x59ecfe7 类随机 u32，且 Thumb ldr literal 线扫 0x06cae000..0x06caf000 零命中指向它）。
 - **终判：program 内对 key 模板区（0x070D5780..0x070D59FF）的字面量级引用为零**（全文件 u32 窗口扫描唯一命中已排除）。
-- 搬运者候选收窄：① postboot 压缩体内（P5，受阻压缩算法）；② 表驱动/寄存器计算间接引用；③ 运行时派生（非直接拷贝）；④ 模板区为死数据、RAM 槽另有写入机制。
+- 搬运者已破案（2026-12-10）：`0x070D5780..0x070D59FF` 本身为 `03_program.bin` 的 `.data` 初始化镜像片段（整体区间 `0x070879B8..0x070DC95C`），开机由 `0x06280090` RVDS scatter-load 表（`0x062800FC`）成片搬运至 `0x08A67000..0x08ABBFA4`（故 `0x070D5840` 自然落于 RAM `0x08AB4E88`！详见 [`RTOS_KERNEL_TASKS_AND_IPC.md`](RTOS_KERNEL_TASKS_AND_IPC.md) §1.1；且 `postboot1..5` 亦非压缩体）。
 - 模板区本身（file 0xE55700..0xE55900）两 build 字节级一致的事实不变（DECRYPTION_WORKLOG §5.1）。
 
 ## 8. 待办清单
 
 1. CreateFunc seed 0x686749e → 更新器主函数完整反编译（48 表项循环/版本门/签名开关）。
-2. ~~0x06caecfc 引用者追踪~~ **已完成（负结果）**：高熵数据流偶现误判已排除；program 内 key 模板区字面量级引用为零（§6 终判）。搬运者候选收窄为 postboot 压缩体/表驱动/运行时派生/死数据四种假设（§7）。
-3. ~~按键表 0x06F1003C（旧误记 0x06F10040）消费链~~ **已完成**：本体 129 项全 dump + 4B 结构体偏移已勘误（§5）；零静态引用终判（引用=寄存器传递或外部协议字典）。
+2. ~~0x06caecfc 引用者追踪~~ **已破案（2026-12-10）**：`0x070D5840`（AES key）等位于 `.data` 初始镜像 `0x070879B8..0x070DC95C`，由开机 scatter-load（`0x06280090`）成片拷贝至 `0x08A67000..0x08ABBFA4`（故无需单点搬运引用；且 `postboot1..5` 并非压缩体）。
+3. ~~按键表 0x06F1003C（旧误记 0x06F10040）消费链~~ **已彻底闭合（2026-12-10）**：静态池引用 `0x0664C04C → 0x06F1003C`，消费者 `0x0664BF94` 遍历 `[0..124]` 并向队列 `0x115` 投递 `0x0011F002`；完整 129 项真值见 [`DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md`](DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md) §1.5。
 4. 0x06318000 更新控制其余消费者（FUN_0681e6ba/0681ef40/068c347c）逐个定性。
 5. EVM 工程菜单/工厂模式入口（DEV_ASSIST_FINDINGS §2 线索）。
 
@@ -692,7 +692,7 @@ smartphone/browser
 
 1. request_firmware_direct 调用者全量 grep（0xc01af5f0 xref）→ Linux 侧固件装载清单（mt6630_patch 等 btdevstart 实例已见 rootfs2）。
 2. sys_call_table 内容 dump（提权链视角评估，非攻击——功能扩展视角）。
-3. vmlinux 17,026 函数反编译产物的模块级普查（CIFS 365/ath 159/mmc 364 符号群按需）。
+3. `vmlinux` 全量 28,401 个 `kallsyms` 符号已于 2026-12-10 解码普查（见 [`DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md`](DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md) §3.1；**【勘误】旧记 "CIFS 365" 系误判，`cifs_* = 0`，实为 `squashfs_*` 352 符号**）。
 4. zimage unused_data 180425B 尾段身份（piggy 后填充？）。
 
 ## 环境速查

@@ -50,7 +50,7 @@
 | 1 | 0x063B0000 | 0x063D0000 | 0x130000..0x150000 | 172 | SD 驱动 ioctl/入口层（SDD_*） | `SDD_Init DevNo=%d`、`<Sdd_IocRead w_ret=%ld`、`<Sdd_IocSetUhs2Cfg w_ret = %ld` | 实证 |
 | 2 | 0x063D0000 | 0x06400000 | 0x150000..0x180000 | 336 | 无串底层服务（NOTE(推测)：SD/存储协议状态机+DMA） | 零调试串；BL 实证：被 #1/#3 区高频调用 | 弱推测 |
 | 3 | 0x06400000 | 0x06430000 | 0x180000..0x1B0000 | 670 | FAT 文件系统 | `FAT12`/`FAT16`/`FAT32`/`EXFAT`、`NO NAME` | 实证 |
-| 4 | 0x06430000 | 0x06450000 | 0x1B0000..0x1D0000 | 546 | AAC 族音频编解码器 + UART 驱动 | `dfpe: memory reuse map exceeds buffer allocation`、`xcall: usedbits not equal to fixedbits`；**UART 驱动表锚点 0x0644DC94**（任务锚点/notes，池 0x644dcb4） | 实证 |
+| 4 | 0x06430000 | 0x06450000 | 0x1B0000..0x1D0000 | 546 | AAC 族音频编解码器 + 轮询 I²C/延时驱动 | `dfpe: memory reuse map exceeds buffer allocation`、`xcall: usedbits not equal to fixedbits`；**【勘误】`0x08AB4E00` (`0x0644DB7C`) 实为 5 路轮询 I²C 基址表 (`0x7F058000..400`)，非 UART** | 实证 |
 | 5 | 0x06450000 | 0x06460000 | 0x1D0000..0x1E0000 | 826 | EVM 工程菜单（evm_menu_info） | `evm_menu_info.c`、`%s::%s(%d) : invalid value(%d).` | 实证 |
 | 6 | 0x06460000 | 0x06470000 | 0x1E0000..0x1F0000 | 734 | AVIO 视频输出格式/电源管理 | `AVIO_VFMT_FLG_LCD_VD_READY`、`avio_video_power(ext:%d)` | 实证 |
 | 7 | 0x06470000 | 0x06480000 | 0x1F0000..0x200000 | 336 | **音效播放链** + 网络初始参数 | `AUDIO_soundplay_task receive(command:%d id:%d vol:%d)`、`AUDIO_PlaySound(id:%d vol:%d)`、`192.168.0.1` | 实证 |
@@ -99,11 +99,11 @@
 | D1 | 0x06900000 | 0x06980000 | 0x680000..0x700000 | 小幅 s16 数据流 + 长 `0xFFFFFFF9` 重复段（512B 周期×10 处实证）+ 灰度样字节（NOTE(推测)：波形/图形类资源） | 弱推测 |
 | D2 | 0x06980000 | 0x06A00000 | 0x700000..0x780000 | 稀疏表区（非零 ~25%，近零段 @0x7C0000） | 弱推测（画像实证、身份未定） |
 | D3 | 0x06A10000 | 0x06A30000 | 0x790000..0x7B0000 | 大指针表区（每 64KB 约 2000 个入镜像 u32 指针；NOTE(推测)：索引/分发表） | 强推测 |
-| D4 | 0x06A80000 | 0x06BBDC80 | 0x802500..0x93DC80 | **音效 PCM 采样区**（28 项×表驱动，44.1kHz s16 单声道；表项 +0x14=字节长实证；采样 VA 0x06A82500..0x06BB8500+0x5780） | 实证 |
+| D4 | 0x06A80000 | 0x06BBDC80 | 0x802500..0x93DC80 | **音效 PCM 采样区**（28 项×表驱动，**48 kHz** s16 单声道；表项 +0x14=字节长实证；采样 VA 0x06A82500..0x06BB8500+0x5780） | 实证 |
 | D5 | 0x06D90000 | 0x06DF0000 | 0xB10000..0xB70000 | 对称钟形波形表（`63 0d 87 18 97 25…` 上升-下降对称，实证字节形态；NOTE(推测)：合成提示音/测试音） | 弱推测 |
 | D6 | 0x06E30000 | 0x06E40000 | 0xBB0000..0xBC0000 | **音效表体 0x06E35100**（28×32B 实证锚点）+ 音效/EVF 调试串簇（`audio_soundplay_get_data…`） | 实证 |
 | D7 | 0x06EC0000 | 0x06F00000 | 0xC40000..0xC80000 | ISP/OIS 调校串表（`ISP_FRONT_STREAM_SOURCE_PICT_CH0`、`A1 Kmc,A1 LPF1 fc…`、`Temp/YawDC/PitDC…` CSV 头） | 实证（串）；用途 NOTE(推测) |
-| D8 | 0x06F10000 | 0x06F20000 | 0xC90000..0xCA0000 | **按键事件表 0x06F10040..0x06F10448**（129 项 8B `{名称指针,事件码}`，任务锚点/notes 实证）+ `evm_menu_shading_cor_movie_enable` + `otherSetInit/qmenuInit/InitAfLight/InitPeaking…` 名称簇 | 实证 |
+| D8 | 0x06F10000 | 0x06F20000 | 0xC90000..0xCA0000 | **按键事件表 0x06F1003C..0x06F10444**（129 项 8B `{u32 code, const char* name}`，静态池引用 `0x0664C04C` → 消费者 `0x0664BF94`；旧 `0x06F10040` 错位 4B）+ `evm_menu_shading_cor_movie_enable` + `otherSetInit/qmenuInit/InitAfLight/InitPeaking…` 名称簇 | 实证 |
 | D9 | 0x06F30000 | 0x06F49000 | 0xCB0000..0xCC9000 | 高熵块（熵≈7.55、99.8% 非零、无结构；NOTE(推测)：压缩/加密资源） | 弱推测 |
 | D10 | 0x06F50000 | 0x06F54000 | 0xCD0000..0xCD4000 | 高熵小段 ×3 + **ECDSA 公钥 0x06F53764（实证锚点，notes 实证更新器引用）** | 实证（公钥位置） |
 | D11 | 0x06F80000 | 0x07000000 | 0xD00000..0xD80000 | 中熵数据表区（含 **0x06FDCAF0 起 211 项连续指针表**，扫描实证；用途未定） | 强推测（表结构）/弱推测（用途） |
@@ -122,9 +122,9 @@
 | 0x0647994C | 音效播放包装（hook 点） | 代码区 #7 | 实证 |
 | 0x0686749E | 官方更新器主函数 | 代码区 #33 | 实证（⚠️不在 Ghidra 导出索引） |
 | 0x06771864 | koutei 解析器 | 代码区 #25 | 实证 |
-| 0x06F10040 | 按键事件表（129 项 8B） | 数据区 D8 | 实证 |
+| 0x06F1003C | 按键事件表（129 项 8B `{code, name_ptr}`；旧误记 `0x06F10040`） | 数据区 D8（消费 `0x0664BF94`） | 实证 |
 | 0x08AB4E88 | slot88 容器 AES key 槽 | RAM（物理 0x88AB4E88），池字 @0x6867750（代码区 #33 内） | 实证 |
-| 0x0644DC94 / 0x08AB4E00 | UART 驱动表 | 代码区 #4（file 0x1CDC94）/ RAM ThreadX 全局区 | 实证 |
+| 0x0644DB7C / 0x08AB4E00 | **5 路轮询 I²C 驱动与基址表** (`0x7F058000..400`，旧误记 UART) | 代码区 #4（file 0x1CDB7C）/ RAM `.data` (`ROM 0x070D57B8`) | 实证 |
 | 0x070D5700..0x070D59FF | key 模板区 | 数据区 D13（file 0xE55700..0xE55900） | 实证 |
 | 0x0708xxxx | 按键/功能名串簇 | 数据区 D13 | 实证 |
 | 0x06E35100 | 音效表体（28×32B） | 数据区 D6（file 0xBB5100） | 实证 |
@@ -151,7 +151,7 @@
 | 自定义快门/对焦音 | 数据区 D4+D6、代码区 #7 | 0x06479E5E（读表）/0x0647994C（hook 包装） | `output/LUMIX_SFX.BIN`、VERIFIED §7（改 RAM 表即时生效）、DEV_ASSIST §2.4 |
 | SD 侧载 / 自定义 bootloader | 代码区 #1..#3（SD+FAT） | SDD_Read 0x063C0505、SDD_Ioctl 0x063BFE17（VERIFIED §4 ABI） | `tools/s5_load_program.py`、fat_load v6、VERIFIED §4/§9 |
 | 伪造/免验签更新容器 | 代码区 #33（更新器） | 主函数 0x0686749E、池区 0x6867724..0x6867790、ECDSA 0x06F53764、slot88 0x08AB4E88、签名开关 0x08AA700C | `tools/s5_5round_scan.py`、DECRYPTION_WORKLOG §5.1、RE_PROGRAM §3 |
-| 按键模拟 / 遥控 / DOOM 输入 | 数据区 D8+D13 | 按键表 0x06F10040（129 项位图） | RE_PROGRAM §5 位图全表、DEV_ASSIST §2.5 |
+| 按键模拟 / 遥控 / DOOM 输入 | 数据区 D8+D13 | 按键表 `0x06F1003C`（129 项 `{code, name_ptr}`，消费 `0x0664BF94`） | `notes/DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md` §1.5 |
 | EVM 工程菜单/工厂测试 | 代码区 #5（evm_menu_info）+#29（evm_sysconf/kaosvc） | 826 函数密集段 | DEV_ASSIST §2.3 |
 | WiFi/蓝牙/网络遥控 | 代码区 #D/#21/#27/#28 | app_m_net / NETMW / app_net_bt 三层 | DEV_ASSIST §2.1 网络串清单 |
 | 画风格/伽马/LUT | 代码区 #19（V-Log 族）+#24（色域伽马串） | `V-LogL/CINELIKE_D` 串区 | — |

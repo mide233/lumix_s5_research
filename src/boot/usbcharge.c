@@ -4,10 +4,11 @@
  * 来源：/work/output/decompiled/usbcharge/（119 函数）+ 池扫描分类（脚本对
  *       output/decrypted/usbcharge.bin 逐函数提取 DAT_ 字面量并按外设窗聚类）。
  *
- * 身份（一句话）：独立充电微控制器固件（STM32F1 兼容外设布局：RCC 0x40021000、
- *   ADC1 0x40012400、USART1 0x40013800、FLASH-IF 0x40022000；GPIO 换到本 SoC 的
- *   0x5000xxxx 端口窗；SRAM 数据区 0x20000000 族），负责充电状态机、
- *   USB 检测、ADC 采样与充电指示。
+ * 身份（一句话）：独立充电微控制器固件（【2026-12-10 勘误实证】STM32L0xx 系列
+ *   ARM Cortex-M0+，应用链接于 0x08000C00 [前 3 KiB 为驻留 BL]，非 STM32F1：
+ *   RCC 0x40021000、ADC1 0x40012400、USART1 0x40013800、FLASH-IF 0x40022000、
+ *   STM32L0 IOPORT GPIO 0x5000xxxx、I2C1 0x32、USB HID 04DA:2381；SRAM 0x20000000 族），
+ *   负责充电状态机、USB 检测、ADC 采样与充电指示。详见 notes/DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md §4.1。
  *
  * ★ 数据缺陷声明（重建时必读）：
  *   · 反编译导出有 3 个空文件：0x080001eca / 0x080001f60 / 0x080001f8c

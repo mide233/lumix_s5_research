@@ -60,7 +60,7 @@ loader2 本体写 **0x104**（每级把 VA0 窗切到刚装载的下一级镜像
    且 loader3 的 dabt 入口还解码 DFSR 故障码 —— 崩溃即挂死，恢复只能拔电池。
 5. dram_sleep / loader2 本体 / usbcharge 共享同一"双通道模块（0x7c3c0000/
    0x7c3e0000）驱动层"逐指令孪生副本 —— 睡眠收起的就是 boot 期初始化的那对模块。
-6. usbcharge 是独立充电 MCU 固件（**【勘误已实证】STM32 Cortex-M0**，非 STM32F1/M3；含 RCC/ADC1/USART1/FLASH-IF 地址族 + 0x5000xxxx 端口窗），与主 SoC boot 链仅共享相机电源域。
+6. usbcharge 是独立充电 MCU 固件（**【2026-12-10 勘误实证】STM32L0xx 系列 ARM Cortex-M0+**，应用链接于 `0x08000C00` [前 3 KiB 为驻留 BL]，非 STM32F1/F0/M3；含 IOPORT GPIO `0x50000400/800/C00/1C00`、`SCB->VTOR`、`LPUART1`/`LPTIM1`、I2C1 `0x32`、USART1/2 及 USB HID `04DA:2381`，详见 `notes/DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md` §4.1），与主 SoC boot 链仅共享相机电源域。
 
 ## 2. 文件清单
 
@@ -133,9 +133,9 @@ loader2 本体写 **0x104**（每级把 VA0 窗切到刚装载的下一级镜像
 - **双通道模块上下文**（0x7C3C0000/0x7C3E0000，0x10000 步进寄存器堆 +
   +0x8000 RPC 命令窗：+0x360 命令/+0x364 状态/+0x390 结果）。
 - **常开域上下文槽**（0x7C0151F0+4..0x10，16 字节，dram_sleep 睡眠恢复用）。
-- **充电 MCU 外设布局**（STM32F1 兼容：RCC 0x40021000/ADC1 0x40012400/
-  USART1 0x40013800/FLASH-IF 0x40022000 + 本 SoC 0x5000xxxx 端口窗；
-  SRAM 上下文 0x20000xxx 族见 usbcharge.c 常量）。
+- **充电 MCU 外设布局**（**STM32L0xx / Cortex-M0+**：RCC `0x40021000` / ADC1 `0x40012400` /
+  USART1 `0x40013800` / FLASH-IF `0x40022000` + STM32L0 IOPORT GPIO `0x5000xxxx` 端口窗；
+  SRAM 上下文 `0x20000xxx` 族见 `usbcharge.c` 常量，详见 `notes/DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md` §4.1）。
 
 ## 5. 【自定义固件开发要点】
 

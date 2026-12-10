@@ -1,6 +1,9 @@
 # input/ —— 按键事件表（keyevent_tbl）全量重建
 
-> **【字节级勘误 2026-12-10】**：直接复核 `output/decrypted/program.bin` 确认本表**真实起始 VA 为 `0x06F1003C`（file `0xC9003C`），结构体布局为 `{uint32_t code; const char *name;}`**（共 129 项至 `0x06F10444`），而非早期按 `0x06F10040` 解析的 `{name, code}`！早期 `keyevent_tbl.c` 中的事件码整体向后错位 1 项（真值：`KEY_UP=0x4, KEY_DOWN=0x8, KEY_LEFT=0x1, KEY_RIGHT=0x2, KEY_CENTER=0x10, KEY_PLAY=0x20, KEY_DISPLAY=0x40, KEY_DELETE=0x80, KEY_SHUTTER_HALF=0x100`，与真机 `cooked` 位图 100% 一致）。使用码值时请务必从 `0x06F1003C` 按 `{code, name}` 解析！
+> **【字节级勘误 2026-12-10】**：直接复核 `output/decrypted/program.bin` 确认：
+> 1. 本表**真实起始 VA 为 `0x06F1003C`（file `0xC9003C`），结构体布局为 `{uint32_t code; const char *name;}`**（共 129 项至 `0x06F10444`），而非早期按 `0x06F10040` 解析的 `{name, code}`！
+> 2. **推翻旧“零静态引用”结论**：字面量池 **`0x0664C04C`** 直接指向 `0x06F1003C`，消费者函数 **`0x0664BF94`** 遍历 `[0..124]` (`cmp r4, #0x7d`) 匹配名称并向队列 `0x115` 投递 `0x0011F002`（后 4 项 `[125..128]` 为动作修饰符 `OPEN/TRIGGER/REPEAT/ONE_SHOT`）。
+> 3. **完整 129 项精确码值表请直接查阅 [`notes/DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md`](../../notes/DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md) §1.5**；下方旧正文与 `keyevent_tbl.c` 为早期按 `0x06F10040` 解析版本，存在 4 字节整体错位，仅留作历史存档对照。
 
 **一句话职责**：把 program.bin 内按键事件表 dump 成常量参考数组（含英文名原文与六段分区注释）；**注意下方历史正文及 `keyevent_tbl.c` 为早期按 `0x06F10040` 解析版本，存在 4 字节错位**。
 

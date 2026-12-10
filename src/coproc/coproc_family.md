@@ -11,14 +11,14 @@
 |---|---|---|---|
 | hm_c_ddr | 3MB | **hudet 人体检测 AI 主固件** | 任务已实证采信；hm_d_ddr 中 `MC891_100/trunk/hudet/src/detect.c`（工程代号+human detect）+ `CDNNManager/CDNNBuffer/UserInputBuffer/EXTERNAL_USER_MEM` 断言串（本组复核：串在 hm_d_ddr 0x25..0x42a，不在 hm_c_ddr） |
 | hm_d_ddr | 1MB | **数据面**：断言串/调试路径 + 参数 | 同上；c=code / d=data 分工 |
-| hm_d_nw | 4MB | **CDNN 网络权重**（PVANET-lite，6 类） | 头 magic "CDNN"；类别串 `__background__ person person_face animal animal_face bird_face`；层名 inc3a/pool1… |
+| hm_d_nw | 4MB | **CDNN 网络权重**（PVANET-lite，**6 前景类 + 背景 = 7 项**） | 头 magic "CDNN"；类别串 `__background__ person person_face animal animal_face bird bird_face`（早先漏记 `+0xC0` 的 `bird`）；层名 inc3a/pool1… |
 | hm_d_nw_sng | 4MB | CDNN 精简版权重（person/face 3 类） | 头 CDNN，尺寸字段不同（notes §3.5） |
-| hr_c_ddr | 512KB | Thumb 代码容器（判定采信）★字节级复核：无可反汇编函数体（见下"编码问题"） | 与 hm 同母题族；hr 全称待定（推测与 hudet 配对） |
-| rc_code | 64KB | **弱 Thumb + 大表** ★复核证实表属性 | 头部 64B 步进描述符表，指针 0x95780080/0x95480080；内容到 0xc370 |
+| hr_c_ddr | 512KB | **CEVA-XM4 VLIW DSP 代码**（旧“Thumb 代码”已推翻） | 共享 CEVA-XM4 VLIW 指令模式（`0x3CC0`/`0xE8352914`/`0xBC07FCC0`） |
+| rc_code | 64KB | **CEVA-XM4 VLIW DSP 代码 + 描述符头**（旧“弱 Thumb”已推翻） | 头部 64B 步进描述符表，指针 0x95780080/0x95480080；指令同属 CEVA-XM4 |
 | rc_data | 256KB | 表（头 `01000000..f8ffffff`） | notes §3.5 |
-| nr_code | 64KB | **弱 Thumb + 大表** ★复核证实表属性 | 内容到 0x7000；小整数+重复记录结构 |
+| nr_code | 64KB | **CEVA-XM4 VLIW DSP 代码**（旧“弱 Thumb”已推翻） | 内容到 0x7000；同属 CEVA-XM4 VLIW 指令集 |
 | nr_data | 256KB | 递增模式表（`0101..0202..0303`） | notes §3.5 |
-| ipu_code | 64KB | **参数表固件非程序**（熵 0.71） | @0x2c=0x30000000（唯一异于 0x92a00000 的家族成员） |
+| ipu_code | 64KB | **CEVA-XM4 VLIW DSP 代码**（96MP 高像素合成微码） | @0x2c=0x30000000，同属 CEVA-XM4 VLIW 指令集 |
 | hm_c_prog | 64KB | 参数表固件非程序（熵 0.35） | 头同构、内容 0xa60 后全零 |
 | hm_d_prog | 256KB | 参数表固件非程序 | 头全零 |
 | hr_c_prog | 64KB | 参数表固件非程序（熵 3.10）★seed 复核：带自指 VA 0x92a0d1c0 的记录结构 | 内容到 0x5e20 |
@@ -32,7 +32,7 @@
 - hm_c_ddr 全容器 50,988 处 BL 形匹配，目标无一聚集（真代码应聚集于
   函数入口）；半字对齐 push/pop 计 2764/5183（hm）与 724/518（hr），
   出入严重失衡，非"313/283"均衡比。
-- 结论：**【2026-12-10 实证破案】** 正式仓库 `LumiMod/Luminol` 已确认 **`41_hm_c_ddr` 实为 CEVA-XM4 DSP 固件（加载至 `0x84268000`）**，彻底解释了为何上文按 ARM Thumb 判据检测得到 0 个函数体且 Ghidra ARM 反汇编全部 `halt_baddata`！
+- 结论：**【2026-12-10 实证破案】** 不仅 `41_hm_c_ddr`（加载至 `0x84268000`），而且 **`ipu_code`、`rc_code`、`nr_code`、`hm_c_prog`、`hr_c_prog`、`hr_c_ddr` 全系均使用 CEVA-XM4 VLIW DSP 指令集**（详见 `notes/DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md` §4.2–4.3）！这彻底解释了为何按 ARM Thumb 判据全部为 0 函数且 `seed_*.c` 反汇编为乱码。
 
 ## 48B 容器头（typedef，字段按 11 件实读归纳）
 

@@ -20,8 +20,8 @@
 |---|---|---|---|
 | `boot/` | loader1/2/3、zboot、dram_sleep、usbcharge | 7 文件 | 四级加载器"发布入口→SGI 广播→mailbox 接力→到位屏障"协议、NAND 读原语、MMU 页表 0x86270000、多核交棒（program 入口 0x06280004）、深睡微码、充电 MCU 固件 |
 | `platform/` | vmlinux（Linux 3.18.18） | 3 .c + 脚本 | pvc 板级（map_desc 3 项）、SMP 从核 pen 自旋、sys_call_table 388 项、内核关键函数重建 |
-| `coproc/` | 协处理器容器 5 个 | 5 seed + 家族文档 | 容器 48B 头 typedef、家族判定（结构化私有流，非裸 Thumb；编码未解）、可改/不可改边界（hm_d_nw=CDNN 权重最现实自定义入口） |
-| `system/` | program（RTOS 侧） | 2 .c + 服务清单 | 串行/SPI 驱动（**【勘误】`0x08AB472C` 实为 7 路 PL022 SPI、`0x7F058000` 实为 5 路 I²C**；`0x08AB4E00` 辅助命令帧状态机）、EVM 工程菜单（TBB 29 项分发 + 90 参数 BSS 表）、RTOS OSAL 封装簇清点 |
+| `coproc/` | 协处理器容器 5 个 | 5 seed + 家族文档 | 容器 48B 头 typedef、**【2026-12-10 实证】`ipu/rc/nr/hm_c/hr_c` 全系为 CEVA-XM4 VLIW DSP 指令集**（非 ARM Thumb），`hm_d_nw` 为 6 前景类+背景（含 `bird`）CDNN 权重 |
+| `system/` | program（RTOS 侧） | 2 .c + 服务清单 | 串行/SPI/I²C 驱动（**【勘误】`0x08AB472C` 实为 7 路 PL022 SPI、`0x08AB4E00` 实为 5 路轮询 I²C 基址表 `0x7F058000..400`**，非 UART）、EVM 工程菜单（TBB 29 项分发 + 90 参数 BSS 表）、RTOS OSAL 封装簇清点 |
 | `updater/` | program | 5 .c + 工具 | `s5_upd_main` 四阶段全解、容器表项原语、ECDSA-P256 + 5 轮 AES-CBC 验签/解密链、三步 flash 编程、更新控制块 0x06318000 全图 |
 | `storage/` | program | 1 .c | SDD_Read/SDD_Ioctl 引擎与错误码、ioctl 53 项分发表、SD 更新文件探测链（MC801e.upd→MC801.upd）→拉起更新器 |
 | `koutei/` | program | 1 .c | DYC0 → JPEG 解码 → 缩放合成 → 三级质量重试编码 → 512 对齐 → 20 槽位 NAND 整块烧写的照片入库流水线 |
@@ -45,7 +45,7 @@
 | ECDSA 公钥 | 0x06F53764（主）/ 0x06F53800（驱动更新器） | slot88 主路径 / slot98 驱动路径分立 |
 | 音效表 | 0x06E35100 | 28 项 × 0x20B，播放瞬间读取（可热改） |
 | 按键事件表 | 0x06F1003C | 129 项 `{u32 event_code, const char *name_ptr}`（原 `0x06F10040` 存在 4B 错位） |
-| koutei 解析缓冲 | 0x00F00140 | DYC0 头 +0x0C 指向 |
+| koutei `DYC0` 消费者 | `0x06772BDC` | `DYC0` `+0x0C = 0x00F00140` 实为 `{u16 320, u16 240}` 宽高（非 VA）；`0x06771864` 为活体人脸裁切器 |
 | storage 缺省基址 | 0x1240000 | 更新器缺省 flash 基址（0x92<<0x11） |
 
 ## 4. 三条全局铁律
@@ -68,4 +68,4 @@
 - Ghidra 漏识别的函数已用 capstone 手工反汇编补齐（boot/updater/storage 等均标注）。
 - 代码中保留的 `DAT_xxxx` 注释是原 Ghidra 池标签，供回溯核对；正文引用已解析为命名常量/结构体字段。
 - 所有 `.c` 均经 `gcc -fsyntax-only`（部分用 ARM GCC）语法核对；逻辑正确性以 notes 证据链与真机实证为准。
-- 协处理器容器编码未解、postboot1/3/5 压缩体未破——这两处是已知边界，见 `coproc/` 与 `notes/DECRYPTED_PRODUCTS_ANALYSIS.md`。
+- `postboot1/3/5` 并非压缩体，而是零压缩直映 `LOAD` 模块（已全量建图，见 `notes/POSTBOOT_IMAGING_VIDEO_LENS.md`）；`ipu/rc/nr/hm_c/hr_c` 已实证全系为 CEVA-XM4 VLIW DSP（见 `notes/DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md` §4）。仅 `0x7B` 伴随协处理器完整 ISA 与 `DYC0` 像素压缩体仍属开放研究边界。

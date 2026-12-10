@@ -45,14 +45,14 @@
 | dtb | 4096 | E | 3.54 | FDT v17 设备树 |
 | zimage | 2621440 | E | 7.97 | Linux zImage（gzip 压缩内核） |
 | program | 16674816 | E | 1.43 | 主固件（ThreadX+全部相机逻辑） |
-| postboot1 | 4718592 | E | 7.17 | LOAD 段（Linux 侧 boot 程序） |
-| postboot2 | 131072 | E | — | 空 slot（0x40 后全 FF） |
-| postboot3 | 8257536 | E | 7.10 | LOAD 段（含日志/符号串） |
-| postboot4 | 131072 | E | — | 空 slot（全 FF） |
-| postboot5 | 917504 | E | 6.37 | LOAD 段（更新 worker 所在） |
+| postboot1 | 4718592 | E | 7.17 | **RTOS 无压缩 LOAD 模块**（GUI/OpenVG/FDL/HSP + 788 项 veneer 岛；非 Linux） |
+| postboot2 | 131072 | E | — | 空 LOAD 占位 slot（`0x00..0x1B` 含有效 28 B `"LOAD"` 头，`0x1C` 后全 `0xFF`） |
+| postboot3 | 8257536 | E | 7.10 | **RTOS 无压缩 LOAD 模块**（VCL 视频/SPC/STC/CFS/EXIF/RW2/HSP 编码） |
+| postboot4 | 131072 | E | — | 空 LOAD 占位 slot（`0x00..0x1B` 含有效 28 B `"LOAD"` 头，`0x1C` 后全 `0xFF`） |
+| postboot5 | 917504 | E | 6.37 | **RTOS 无压缩 LOAD 模块**（`Netmw`/`NLW` 与 USB-C PTP/`GOT_*`/更新 worker） |
 | rootfs1 | 3145728 | E | 7.0+ | squashfs 4.0 lzo（Linux root A） |
 | rootfs2 | 10485760 | E | 7.0+ | squashfs 4.0 lzo（Linux root B） |
-| music | 3538944 | E | 6.39 | 8-bit PCM 音效采样库 |
+| music | 3538944 | E | 6.39 | 8-bit unsigned (`0x80` 中心) 相册幻灯片背景音乐（与 `0x06E35100` 48 kHz 16-bit 提示音无关） |
 | osddata | 11010048 | E | 6.25 | OSD 主图形资源 |
 | osdover | 10485760 | E | 7.26 | OSD 字体库（"FDL Font"） |
 | koutei_kao | 114688 | E | 5.83 | DYC0 校正/测试图（koutei.dyc 同族） |
@@ -93,7 +93,7 @@
 **dtb（★新事实：SoC 平台名）**：FDT v17，totsize=3081，root compatible = **`panasonic,pvc03v`** —— **S5 的 SoC 平台名为 PVC03V**（此前未知）。关键节点：
 - GIC：`interrupt-controller@70001000`（arm,cortex-a7-gic）→ **4×Cortex-A7 + GIC-400 架构确认**
 - timer：`timer@7f02a000`（arm,sp804）
-- UART：`uart@7f050000 / 7f051000 / 7f052000 / 7f053000`（arm,pl011，其中 7f050000 标 disabled）→ 与 ThreadX 全局区指针表 0x7F058x00 相互印证（服务模式输出走 7f051000）
+- UART：**5 路** PL011：`uart@7f050000 / 7f051000 / 7f052000 / 7f053000 / 7f054000`（**实证勘误**：`uart@7f050000` 标为 `status = "okay"` 且 `loader3` 路由 INTID 85 至 CPU3，仅发行版 `vmlinux` 未编入 `amba-pl011`；其余 4 路为 `disabled`，RTOS 使用 UART2=`usbcharge` 与 UART3=热靴/XLR1；`0x7F058000..400` 实为 5 路 I²C，非 UART）。
 
 **zimage**：Linux ARM zImage（LE），strings 含 `Uncompressing Linux...` / `done, booting the kernel.` / stack-protector 串；**已解压**（gzip @0x406f → vmlinux 4851232B；版本串 **Linux 3.18.18 (gcc 4.8.5 Buildroot 2017.02) #1 SMP Thu Jun 12 14:54**，构建者 img.yamashita.seiya@imglinux125），产物见 §7.2。
 
@@ -107,22 +107,21 @@
   - **`0x200000..0xFE6FFFF`：零差异**（资源区完全一致）
 - **结论**：V29 相对装机版只改了头部 ~1.2MB 的代码/表区；0x200000+ 全部为不变资源。这条信息约束了"V29 到底改了什么"的研究范围，也为 psm 漏洞在 V29 是否仍然存在提供快速判据。
 
-### 3.3 postboot1-5（LOAD 容器格式）
+### 3.3 postboot1-5（无压缩 LOAD 容器格式，2026-12-10 反汇编全解）
 
-头格式（新逆向）：magic u32 `0x44414f4c`("LOAD" LE) + 5 字段：
+由 `TID 254 (0x0654908E → 0x06549440)` 加载验证（详见 [`POSTBOOT_IMAGING_VIDEO_LENS.md`](POSTBOOT_IMAGING_VIDEO_LENS.md) §1 与 [`RTOS_KERNEL_TASKS_AND_IPC.md`](RTOS_KERNEL_TASKS_AND_IPC.md) §4.1）：**全系零压缩**（与 `s5_postboot_ram.bin` 13.6 MiB 逐字节 0 差异），28 B 头 `w0..w6` = `magic "LOAD"`, `bss_start`, `bss_end`, `data_vma_start`, `data_vma_end`, `data_lma_start`, `data_lma_end`（**头内无入口点字段**，早期误将 `w5` 标为入口、将 `w3` 标为 BSS，现已纠正）：
 
-| 项 | f1 段起始 | f2 段结束 | f3 装载基址 | f4 | f5 入口 |
+| 项 | 装载 VA | `w1..w2` (`.bss`) | `w3..w4` (`.data` VMA) | `w5..w6` (`.data` LMA) | 尾部 `0xFF` 空洞 |
 |---|---|---|---|---|---|
-| postboot1 | 0x0b1cd014 | 0x0b3c5434 | **0x0b147000** | =f1 | 0x075bde50 |
-| postboot2 | — | — | 0x0b3c7000 | — | 0x076e701c |
-| postboot3 | 0x0b3d4224 | 0x0bfa5b60 | **0x0b3c9000** | =f1 | 0x079ec6c4 |
-| postboot4 | — | — | 0x0c119000 | — | 0x07ee701c |
-| postboot5 | 0x0c127184 | 0x0c225474 | **0x0c11b000** | =f1 | 0x07fb3dd0 |
+| postboot1 | `0x07267000` | `0x0B1CD014..0x0B3C5434` (`2,017 KiB`) | `0x0B147000..0x0B1CD014` (`549 KB`) | `0x075BDE50..0x07643E64` | `652.4 KiB` |
+| postboot2 | `0x076E7000` | 空 (`0x0B3C7000`) | 空 (`0x0B3C7000`) | 空 (`0x076E701C`) | `128 KiB` (`0x1C+`) |
+| postboot3 | `0x07707000` | `0x0B3D4224..0x0BFA5B60` (`12,102 KiB`) | `0x0B3C9000..0x0B3D4224` (`45.6 KB`) | `0x079EC6C4..0x079F78E8` | `4.935 MiB` |
+| postboot4 | `0x07EE7000` | 空 (`0x0C119000`) | 空 (`0x0C119000`) | 空 (`0x07EE701C`) | `128 KiB` (`0x1C+`) |
+| postboot5 | `0x07F07000` | `0x0C127184..0x0C225474` (`1,016 KiB`) | `0x0C11B000..0x0C127184` (`49.5 KB`) | `0x07FB3DD0..0x07FBFF54` | `156.2 KiB` |
 
-- **postboot2/4 为空占位 slot**（0x40 后全 0xFF）——S5 实际只用 1/3/5。
-- 装载基址全在 0x0B/0x0C 低 RAM。自洽性：旧事实更新流程全局结构 G=0x0C11DA38 **正好落在 postboot5 装载区**；low_ram dump（0x0C000000..0x0C300000）覆盖 pb4/pb5 装载区。
-- postboot3 strings：`ldb_journal_wbtask.c`、`VCL_ASSERT`、`SPC_TaskMain()`、`SPC_ASSERT`、`STC_ASSERT`（真实文件名/符号，可作为 postboot3 静态分析锚点）。
-- f1/f2/f5 精确语义（段 vs 入口偏移）待 postboot1 反汇编验证（开放项）。
+- **postboot2/4 为空占位 `LOAD` 桩**（均含 28 B 有效 `"LOAD"` 头，`0x1C` 后全 `0xFF`）——S5 实际运行 1/3/5，但通道 4 启动门禁会逐一校验 5 个分区的 `"LOAD"` 魔数。
+- postboot1/3/5 均直接映射到 `0x07267000..0x07FE6FFF`，`.data`/`.bss` 落于 `0x0B147000..0x0C225474`（旧事实 `G=0x0C11DA38` 落在 `postboot5` `.data` 区间）。
+- postboot1 完整地图、postboot3（526 个 C++ RTTI 类 `Stc/Vcl/CAvpi/Spc/Asc/Sco`）与 postboot5（`Netmw`/`NLW`/`GOT_*`/64 项 PTP 操作码）详见 [`POSTBOOT_IMAGING_VIDEO_LENS.md`](POSTBOOT_IMAGING_VIDEO_LENS.md) §1。
 
 ### 3.4 Linux 侧（rootfs1/2 + zimage）
 
@@ -140,10 +139,10 @@
 - **nr**：code 64KB 熵 3.64 nz38.68%；data 头递增模式 `0101..0202..0303` + `00026f00 a0016f00`。
 - **hm**（human detect 相关，推测）：
   - hm_d_ddr strings 实锤 AI 链：**`C:/Users/4034139/Desktop/MC891_100/trunk/hudet/src/detect.c`**（★MC891=内部工程代号、hudet=human detect）、`CDNNManager`、`CDNNBuffer`、`UserInputBuffer`、`EXTERNAL_USER_MEM`、标准 assert 格式串 → **CDNN=松下 DNN 推理框架**。
-  - **hm_d_nw**：头 magic `CDNN`(0x43444e4e)+0x1f80；类别串 **`__background__ person person_face animal animal_face bird_face`** + `PVANET-lite inc3a/pool1 inc3a/conv1 uconv312 slice313…`（层名）→ **AI 目标检测网络权重，6 类**（人/人脸/动物/动物脸/鸟脸）——S5 的被写体识别 AI 模型实物。
-  - **hm_d_nw_sng**：头 CDNN+尺寸字段不同（0xf0000200 vs 0xc0010600）；类别只有 `__background__ person person_face` → **_sng=单人/单类精简版网络**（推测：省电模式用）。
-- **hr**：c_prog 熵 3.10 nz32.17%、c_ddr 熵 5.72 nz69.27%；命名全称待定（推测与 hudet 配对：hm=host/master? hr=?）。
-- hm_c_ddr 3MB 熵 6.65 nz81.40%；**字节级复核（src/coproc）判定为结构化私有流、非裸 Thumb（编码未解）**——push/pop 计数失衡、BL 目标无聚集，与 dram_sleep 对照实验 0 个完整函数可复现（旧“Thumb 代码”判勘误）。
+  - **hm_d_nw**：头 magic `CDNN`(0x43444e4e)+0x1f80；类别串（`+0x20..+0xFF`，32 B 步进，共 7 项 = 6 前景类 + 背景） **`__background__ person person_face animal animal_face bird bird_face`**（早先漏记 `+0xC0` 的 `bird`）+ `PVANET-lite inc3a/pool1 inc3a/conv1 uconv312 slice313…` → S5 的被写体识别 AI 模型实物（详见 [`DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md`](DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md) §4.2）。
+  - **hm_d_nw_sng**：头 CDNN+尺寸字段不同（0xf0000200 vs 0xc0010600）；类别只有 `__background__ person person_face` → `_sng`=单人/人像精简版网络。
+- **hr**：c_prog 熵 3.10 nz32.17%、c_ddr 熵 5.72 nz69.27%。
+- **指令集终判（2026-12-10 实证）**：`ipu_code`、`rc_code`、`nr_code`、`hm_c_prog`/`hm_c_ddr`、`hr_c_prog`/`hr_c_ddr` **全系共享 CEVA-XM4 VLIW DSP 指令集**（详见 [`DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md`](DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md) §4.2–4.3）。
 
 ### 3.6 EEPROM（5 组）
 
@@ -163,11 +162,11 @@
 
 ### 3.8 music / OSD / 杂项
 
-- **music** 3.5MB：头全 0x80（unsigned PCM 静音中点）；sample@0x1000=`80828487898b89888989888786848282`（平滑波形）→ **unsigned 8-bit PCM 音效采样库**。与 program 内声音表 0x86E35100（触发索引）配合 = 对焦/快门音源实物。**自定义快门音的直接改写对象**（→ LUMIX_SFX.BIN 下游应用已备）。
-- **osddata** 10.5MB：头 u32 `0, 0xe000b, 0x13, 1, 0x7fe7084, 0x8080602…`（结构化，无 ASCII magic）→ OSD 主图形资源。
-- **osdover** 10MB：头 magic **`FDL Font`** + 4×0 u32 → OSD 字体库（over=overlay）。
-- **koutei_kao** 112KB：头 magic **`DYC0`**(u8 序 44 59 43 30 = 'D''Y''C''0'；u32 LE 0x30435944) + 字段 `0x100,0x3,0xf00140,0x200,0x12c00,0x200,0x140`（+0x0C=0x00F00140 系 **program 已实证引用的 koutei 解析缓冲 VA**，见 §4.1）→ **与 A:\koutei.dyc 同族格式**；内容高熵渐变纹理，推测为"顔（かお）"测试/校正图。
-- **usbcharge** 128KB：头 magic `USBCHARGE` + 结构表 → USB 充电参数固件。
+- **music** 3.5MB：头全 0x80（unsigned PCM 静音中点）；sample@0x1000=`80828487898b89888989888786848282` → **unsigned 8-bit PCM 相册幻灯片背景音乐**（**【勘误】与 `03_program @ 0x06E35100` 的 28 槽 16-bit signed LE 48 kHz 对焦/快门提示音完全独立**，后者样本直接内嵌在 `program.bin` `0x06A82500..0x06E350FF`）。
+- **osddata** 10.5MB（VA `0x07FE7000..0x08A66FFF`）：已完整解码为预编译 **OpenVG 矢量图标路径与原始光栅纹理**，由 `postboot1 @ 0x074E461C` 23,560 项指针表直引（详见 [`DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md`](DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md) §1.4）。
+- **osdover** 10MB（VA `0x0F000000..0x0F9FFFFF`）：已完整解码为 **7 套 `FDL Font\0` 字库**（`+0x000000..+0x2FFFFF`）+ **29 语种指针表**（`+0x300000..`，13,622 项/语种）+ **29 语种 UTF-16LE 字符串池**（`+0x473ECC..`）。
+- **koutei_kao** 112KB：头 magic **`DYC0`** + 512 B 头（**【2026-12-10 勘误】**`+0x0C = 0x00F00140` 并非虚拟地址 `0x00F00140`，而是小端 **`{ u16 width=320 (0x0140), u16 height=240 (0x00F0) }`**，`y_off=0x200`, `size=0x12C00` = 未压缩 320×240 8-bit 灰度人脸测试图，供工厂人脸自检 `0x067874E6` 经 `0x06772BDC..CA2` 消费，详见 [`COPROC_CDNN_USBCHARGE_AND_FORMATS.md`](COPROC_CDNN_USBCHARGE_AND_FORMATS.md) §4.1）。
+- **usbcharge** 128KB：头 magic `USBCHARGE` + 38,722 B 外部 **STM32L0xx (Cortex-M0+)** 应用固件（链接基址 `0x08000C00`，含 I2C1 `0x32`、USART1/2 与 USB HID `04DA:2381`，详见 [`DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md`](DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md) §4.1）。
 - **dram_sleep** 6KB：**Thumb 代码**（`b51f` push {r0-r4,lr} 起手 + bl 密集）→ 睡眠态 DDR 保持微码（独立小固件）。
 
 ---
@@ -224,10 +223,7 @@
 
 - 44 个裸二进制按 11 组归档：av_osd / boot（loader1/2/3 zboot dtb dram_sleep）/ coproc_hm / coproc_hr / coproc_ipu / coproc_nr / coproc_rc / eeprom / main（program）/ postboot（1..5，2/4 空 slot）/ userdata_template（= 47 项减 rootfs1/2/zimage）。
 
-### 7.5 尚未展开的格式（后续离线项）
+### 7.5 格式解码现状更新（2026-12-10）
 
-- music：无采样索引（头 0x80 填充 + 平滑波形，直接可听/可替换，见 §3.8）。
-- osddata / osdover：头部 u32 结构未解（§6.4）。
-- koutei_kao：DYC0 头字段语义（§6 无对应项，随 LUT 攻击面一并看）。
-- usbcharge：`USBCHARGE` magic 后参数表。
-- 协处理器容器头（`00c0a092` 系）与 postboot LOAD 头字段（§6.1）。
+- `music` / `osddata` / `osdover` / `usbcharge` / `postboot1..5` `LOAD` 头 / `CEVA-XM4` 协处理器家族均已于 2026-12-10 完成解码，详见 [`POSTBOOT_IMAGING_VIDEO_LENS.md`](POSTBOOT_IMAGING_VIDEO_LENS.md) 与 [`DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md`](DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md)。
+- 仍留待进一步拆解项：`0x7B` 双核伴随 DSP 的完整 ISA 助记符手册（其余 `music`/`osddata`/`osdover`/`usbcharge`/`postboot1..5`/`CDNN`/`DYC0` 均已 100% 字节级解完）。

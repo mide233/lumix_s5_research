@@ -24,21 +24,21 @@
 
 | 封装入口 | VA | 调用面 | 语义（依据） |
 |---|---|---|---|
-| FUN_066c261c | 0x066c261c | 921 | 缓冲清零/初始化（两参 (dst,n) 样式，如 FUN_064e69f4 (&x,0x14)）NOTE(推测):memset0 |
+| FUN_066c261c | 0x066c261c | 921 | **【已实证】ARM32 NEON 两参 `__aeabi_memclr(dst, n)`**（Thumb 侧调用须 `BLX`） |
 | FUN_066c259c | 0x066c259c | 895 | memcpy(dst,src,n)（FUN_06423222 实证 (槽,msg,0x14)） |
 | FUN_066c22b4 | 0x066c22b4 | 466 | memcpy 变体（RE_PROGRAM：更新器 INT 条目应用同签名） |
-| FUN_066c1958 | 0x066c1958 | 128 | **相机型号码读取**：返回 0x70C4..0x70D7 族，**0x70D5=DC-S5**（FUN_068b53e0/068b578e/068b5922 三处 ==0x70D5 判定） |
+| FUN_066c1958 | 0x066c1958 | 128 | **【2026-12-10 重大勘误】实为 `uint16_t gui_get_screen_state(void)`**（读 `*(u16*)0x08A9288C` `OSDMD` 屏态：`0x1001`=LiveView、`0x3001`=回放、`0x7000`=主菜单、`0x70D5`=特定子菜单页，**并非相机机型码**！真正 `MC801` 机型 getter 在 `0x067FF130`） |
 | FUN_066c1c46 | 0x066c1c46 | 59 | 全局标志查询（evm_sysconf 默认块 iVar7==1 分支门） |
 | FUN_066c2284 | 0x066c2284 | 63 | sprintf 族（FUN_067f0dda 实证 (buf,fmt,a,b)） |
 | FUN_066c23e8 | 0x066c23e8 | 81 | 毫秒级延时/睡眠（更新器收尾 FUN_066c23e8(1000)） |
 | FUN_066c23ac | 0x066c23ac | 269 | **【已实证】RTOS 无限等待信号量 `wai_sem(sem_id)`**（配对 `sig_sem @ 0x066c2558`；非阻塞/超时版为 `twai_sem @ 0x0677bae2`） |
 | FUN_0668076c / FUN_066807e4 | 0x0668076c/0x066807e4 | 176 / 176 | 资源号 get/put 配对（0x11 号资源＝显示/OSD 会话锁样式） |
 | FUN_068f8cb4 / FUN_068f8d44 | 0x068f8cb4/0x068f8d44 | 107 | 进/出临界区配对（tx_interrupt_control 型；FUN_0642c528 实证包裹链表操作） |
-| FUN_0672923e | 0x0672923e | 92 | 上下文/任务信息查询（FUN_067f0dda 错误路径取 tid 配套）NOTE(推测) |
+| FUN_0672923e | 0x0672923e | 92 | **【已实证】μITRON `get_tid(ID *p_tskid)`** |
 | FUN_066c1c72 | 0x066c1c72 | 33 | 机身变体码读取（返回 0x103..0x131 族，evm_sysconf 默认分发主开关；与 0x70D5 型号码是两套编码）NOTE(推测) |
 | FUN_0677581c | 0x0677581c | 9 | **tget_mpf**：内存池块获取（T-Kernel 命名；EVM 消息层 FUN_067f0dda 实证，错误码 -0x32=超时） |
 | FUN_065a2be8 | 0x065a2be8 | 28 | 内存池块归还（FUN_067ea590 失败路径配对） |
-| FUN_066f2716 | 0x066f2716 | 4 | 定时消息投递（mbf 型；超时按 ×10 量化） |
+| FUN_066f2716 | 0x066f2716 | 4 | **【勘误已实证】标准 μITRON `tsnd_dtq(dtqid, data, tmout)`**（校验 `max_dtqid=293`，无 ×10 缩放，非 `mbf`） |
 | FUN_0644cacc / FUN_0644caa6 | 0x0644cacc/0x0644caa6 | 2 | 信号量 get/put（超时 30000；FUN_0644d072 文件会话等待） |
 | FUN_067076d4 → FUN_06554d72 | 0x067076d4 | 18 | 计数器/节拍读取（FUN_0644fc52 延时基） |
 | FUN_06549c14 | 0x06549c14 | 9 | **【勘误已实证】PMIC GPIO 设置 `s5_fw_pmic_gpio_set`**（非事件标志置位，Luminol 用于控制 MT6630 无线电源引脚） |
@@ -75,7 +75,7 @@ ThreadX 私用（不入 dtb）——与 DEV_ASSIST §1 "负空间由 ThreadX 裸
 | 0x08AB1210 / 0x08AB1BA4 | 0x0644db48/db44（FUN_0644d988 日志） | 日志服务配置 + 条目链（实证：槽 0x090CD850+0x34+id*0x48、链头 0x08AB1BA0-4） |
 | 0x08AB472C / 0x08AB4768 | 0x0642cxxx 串行族 | **【勘误】7 路 PL022 SPI 控制器** MMIO 基址表 / 使能位图（非 UART） |
 | 0x08AA7DD8 / 0x08C9A198+0x3E0 | 0x0642c0c8-0x0642c0fa | 串行服务标志结构 / 全局状态（实证） |
-| 0x08AB4DF4 / 0x08AB4E00 | 0x0644db7c/0644dc42（池 0x644dcb4 唯一） | 辅助串行 ctx+MMIO 表（实证，RE_PROGRAM §2"UART 表"消费链闭环） |
+| 0x08AB4DF4 / 0x08AB4E00 | 0x0644db7c/0644dc42（池 0x644dcb4 唯一） | **【勘误已实证】5 路轮询 I²C 基址表**（`ROM 0x070D57B8 = {0x7F058000..400}`，用于 `dram_sleep` 关机写 PMIC/充电器 `0xD0`/`0xD6`，非 UART） |
 | 0x08AB4E88 | 0x06867750（更新器主循环） | **slot88 容器 AES key**（RE_PROGRAM §3 权威） |
 | 0x08AB4E98 / 0x08AB4EF8.. | 0x068c75b4 / 0x64cff94..0x6501b94 | 更新器 ctx 族 / 设置存档簇 |
 | 0x09112628 | 0x06423222（通道管理层） | 7×0x14 UART 通道配置槽（实证） |
@@ -86,15 +86,13 @@ ThreadX 私用（不入 dtb）——与 DEV_ASSIST §1 "负空间由 ThreadX 裸
 
 | 数据 | VA | 静态引用 | 结论 |
 |---|---|---|---|
-| 按键事件表 129 项 | 0x06F1003C（旧误记 0x06F10040） | 零（RE_PROGRAM §5 终判 + 本模块复核） | `{u32 code, const char* name}`；运行时装配基址或作外部协议字典 |
-| 平台外设基址表 | 0x070D5030 | 零（本模块全扫） | 同上；内容完整可静态解析 |
-| EVM 菜单参数表 | 0x062AF000 | 池引用存在但内容全零 | BSS：loader/postboot 或初始化代码填充 |
-| ThreadX 版本串 | 0x070D57D0 | 零 | 内核自描述数据，运行时取用 |
-| （对照）更新控制结构 | 0x06318000 | 池引用多处但内容全零 | DEV_ASSIST §2.6 权威：BSS 运行时填充 |
+| 按键事件表 129 项 | 0x06F1003C（旧误记 0x06F10040） | **存在直接静态池引用 `0x0664C04C`** | `{u32 code, const char* name}`；消费者 **`0x0664BF94`** 遍历 `[0..124]` 并投递 `0x0011F002` 至队列 `0x115` |
+| 平台外设基址表 | 0x070D5030 | 属 `.data` 初始化镜像 | 开机由 `0x06280090` scatter-load 成片拷贝至 RAM `0x08AB4678`+ |
+| EVM 菜单参数表 | 0x062AF000 | 池引用存在但镜像全零 | 落于 `eep_ow_a` 活体镜像区（运行时由 NAND 载入） |
+| ThreadX 版本串 | 0x070D57D0 | 属 `.data` 初始化镜像 | 开机 scatter-load 拷贝至 RAM `0x08AB4E18` |
+| （对照）更新控制结构 | 0x06318000 | 池引用多处 | 落于 `eep_fix` 活体镜像区（`0x06300000..0x0631FFFF`） |
 
-→ 自定义固件若想改这些表：**改静态镜像无效**（除非同时改搬运者），
-   必须在运行时改 RAM（或 hook 搬运点）。搬运者候选：postboot1-5（压缩受阻，
-   RE_PROGRAM §7）或 loader1-3。
+→ **2026-12-10 破案**：上述 `0x070Dxxxx` 静态区均为 `03_program.bin` 的 `.data` 初始化镜像（`0x070879B8..0x070DC95C`），开机由 `0x06280090` RVDS scatter-load 成片搬运至 `0x08A67000..0x08ABBFA4`（详见 `notes/RTOS_KERNEL_TASKS_AND_IPC.md` §1.1；且 `postboot1..5` 并非压缩体）。
 
 ## 6. 中断体系
 
@@ -112,4 +110,4 @@ ThreadX 私用（不入 dtb）——与 DEV_ASSIST §1 "负空间由 ThreadX 裸
 2. 串口输出走 0x08AB472C 通道表：先 FUN_06423222 式配置（波特率表见
    uart_driver.c §7），再 FUN_0642c43c/0642c2f8 收发；寄存器为 16 位访问。
 3. 服务调用一律走 §2 封装表入口，勿裸调 tx_*（封装即文档）。
-4. 型号判定：FUN_066c1958()==0x70D5 是 S5 专属分支；跨机型移植要改这里。
+4. 屏态判定：`FUN_066c1958()` 实为读取 `0x08A9288C` GUI 屏态 `OSDMD`（非机型码；真机型 `MC801` getter 为 `0x067FF130`，详见 `notes/CAMERA_STATE_TELEMETRY_AND_TOUCH.md` §4）。

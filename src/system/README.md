@@ -6,24 +6,16 @@
 
 ## 核心发现
 
-1. **RE_PROGRAM §2 的"0x08AB4E00 UART 表"消费链完整闭环**：该 RAM 表
-   （+其前方 0x0C 字节 ctx 0x08AB4DF4）只被 FUN_0644dc42/FUN_0644db7c 的
-   帧式状态机消费——[帧头][命令][数据...] 协议，关机链 FUN_0644f9be 实测发
-   [D0][0C][B0] 与 [D6][0C][00] 两帧（汇编逐字核对）。另有一张 UART 通道表
-   0x08AB472C（7 通道 16 位寄存器 UART，FUN_0642c43c/0642c2f8 收发）。
-2. **两张表内容均为 RAM 运行时装载**（静态镜像不可见）；但平台外设表
-   0x070D5030、定时器表 0x06EE6734、UART IRQ 表 0x06FF2A34 是静态可解析的
-   （已全部用 Python 逐项解析入 uart_driver.c）。ThreadX 侧 UART IRQ
-   {0x112..0x116} 与 dtb PL011 SPI {53,54,262..264} 是两套独立编号。
+1. **【2026-12-10 勘误实证】`0x08AB4E00` 实为 5 路轮询 I²C 基址表、`0x08AB472C` 实为 7 路 PL022 SPI 表（均非 UART）**：
+   `ROM 0x070D57B8` 逐字证明 `0x08AB4E00 = {0x7F058000..0x7F058400}`，由 `FUN_0644dc42/FUN_0644db7c` 在 `dram_sleep` 关机链（`FUN_0644f9be`）中向 PMIC/充电器 I²C 地址 `0xD0` (`reg 0x0C`) 与 `0xD6` (`reg 0x0C`) 写关机寄存器；`0x08AB472C` 实为 7 通道 PL022 SSP/SPI（`0x7F040000..6000`），而 5 路 PL011 UART 位于 `0x7F050000..4000`。详见 `notes/SOC_HARDWARE_AND_MMIO_MANUAL.md` §7。
+2. **两张表均为 `03_program.bin` `.data` 初始化段（`0x070879B8..0x070DC95C`）开机 scatter-load 拷贝至 RAM**：平台外设表 `0x070D5030`、定时器表 `0x06EE6734` 等均可静态解析（完整映射见 `notes/SOC_HARDWARE_AND_MMIO_MANUAL.md`）。
 3. **EVM 工程菜单破冰**：evm_menu_info.c 的 3 个菜单参数 getter（其中
    0x06455398/0x06455512 是 Ghidra 未索引的 TBB 29 项分发，本模块首次完整
    解码）读 0x062AF000 参数表——15 u32 字 × 6 个有符号 5 位槽 = 90 个参数，
    文件镜像全零（BSS）；evm_sysconf.c FUN_06829cbe 是机型化出厂默认值
    初始化器（~0x1B18 字节设置结构，全文重建）。
-4. **隐藏功能菜单分发 = 静态不可达（负结果）**：COLOR_BAR/TEST_TONE/
-   FORMAT_SD_CARD/SET_OSD* 等名字只被按键事件表 0x06F10040 引用（该表零
-   静态引用，与 RE_PROGRAM §5 终判一致），且各名实测事件码已全部 dump
-   （见 evm_menu.c §7）。复活路径 = 键事件注入或 psm NET_EVT_SERVICE_MENU_*。
+4. **【2026-12-10 勘误】隐藏功能菜单分发已找到静态消费链**：COLOR_BAR/TEST_TONE/
+   FORMAT_SD_CARD/SET_OSD* 等名字位于真实按键事件表 **`0x06F1003C`**（旧误记 `0x06F10040`），静态字面量池 **`0x0664C04C`** 直引该表，消费者 **`0x0664BF94`** 遍历 `[0..124]` 并向队列 `0x115` 投递 `0x0011F002`（详见 `notes/DISPLAY_AUDIO_STORAGE_LINUX_COPROC.md` §1.5）。
 5. ThreadX 应用侧不裸调 tx_*：~20 个 OSAL 薄封装（memset 921 处、memcpy
    895 处、临界区 107 处、资源 get/put 176 处、tget_mpf 内存池 9 处…），
    详见 system_services.md §2 清点表。

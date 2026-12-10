@@ -87,7 +87,7 @@
  * 2. RAM 全局（BSS，运行时由 loader/postboot 装载，静态镜像不可见）
  * ========================================================================== */
 
-/* 16 位寄存器 UART 通道 MMIO 基址表（7 通道；DAT_0642c520=0x08AB472C） */
+/* 【2026-12-10 勘误】7 通道 PL022 SSP/SPI 基址表（0x7F040000..6000，非 UART；DAT_0642c520=0x08AB472C） */
 #define S5_UART_MMIO_TBL     ((volatile uint16_t *const *)0x08AB472Cu)
 /* 通道使能标志（每通道 1 字节；DAT_064232b0=0x08AB4768） */
 #define S5_UART_CH_EN        ((volatile uint8_t *)0x08AB4768u)
@@ -100,7 +100,7 @@
 /* 全局状态结构基址（DAT_0642c1d8=0x08C9A198，+0x3E0 有模式字段） */
 #define S5_GLOBAL_STATE      ((uint8_t *)0x08C9A198u)
 
-/* 辅助串行命令通道（"UART 表" @0x08AB4E00，字面量池 0x644dcb4 唯一引用） */
+/* 【2026-12-10 勘误】5 通道轮询 I²C 基址表（ROM 0x070D57B8 = {0x7F058000..400}，用于 dram_sleep 关机，非 UART） */
 #define S5_AUX_MMIO_TBL      ((volatile uint32_t *const *)0x08AB4E00u)
 #define S5_AUX_CTX           ((volatile s5_auxserial_ctx_t *)0x08AB4DF4u)  /* 表前 0xC 字节 */
 
