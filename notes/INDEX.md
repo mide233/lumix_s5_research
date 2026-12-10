@@ -32,7 +32,7 @@
 
 | 文件 | 定位 | 核心内容 |
 |---|---|---|
-| **[`ERRATA_AND_CROSS_AUDIT.md`](ERRATA_AND_CROSS_AUDIT.md)** | **双仓 49 项实证勘误总账** | 汇总 **30 项本仓库已推翻修正的错误**（R-01..R-30）与 **19 项正式仓 `LumiMod/Luminol` 待同步勘误**（L-01..L-19，含 `pvc03v.c` 48 kHz、`0x066C1958` 实为 `gui_get_screen_state`、`twai_sem=-50`、`psnd_dtq`、ICC SGI 14、`0x00F00140` 非虚拟地址等） |
+| **[`ERRATA_AND_CROSS_AUDIT.md`](ERRATA_AND_CROSS_AUDIT.md)** | **双仓 49 项实证勘误总账** | 汇总 **30 项本仓库已推翻修正的错误**（R-01..R-30）与 **19 项正式仓 `LumiMod/Luminol` 勘误**（L-01..L-19，已全部在 `Luminol fix/hw-audit-hardening` 与 `/work a2361af` 落地闭环，含 `pvc03v.c` 48 kHz、`0x066C1958` 实为 `gui_get_screen_state`、`twai_sem=-50`、`psnd_dtq`、ICC SGI 14、`0x00F00140` 非虚拟地址等） |
 
 ---
 

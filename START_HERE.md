@@ -10,7 +10,7 @@
 | 轨道 / 仓库 | 本地路径 | 远端 | 当前状态与职责 |
 |---|---|---|---|
 | **轨 A：S5 底层研究库**（本仓库） | `/work` | `mide233/lumix_s5_research` | `main` — **无死角接管级 DC-S5 全栈工程资料库 + 全系统 QEMU `pvc03v` 实验室**：8 篇全量二进制实证工程手册 + 49 项双仓勘误总账 + 6 篇专题档案 (`notes/`, 共 16 篇，~550 KB)、14 模块 C 参考源码 (`src/`)、`qemu/pvc03v.c`、Service-USB 工具 (`tools/`) 与只读真机转储 (`output/` 299 MiB) |
-| **轨 B：Luminol 正式产品库** | `/work/playground/Luminol` | `LumiMod/Luminol` | 最新基准 `main @ 745de37`（含 PR #110 3K OG / #111 电快连拍 / #25 中文化 / **#112 默认启用硬件 VFPv4/NEON `softfp`**；本地工作分支 `feat/ui-polish`）— **Safe-Updater v2.1、ABI v3 `S5_DK.BIN`、`16 MiB` 官方 DRAM 堆、USB-C PTP DevLink、CPU3 无线/BLE 栈与插件套件** |
+| **轨 B：Luminol 正式产品库** | `/work/playground/Luminol` | `LumiMod/Luminol` | 最新基准 `main @ 745de37` + 已验证待合入分支 **`fix/hw-audit-hardening`**（全量硬件审计加固 + 双仓 19 项勘误闭环 + 统一对外底座 `S5___V29_DEVKIT_NET.bin` + 55 区间红线 + 实机刷入与 5G WPA3-SAE/BLE/热重载全通；另保留 `feat/ui-polish`）— **Safe-Updater v2.1、ABI v3 `S5_DK.BIN`、`16 MiB` 官方 DRAM 堆、USB-C PTP DevLink、CPU3 无线/BLE 栈与 18 插件套件** |
 
 > 清理现状：旧版 Luminol v1 单片原型、`af_sim` / `.py_deps` / `lumix_lab_analysis` / 旧分支 `qemu-fidelity` 均已清退；`output/` 仅保留洁净的官方 V2.90 47 分区明文、现行 QEMU `flash_full.bin` 与唯一真机原始转储。
 
@@ -35,7 +35,7 @@
 2. **刷机与硬件安全红线**：
    - 严禁刷写 `loader1/2/3`、`eep_*`、`dram_sleep`、`usbcharge`；**严禁在 SD 卡放置 `MC801e.upd`**（会跳过 Phase C 永久擦除 `eep_adj` 工厂校准！通道 4 救砖只用 `MC801.upd`）。
    - **严禁写入 `0x0F000000..0x0F9FFFFF`**（实为 `20_osdover.bin` 实时映射）；动态内存统一走官方 `0x067E2E80` (`tag=1`, Bank 0)。
-   - Luminol FAT32 严格 ASCII `8.3` 文件名；**Core 与全部 `.s5p` 插件默认启用硬件 VFPv4/NEON (`-mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=softfp`，严禁 `-mfloat-abi=hard`；仅 Stage-1 Loader `@ 0x070FA000` 与 CPU3 内核模块 `s5_sae.ko` 保持 Zero-FPU)**，`-nostdlib` 下平方根用内联 `vsqrt.f32/f64`、避免 64-bit 整型与浮点直转；单函数栈 `<= 1,024 B`；不得触碰 `s5_redlines.h` 49 条红线。
+   - Luminol FAT32 严格 ASCII `8.3` 文件名；**Core 与全部 `.s5p` 插件默认启用硬件 VFPv4/NEON (`-mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=softfp`，严禁 `-mfloat-abi=hard`；仅 Stage-1 Loader `@ 0x070FA000` 与 CPU3 内核模块 `s5_sae.ko` 保持 Zero-FPU)**，`-nostdlib` 下平方根用内联 `vsqrt.f32/f64`、避免 64-bit 整型与浮点直转；单函数栈 `<= 1,024 B`；不得触碰 `s5_redlines.h` **55 条红线**（53 固件/内核/MMU/OSD + 门禁 + Stage-1）；High-VA 非缓存写前必对 Low-VA 别名 `dcache_clean_inv`。
 3. **真机写入与 Git 纪律**：
    - 未经用户明确指令，**严禁 `git push`**，也**严禁向真机 SD 写入**（`s5_dev.py put`）；每次推送真机后必须做 **SHA-256 回读核验**。
    - 修改相机 `A:\MODS\LIST.TXT` 移除插件会触发 Strategy-A KV 剪枝——临时精简前必须先备份 `A:\S5_UD_A.BIN` 与 `A:\S5_UD_B.BIN`。
@@ -84,14 +84,14 @@ python3 tools/check_docs.py
 
 ## 5. 尚未被正式仓吸收的高价值底层研究面（下一阶段立项池）
 
-正式仓已消化 ABI v3、Safe-Updater v2.1、1.75 GiB DRAM 堆、CDU/LUT 抖动、48 kHz 音频、机械快门 MSHUT、CPU3 WPA3-SAE/BLE/ICC 与 OpenVG UI；本仓库仍保留以下**高价值未开发面**供后续按需反哺：
+正式仓已消化 ABI v3、Safe-Updater v2.1、统一 `DEVKIT_NET` 底座、55 区间防火墙、1.75 GiB DRAM 堆、CDU/LUT 抖动、48 kHz 音频、机械快门 MSHUT、`0x066BFE9A` 关机前落盘、`dualiso` 4 点 `eep_fix` 守卫、CPU3 WPA3-SAE/BLE/ICC 与 OpenVG UI；本仓库仍保留以下**高价值未开发面**供后续按需反哺：
 
 - **P1（立即可落地的高价值 Luminol 新插件/功能池，接口已 100% 实证）**：
   - **96MP 手持高像素解锁验证**：`*(uint8_t*)0x08CC57C8 = 1`（`HandHeldModeSW` 未阉割，16 帧池 + 调校表 `0x06FD0C04` + 原厂字串 `0x0B9E` 全在，仅软隐藏 UI）；
   - **视频内录自定义色彩科学**：通过 ISP 3×3 矩阵 (`0x7C190000`) + 16 色相 5×17 表 (`0x7C19D0D8`) + 28 点 1D Gamma (`0x7C180000`) 零 CPU 开销内录定制电影风格（注意硬件 9³ 3D-LUT 仅在 AVIO 监看层，不可直接注入录像）；
   - **跟焦 / 拉焦 A-B 点 / 焦点堆栈插件**：直接调用对焦马达 API (`0x065932E4/3280/33DC`) + 光圈直控 (`0x065932C8`) + CEVA-XM4 实时 40 框 AI 识别 (`0x08D0E488`) + 原生峰值 API (`0x0659833C`)；
   - **全屏触控 UI & 实时音频电平/曝光 HUD**：直读 Cypress 触摸屏 (`0x090CD4F4`，拦截 Hook `0x067F3BC4`)、2 通道音频电平 (`0x08A94FA4`)、线性 Live View YUV (`ccd_mon_out->sMon8x8YcInfo`) 与 3A/直方图 SRAM (`0x7C18B900`/`0x7C196500`)；
-  - **SDK 基础增强**：64-bit VFS (`0x0685C660..C904`) + `unlink (0x065C6CD2)`；`twai_sem (0x0677BAE2)`（超时返 `-50`！）；阻塞 `snd_dtq (0x06738DE4)`；音频主动停 (`0x064783DA`)；原生 `koutei` HW JPEG 解码 (`0x067C0F7A`)；`0x066BFE9A` 关机刷盘加固；自定义 CDNN AI 检测模型打包（零 CRC/签名校验）。
+  - **SDK 基础增强**：64-bit VFS (`0x0685C660..C904`) 句柄层大文件流式传输（突破 `file_seek` 4 GiB 上限）；音频主动停 (`0x064783DA`) 开放至公共 SDK；原生 `koutei` HW JPEG 解码 (`0x067C0F7A`)；自定义 CDNN AI 检测模型打包（零 CRC/签名校验）。 *(注：`twai_sem=-50`、`snd_dtq`/`psnd_dtq`、`0x066BFE9A` 关机刷盘加固、48 kHz WAV 及 55 区间红线已在 `Luminol fix/hw-audit-hardening` 落地。)*
 - **P1（QEMU 仿真保真）**：已在 `pvc03v.c` 内置但 Luminol 尚未接入测试脚本的 **M3b 音频 WAV 抓取** / **M3c 虚拟面板休眠关机** / **M5a Live View 测试图**；以及新建模块级 SDHI（`0x7C300000`）、传感器帧注入与 USB-C DWC3。
 - **P2（新子系统与协议）**：CPU3 Wi-Fi STA 客户端（`wpa_supplicant`）、`psm` 238 项控制总线（`127.0.0.1` 免配对）、LVDP 无水印实时流、RTOS 侧 OpenGL ES 1.1 符号表（`0x070D58E4`）、HDMI-CEC、EVM 工程菜单与 129 项隐藏事件（`0x06F1003C`）。
 - **P3（长期探索）**：CEVA-XM4 DSP（`41_hm_c_ddr @ 0x84268000`）与 CDNN（`hm_d_nw`）自定义目标检测模型。
@@ -103,7 +103,7 @@ python3 tools/check_docs.py
 | 我要… | 去这里读 | 说明 |
 |---|---|---|
 | **开发 Luminol Core / 插件 / 工具 / CPU3 无线** | `playground/Luminol/AGENTS.md` | 正式仓总路由（再按需只读 `core/` `plugins/` `tools/` `linux/` 对应 `AGENTS.md`） |
-| **查双仓 49 项实证勘误（含 19 项 Luminol 待同步修补）** | [`notes/ERRATA_AND_CROSS_AUDIT.md`](notes/ERRATA_AND_CROSS_AUDIT.md) | **开发或纠偏前必看**：含 `0x066C1958` 实为 `gui_get_screen_state`、`pvc03v.c` 48 kHz、`twai_sem=-50`、ICC SGI 14、`0x00F00140` 非虚拟地址等 |
+| **查双仓 49 项实证勘误（30 项研究仓 + 19 项 Luminol 均已闭环）** | [`notes/ERRATA_AND_CROSS_AUDIT.md`](notes/ERRATA_AND_CROSS_AUDIT.md) | **开发或纠偏前必看**：含 `0x066C1958` 实为 `gui_get_screen_state`、`pvc03v.c` 48 kHz、`twai_sem=-50`、ICC SGI 14、`0x00F00140` 非虚拟地址等（19 项 Luminol 勘误已在 `fix/hw-audit-hardening` 全部同步） |
 | **查 SoC 硬件手册、MMU 4096 项、448 GIC 中断、全 MMIO/GPIO/ADC/SPI/I²C/UART** | [`notes/SOC_HARDWARE_AND_MMIO_MANUAL.md`](notes/SOC_HARDWARE_AND_MMIO_MANUAL.md) | 接管级硬件数据手册（含 189 活跃 ISR、232 GPIO、23 ADC、26 SP804、全 I²C/SPI 器件拓扑） |
 | **查 ThreadX SMP + μITRON OSAL、全部 287 任务、内存分配器与 ICC** | [`notes/RTOS_KERNEL_TASKS_AND_IPC.md`](notes/RTOS_KERNEL_TASKS_AND_IPC.md) | ~90 系统调用、符号执行导出全部 287 任务、1.75 GiB 分配器、`TID 254`、788 项 veneer 岛、SGI 14 ICC |
 | **查 `postboot1/3/5` 地图、影像/照片风格/LUT/视频/快门/闪光灯** | [`notes/POSTBOOT_IMAGING_VIDEO_LENS.md`](notes/POSTBOOT_IMAGING_VIDEO_LENS.md) | 3 大无压缩 `postboot` 分段图、243 项 `rec_mode`、`MSHUT`、UART3 闪光灯与全套影像管线 |

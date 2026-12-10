@@ -51,9 +51,9 @@ make test-svc
 | Low SRAM / Sys SRAM | `0x00000000` (1 MiB) / `0x70000000` (4 MiB) | Vectors, loader trampoline (`0x70028000`), secondary mailboxes (`0x70029CE0`), RTOS ring (`0x70100Axx`) |
 | GIC-400 (GICv2) | Dist `0x70001000` (+`i*0x8000`), CPUIF `0x70002000` | `num-irq=544`, per-core distributor aliases at `0x70009000/11000/19000` |
 | NAND Controller | Reg `0x70021000`, DMA IPC `0x7F000D00`, Backing `0x100000000` | 132 MiB (or 1 GiB w/ `PVC03V_NAND_EXTEND=1`), 2112 B pages (`4×512 + spare`), 4-quarter FIFO |
-| Media DSP Window | `0x7B000000` (1 MiB) | DSP#0 (`0x7B004000`) & DSP#1 (`0x7B044200`) boot handshake |
+| Media DSP & XM4 / IMX410 | `0x7B000000` (1 MiB) + `0x7B100000` (320 KiB) + `0x7B190000` (64 KiB) | DSP#0 (`0x7B004000` IBIS) & DSP#1 (`0x7B044200` L-Mount) handshake; dedicated `pvc03v.xm4_sram` (`0x7B100000..0x7B14FFFF`, decoupled from Bank-0 DDR alias) + `pvc03v.imx410_bus` (`0x7B190000..0x7B19FFFF`) |
 | Sysctl & DMP GPU | `0x7C000000` (4 MiB); DMP at `0x7C168000` (`0x3000`) | `0x7C160000..0x7C16013F` power-domain req/ack; DMP SMAPH-H OpenVG/2D GPU |
-| SP804 Timers ×26 | `0x7F020000 + (ch/2)*0x1000 + (ch%2)*0x20` | Exact GIC INTIDs `36..61` (table `0x06FF2A50` / `0x06FF1240`); `load-rearms-oneshot` enabled; default 1 MHz (`PVC03V_SP804_27MHZ=1` experimental) |
+| SP804 Timers ×26 | `0x7F020000 + (ch/2)*0x1000 + (ch%2)*0x20` | Exact GIC INTIDs `36..61` (table `0x06FF2B20`); `load-rearms-oneshot` enabled; default 1 MHz (`PVC03V_SP804_27MHZ=1` experimental) |
 | Free-Running Counter | `0x7F02F000` (4 KiB) | 1 MHz virtual clock (`QEMU_CLOCK_VIRTUAL / 1000`) |
 | ADC ×3 | `0x7F030000` / `0x7F031000` / `0x7F032000` | Dials, battery voltage (`Block 0 ch 11 = 0x380`), AF joystick, DISP/DELETE ladder, rear D-pad |
 | System Controller | `0x7F038000` (4 KiB) | `+0x78=0xf`, `+0x7c=3`, `+0x32c` bit9=1 (PLL ready); `PVC03V_SYSCON_TRACE=1` |
@@ -84,7 +84,7 @@ make test-svc
 **Opt-in Extensions & Trace Flags (off by default)**:
 - `PVC03V_SVC=1` (`--svc /tmp/pvc03v.svc`): out-of-band `0x5C`/`0x9B`/`0x9C` service bridge (`S5_SVC_BACKEND=qemu`, verified by `tools/s5_svc_selftest.py`).
 - `PVC03V_FLASH_ALLOW_WRITE=1` / `PVC03V_FLASH_SAVE=<path>` / `PVC03V_NAND_EXTEND=1` / `PVC03V_NAND_BOOT=1` (`--no-program-loader`): writable NAND, persistence on exit, 1 GiB backing, and cold boot loading `program` directly from NAND page 256.
-- `PVC03V_AUDIO_CAPTURE=/tmp/out.wav` / `PVC03V_AUDIO_TRACE=1`: transparent AVIO DMA ch1 (`0x7C140600`) WAV export.
+- `PVC03V_AUDIO_CAPTURE=/tmp/out.wav` / `PVC03V_AUDIO_TRACE=1`: transparent AVIO DMA ch1 (`0x7C140600`) **48,000 Hz** 16-bit mono WAV export.
 - `PVC03V_LIVEVIEW_TEST_PATTERN=1`: SMPTE bars + grayscale ramp behind transparent Live View HUD.
 - `PVC03V_DRIVE_DIAL` / `PVC03V_MODE_DIAL` / `PVC03V_BATTERY_ADC` / `PVC03V_POWER_OFF=1`: initial virtual control panel state.
 - `PVC03V_OSD_SELFTEST=1` / `PVC03V_OSD_SENTINEL=1`: Plane A (`0x8DC00000`, 1024×720, `[A,B,G,R]`) factory self-test / sentinel fill.

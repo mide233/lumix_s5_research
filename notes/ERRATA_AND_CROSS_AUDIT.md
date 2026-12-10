@@ -46,9 +46,9 @@
 
 ---
 
-## 二、正式仓库（`playground/Luminol` — `LumiMod/Luminol`）待同步勘误清单（共 19 项）
+## 二、正式仓库（`playground/Luminol` — `LumiMod/Luminol`）交叉勘误清单（共 19 项 — 已全部落地闭环）
 
-> 说明：以下问题发现于外部正式仓 `/work/playground/Luminol`（当前为独立 git 仓 `feat/ui-polish` 分支；未在未经授权前直接改写该仓库及三方强一致的 `qemu/pvc03v.c`）。建议在 Luminol 提一个专门的 `docs/fix: firmware facts & registry/qemu errata` PR 统一落地。
+> **闭环状态（2026-12-10）**：以下全部 19 项勘误（`L-01..L-19`）及同期全量架构/安全/网络/插件审计发现，均已在 `playground/Luminol` 分支 **`fix/hw-audit-hardening`**（7 个提交，通过 5 门禁 + ASan/UBSan + 22/22 L2/L3 QEMU + 独立 AI Code Review + DC-S5 实机全链路实测）以及 `/work` 提交 `a2361af`（`qemu/pvc03v.c` 三方同步并重编 `qemu-system-arm`）中**全部修复并验证闭环**，并在 `tools/check_docs.py` 中固化了防回流正则门禁。下表保留作历史审计与回归对照。
 
 ### A. 代码 / 注册表 / QEMU 级实锤错误（高优先）
 
