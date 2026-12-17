@@ -263,7 +263,7 @@ The `.data` scatter-loader copies `0x070879B8..0x070DC95C` → `0x08A67000`. Thu
 | **`0x7F080028`** | `bit 4` (`0x10`) | IN, Active-Low | **SD Slot 2 (`B:\`) Write-Protect (`WP`)** | `0x064B20B2` (`lsls #0x1B; bmi -> 0`) |
 | **`0x7F08002C`** | `bit 4` (`0x10`) | IN | **Rotary Dial Quadrature Phase A** (paired w/ `0x7F081070`, INTID 409) | `0x06497744` → `0x06543A5E` |
 | **`0x7F080030`** | `bit 4` (`0x10`) | IN | **Rotary Dial Quadrature Phase B** (paired w/ `0x7F081054`, INTID 422) | `0x064979D2` → `0x06543A48` |
-| **`0x7F08004C`** | `bit 4` (`0x10`) | IN | **Body Mechanical Switch (Card/Battery Door or Lock Lever)** → `pkt+0x14` | `0x06544C3C` → `0x0654544A` |
+| **`0x7F08004C`** | `bit 4` (`0x10`) | IN | **Body Mechanical Switch (Operation Lock Lever; 注：实机证实 DC-S5 电池仓盖与 SD 仓盖均无传感器)** → `pkt+0x14` | `0x06544C3C` → `0x0654544A` |
 | **`0x7F080050`** | `bit 4` (`0x10`) | IN, Active-Low | **`PLAY` Button** (also read in `loader2`!) | `0x06544BEE`, `loader2+0x5B84` |
 | **`0x7F08005C`** | `bit 4` (`0x10`) | IN | **System / PMIC Status Input** | `0x0642BF34`, `0x06753192` |
 | **`0x7F080064`** | RMW | OUT/PWM | **LCD Backlight PWM Pinmux/Control** | `0x064839DA` (`avio_lcd_pwm_gpio_set_func`) |

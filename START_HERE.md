@@ -1,4 +1,4 @@
-# START HERE — 工作区总交接与快速上手卡（2026-12-10）
+# START HERE — 工作区总交接与快速上手卡（2026-12-17）
 
 > 本页由 `make doctor` 与 `make docs-check` 自动校验，是新对话进入 `/work` 的**唯一首读入口**（覆盖 **S5 底层逆向研究** 与 **Luminol 正式固件开发** 双轨）。
 > **渐进阅读原则**：先看本页确定轨道与环境，再按 §6 路由表**只读对应 1 篇文档的指定章节**，不要通读全库。
@@ -9,8 +9,8 @@
 
 | 轨道 / 仓库 | 本地路径 | 远端 | 当前状态与职责 |
 |---|---|---|---|
-| **轨 A：S5 底层研究库**（本仓库） | `/work` | `mide233/lumix_s5_research` | `main` — **无死角接管级 DC-S5 全栈工程资料库 + 全系统 QEMU `pvc03v` 实验室 + LUMIX Lab Android 分析环境**：8 篇全量二进制实证工程手册 + 49 项双仓勘误总账 + LUMIX Lab v3.1.0 地理标记逆向手册 + 6 篇专题档案 (`notes/`, 共 17 篇)、14 模块 C 参考源码 (`src/`)、`qemu/pvc03v.c`、Service-USB 工具 (`tools/`) 与只读真机转储 (`output/`) |
-| **轨 B：Luminol 正式产品库** | `/work/playground/Luminol` | `LumiMod/Luminol` | 最新基准 `main @ 745de37` + 已验证待合入分支 **`fix/hw-audit-hardening`**（全量硬件审计加固 + 双仓 19 项勘误闭环 + 统一对外底座 `S5___V29_DEVKIT_NET.bin` + 55 区间红线 + 实机刷入与 5G WPA3-SAE/BLE/热重载全通；另保留 `feat/ui-polish`）— **Safe-Updater v2.1、ABI v3 `S5_DK.BIN`、`16 MiB` 官方 DRAM 堆、USB-C PTP DevLink、CPU3 无线/BLE 栈与 18 插件套件** |
+| **轨 A：S5 底层研究库**（本仓库） | `/work` | `mide233/lumix_s5_research` | `main` — **无死角接管级 DC-S5 全栈工程资料库 + 全系统 QEMU `pvc03v` 实验室 + LUMIX Lab Android 分析环境**：8 篇全量二进制实证工程手册 + 49 项双仓勘误总账 + LUMIX Lab v3.1.0 地理标记/自动校时逆向手册 + DevLink 并发缓存取证与 USB 硬件事件复盘 + 6 篇专题档案 (`notes/`, 共 18 篇)、14 模块 C 参考源码 (`src/`)、`qemu/pvc03v.c`、Service-USB 工具 (`tools/`) 与只读真机转储 (`output/`) |
+| **轨 B：Luminol 正式产品库** | `/work/playground/Luminol` | `LumiMod/Luminol` | 当前切回并同步至最新 **`main @ f1a00ce`**（含 i18n、统一调试日志、机内插件管理、nroff 合并与延时摄影）；事故当时活跃的 **`fix/stage1-auto-boot`**（`ec99a23` + 2 项文档更新）已**暂停保留**待相机修回及主分支 4 项 DevLink/Hook 并发缓存 Bug 加固后再续（另保留 `feat/lumixlab-geotagging` 本地领先 1 提交及远端同步分支）。**当前实机因 USB 处疑串高压击穿主板已送修，脱离实机阶段仅做离线代码/QEMU 开发** |
 
 > 清理现状：旧版 Luminol v1 单片原型、`af_sim` / `.py_deps` / 旧分支 `qemu-fidelity` 均已清退；`output/` 保留洁净的官方 V2.90 47 分区明文、现行 QEMU `flash_full.bin`、唯一真机原始转储，以及 `make lab-setup` 生成的可重建 `output/lumix_lab/`（APK + JADX 反编译源码）。
 
@@ -37,8 +37,9 @@
    - 严禁刷写 `loader1/2/3`、`eep_*`、`dram_sleep`、`usbcharge`；**严禁在 SD 卡放置 `MC801e.upd`**（会跳过 Phase C 永久擦除 `eep_adj` 工厂校准！通道 4 救砖只用 `MC801.upd`）。
    - **严禁写入 `0x0F000000..0x0F9FFFFF`**（实为 `20_osdover.bin` 实时映射）；动态内存统一走官方 `0x067E2E80` (`tag=1`, Bank 0)。
    - Luminol FAT32 严格 ASCII `8.3` 文件名；**Core 与全部 `.s5p` 插件默认启用硬件 VFPv4/NEON (`-mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=softfp`，严禁 `-mfloat-abi=hard`；仅 Stage-1 Loader `@ 0x070FA000` 与 CPU3 内核模块 `s5_sae.ko` 保持 Zero-FPU)**，`-nostdlib` 下平方根用内联 `vsqrt.f32/f64`、避免 64-bit 整型与浮点直转；单函数栈 `<= 1,024 B`；不得触碰 `s5_redlines.h` **55 条红线**（53 固件/内核/MMU/OSD + 门禁 + Stage-1）；High-VA 非缓存写前必对 Low-VA 别名 `dcache_clean_inv`。
-3. **真机写入与 Git 纪律**：
+3. **真机写入、USB 电气安全与 Git 纪律**：
    - 未经用户明确指令，**严禁 `git push`**，也**严禁向真机 SD 写入**（`s5_dev.py put`）；每次推送真机后必须做 **SHA-256 回读核验**。
+   - **USB 电气与刷机防线**：长期连 PC 调试前务必核查主机三脚接地与线缆健康，建议串接 USB 2.0 电气隔离器（ADuM3160/4160）与测电表；高风险底层改动首测先纯电池离线验证；松下原厂固件更新器仅扫描根目录靠前有限条目，刷机卡须保持根目录简洁；实机出现任何非预期异常（如 `rc=0x2005`）立即停机排查（详见 [`notes/DEVLINK_RACE_AND_USB_HW_INCIDENT.md`](notes/DEVLINK_RACE_AND_USB_HW_INCIDENT.md)）。
    - 修改相机 `A:\MODS\LIST.TXT` 移除插件会触发 Strategy-A KV 剪枝——临时精简前必须先备份 `A:\S5_UD_A.BIN` 与 `A:\S5_UD_B.BIN`。
    - Luminol 提交/PR 前必须按 `playground/Luminol/docs/guides/ai-code-review.md` 完成 AI Code Review。
    - 研究仓库修改 `qemu/pvc03v.c` 后须同步至 `tools_re/qemu-8.2.2/hw/arm/pvc03v.c` 与 `playground/Luminol/qemu/pvc03v.c`（`make doctor` 强检）。
@@ -107,6 +108,7 @@ python3 tools/check_docs.py
 |---|---|---|
 | **开发 Luminol Core / 插件 / 工具 / CPU3 无线** | `playground/Luminol/AGENTS.md` | 正式仓总路由（再按需只读 `core/` `plugins/` `tools/` `linux/` 对应 `AGENTS.md`） |
 | **查 LUMIX Lab v3.1.0 Android 分析环境、BLE/PTP 地理标记协议与 S5 原生 GPS/EXIF 管线** | [`notes/LUMIX_LAB_GEOTAGGING_ANALYSIS.md`](notes/LUMIX_LAB_GEOTAGGING_ANALYSIS.md) | `make lab-setup` 环境、16 B BLE / 30 B PTP 格式、120 s 心跳、DC-S5 `0x066F0D72` 一站式入口与 `lumixlab.s5p` 实施蓝图 |
+| **查 DevLink / Hook 4 项并发缓存根因、2026-12-10 USB 硬件击穿复盘与测试台防线** | [`notes/DEVLINK_RACE_AND_USB_HW_INCIDENT.md`](notes/DEVLINK_RACE_AND_USB_HW_INCIDENT.md) | `TID 254` 本地 `DCCISW`、`poll_heal` 无锁并发 + `s5_hook` 自环、`s_hw_ms_init` 节流失效、送修取证与防护清单 |
 | **查双仓 49 项实证勘误（30 项研究仓 + 19 项 Luminol 均已闭环）** | [`notes/ERRATA_AND_CROSS_AUDIT.md`](notes/ERRATA_AND_CROSS_AUDIT.md) | **开发或纠偏前必看**：含 `0x066C1958` 实为 `gui_get_screen_state`、`pvc03v.c` 48 kHz、`twai_sem=-50`、ICC SGI 14、`0x00F00140` 非虚拟地址等（19 项 Luminol 勘误已在 `fix/hw-audit-hardening` 全部同步） |
 | **查 SoC 硬件手册、MMU 4096 项、448 GIC 中断、全 MMIO/GPIO/ADC/SPI/I²C/UART** | [`notes/SOC_HARDWARE_AND_MMIO_MANUAL.md`](notes/SOC_HARDWARE_AND_MMIO_MANUAL.md) | 接管级硬件数据手册（含 189 活跃 ISR、232 GPIO、23 ADC、26 SP804、全 I²C/SPI 器件拓扑） |
 | **查 ThreadX SMP + μITRON OSAL、全部 287 任务、内存分配器与 ICC** | [`notes/RTOS_KERNEL_TASKS_AND_IPC.md`](notes/RTOS_KERNEL_TASKS_AND_IPC.md) | ~90 系统调用、符号执行导出全部 287 任务、1.75 GiB 分配器、`TID 254`、788 项 veneer 岛、SGI 14 ICC |

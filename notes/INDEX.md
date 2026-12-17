@@ -1,6 +1,6 @@
-# S5 固件与硬件全栈研究档案索引（17 篇，无死角接管级工程资料库）
+# S5 固件与硬件全栈研究档案索引（18 篇，无死角接管级工程资料库）
 
-> 最后更新：2026-12-10 ｜ **总入口 [`START_HERE.md`](../START_HERE.md)**（双轨分工 / 铁律 / 环境 / 任务路由）
+> 最后更新：2026-12-17 ｜ **总入口 [`START_HERE.md`](../START_HERE.md)**（双轨分工 / 铁律 / 环境 / 任务路由）
 > 校验：`make docs-check`（断链 / 孤儿文档）已并入 `make doctor`。**新增 `notes/*.md` 必须在本文登记，否则 doctor FAIL。**
 > 正式固件与 `.s5p` 插件开发文档见 [`LumiMod/Luminol`](https://github.com/LumiMod/Luminol)（本地 `playground/Luminol/docs/`）。
 
@@ -28,12 +28,13 @@
 | **[`SENSOR_ISP_RAW_AND_LIVEVIEW.md`](SENSOR_ISP_RAW_AND_LIVEVIEW.md)** | **IMX410 传感器、ISP 寄存器、RAW/96MP 与 Live View/视频流手册** | `0x06FB0770` 22 子表 / 24 档 IMX410 读出模式全解（含 5.4K OG 缺键 `0x2E` 根因）；`0x7B19`/`0x7C00`/`0x7C18`/`0x7C19` ISP 寄存器模型与 3A/直方图 SRAM；RAW `.RW2` 缓冲 (`0x08FAC7C4`)；**96MP 手持高像素 `HandHeldModeSW` (`*(u8*)0x08CC57C8 = 1`) 实证未阉割（仅软隐藏 UI）**；Live View YUV 环 (`0x09117788` FBDC 警告 vs `ccd_mon_out->sMon8x8YcInfo` 线性帧)；**视频录播实时 3D-LUT 硬件终判（不可行，但 ISP 3×3 矩阵 + 16 色相 + 28 点 Gamma 100% 可行）**；2 通道音频电平表 RAM (`0x08A94FDE/94/A4`) |
 | **[`COPROC_CDNN_USBCHARGE_AND_FORMATS.md`](COPROC_CDNN_USBCHARGE_AND_FORMATS.md)** | **CDNN 格式、`usbcharge`↔`UART2` 协议、双核 `0x7B` 与 `DYC0` 手册** | **CDNN v3 (`hm_d_nw` 117 层 / `hm_d_nw_sng` 97 层) 零字节误差全解析**（无 CRC/签名，可自制模型）；**STM32L0 `usbcharge` ↔ SoC `UART2` 全部 19 条二进制协议指令** + `I2C1 0x32` 充电 IC + 双配置 USB HID `04DA:2381`；**双核 `0x7B` DSP 集群（Core #0 IBIS + Core #1 L 卡口）**指令集画像与邮箱布局；**`koutei_kao` (`DYC0`) 实为 320×240 未压缩灰度人脸图**（推翻 `0x00F00140` 虚拟地址误读）；`I2C2/3/4` 与 `SPI0/2/5` 全拓扑闭环 |
 
-### 专题逆向与配套 App 协议（2 篇）
+### 专题逆向、配套 App 协议与故障取证（3 篇）
 
 | 文件 | 定位 | 核心内容 |
 |---|---|---|
 | **[`ERRATA_AND_CROSS_AUDIT.md`](ERRATA_AND_CROSS_AUDIT.md)** | **双仓 49 项实证勘误总账** | 汇总 **30 项本仓库已推翻修正的错误**（R-01..R-30）与 **19 项正式仓 `LumiMod/Luminol` 勘误**（L-01..L-19，已全部在 `Luminol fix/hw-audit-hardening` 与 `/work a2361af` 落地闭环，含 `pvc03v.c` 48 kHz、`0x066C1958` 实为 `gui_get_screen_state`、`twai_sem=-50`、`psnd_dtq`、ICC SGI 14、`0x00F00140` 非虚拟地址等） |
 | **[`LUMIX_LAB_GEOTAGGING_ANALYSIS.md`](LUMIX_LAB_GEOTAGGING_ANALYSIS.md)** | **LUMIX Lab v3.1.0 Android 分析环境与「地理标记」全栈手册** | `make lab-setup` 可复现 JADX 1.5.7 / `libllc.so` 分析环境；BLE GATT（`GPS_ACTION_START_CMD` / `GPS_ACTION_NOTIFICATION 0x01/0x02/0x03` / 16B `GPS_INFORMATION` + `1980-01-06` 纪元 / 120 s 心跳 / `LocationForegroundService`）与 USB-C PTP（`0x940A`/`0x940B` `0x0800001C` + `0x9411` `0x01000021` 30B）；**DC-S5 原生一站式 GPS/EXIF 入口 `0x066F0D72(pkt16)`**、无锁双缓冲 `0x08D0B800`、`0x067ADFF0` EXIF GPS 生成器与 `lumixlab.s5p` 落地蓝图 |
+| **[`DEVLINK_RACE_AND_USB_HW_INCIDENT.md`](DEVLINK_RACE_AND_USB_HW_INCIDENT.md)** | **DevLink / Hook 并发缓存取证与 USB 硬件击穿复盘** | 2026-12-10 真机送修事件取证（USB 高压击穿主板、外部 STM32L0 `04da:2381` 与 Power-Path 隔离证明、排除 `sd_fix`、DC-S5 无仓盖传感器勘误、更新器根目录扫描上限），以及反汇编实锤的 **4 项潜伏于 `Luminol main` 的高危 Bug**（`TID 254` 本地 `DCCISW` 钉死 CPU0 L1、`poll_heal` 无锁双核并发 + `s5_hook` 缺防重复致 `s_next` 自环栈溢出、`s_hw_ms_init` 待机 80 ms 狂刷、缺 `"LOAD"` 门禁）与硬件防护清单 |
 
 ---
 
